@@ -1,0 +1,6 @@
+{
+  "name": "Xona",
+  "description": "আপনার ব্যবসার AI কল সেন্টার — বাংলাদেশি ব্যবসার জন্য AI ভয়েস কলিং প্ল্যাটফর্ম।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

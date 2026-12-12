@@ -1,0 +1,914 @@
+export interface WorkerSessionSuccess {
+  ok: true;
+  token: string;
+  tokenConstrained: boolean;
+  model: string;
+  systemInstruction: string | null;
+  businessName: string;
+  botName: string;
+  greeting: string;
+  voice: string;
+  sessionId: string;
+  sessionReceipt: string;
+  maxDurationSeconds: number;
+  minutesBalance?: number;
+}
+
+export interface WorkerSessionError {
+  ok: false;
+  code?: string;
+  message?: string;
+}
+
+export interface WorkerEndResponse {
+  ok: boolean;
+  minutesUsed?: number;
+  minutesBalance?: number;
+  message?: string;
+}
+
+export interface TranscriptEntry {
+  id: string;
+  speaker: 'customer' | 'ai';
+  text: string;
+}
+
+export interface AudioLevels {
+  customer: number;
+  ai: number;
+}
+
+export interface GeminiLiveCallbacks {
+  onStatusChange: (status: 'requesting_mic' | 'connecting' | 'listening' | 'speaking') => void;
+  onConnected: (session: WorkerSessionSuccess) => void;
+  onTranscriptUpdate: (entries: TranscriptEntry[]) => void;
+  onAudioLevels: (levels: AudioLevels) => void;
+  onRemoteClose: (reasonBangla?: string) => void;
+}
+
+const GEMINI_LIVE_WS_BASE =
+  'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
+
+const WORKLET_PROCESSOR_CODE = `
+class XonaPcmCaptureProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this._buffer = [];
+  }
+  process(inputs) {
+    const input = inputs[0];
+    if (input && input[0] && input[0].length > 0) {
+      const channel = input[0];
+      const copy = new Float32Array(channel.length);
+      copy.set(channel);
+      this.port.postMessage(copy, [copy.buffer]);
+    }
+    return true;
+  }
+}
+registerProcessor('xona-pcm-capture', XonaPcmCaptureProcessor);
+`;
+
+function downsampleFloat32(
+  input: Float32Array,
+  inputSampleRate: number,
+  targetSampleRate: number,
+): Float32Array {
+  if (inputSampleRate === targetSampleRate) {
+    return input;
+  }
+  const ratio = inputSampleRate / targetSampleRate;
+  const outputLength = Math.max(1, Math.floor(input.length / ratio));
+  const result = new Float32Array(outputLength);
+  let offsetResult = 0;
+  let offsetBuffer = 0;
+
+  while (offsetResult < result.length) {
+    const nextOffsetBuffer = Math.min(input.length, Math.round((offsetResult + 1) * ratio));
+    let accum = 0;
+    let count = 0;
+    for (let i = offsetBuffer; i < nextOffsetBuffer; i++) {
+      accum += input[i];
+      count++;
+    }
+    result[offsetResult] = count > 0 ? accum / count : 0;
+    offsetResult++;
+    offsetBuffer = nextOffsetBuffer;
+  }
+  return result;
+}
+
+function float32ToPcm16Base64(samples: Float32Array): string {
+  const buffer = new ArrayBuffer(samples.length * 2);
+  const view = new DataView(buffer);
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode(...sub);
+  }
+  return btoa(binary);
+}
+
+function base64Pcm16ToFloat32(base64: string): Float32Array<ArrayBuffer> {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const sampleCount = Math.floor(bytes.length / 2);
+  const floats = new Float32Array(new ArrayBuffer(sampleCount * 4));
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let i = 0; i < sampleCount; i++) {
+    floats[i] = view.getInt16(i * 2, true) / 32768;
+  }
+  return floats;
+}
+
+function parsePcmSampleRate(mimeType?: string): number {
+  if (!mimeType) return 24000;
+  const match = mimeType.match(/rate=(\d+)/i);
+  if (match && match[1]) {
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed) && parsed >= 8000 && parsed <= 96000) {
+      return parsed;
+    }
+  }
+  return 24000;
+}
+
+function computeRms(samples: Float32Array): number {
+  if (samples.length === 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < samples.length; i++) {
+    sum += samples[i] * samples[i];
+  }
+  return Math.min(1, Math.sqrt(sum / samples.length) * 3.6);
+}
+
+export class CallStartError extends Error {
+  readonly code: 'MIC_DENIED' | 'NO_WORKER' | 'WORKER_REJECTED' | 'NETWORK' | 'WEBSOCKET';
+
+  constructor(
+    code: 'MIC_DENIED' | 'NO_WORKER' | 'WORKER_REJECTED' | 'NETWORK' | 'WEBSOCKET',
+    message: string,
+  ) {
+    super(message);
+    this.code = code;
+  }
+}
+
+export class GeminiLiveCallController {
+  private readonly workerUrl: string;
+  private readonly widgetKey: string;
+  private readonly callbacks: GeminiLiveCallbacks;
+
+  private ws: WebSocket | null = null;
+  private micStream: MediaStream | null = null;
+  private captureCtx: AudioContext | null = null;
+  private playbackCtx: AudioContext | null = null;
+  private playbackAnalyser: AnalyserNode | null = null;
+  private workletNode: AudioWorkletNode | null = null;
+  private scriptNode: ScriptProcessorNode | null = null;
+  private micSource: MediaStreamAudioSourceNode | null = null;
+  private activeSources = new Set<AudioBufferSourceNode>();
+  private nextPlayTime = 0;
+
+  private session: WorkerSessionSuccess | null = null;
+  private setupComplete = false;
+  private setupFallbackTimer: number | null = null;
+  private isMuted = false;
+  private isDisposed = false;
+  private hasSentEnd = false;
+  private connectedAtMs: number | null = null;
+
+  private latestCustomerLevel = 0;
+  private levelRafId: number | null = null;
+  private pcmPendingChunks: Float32Array[] = [];
+  private pcmPendingSamples = 0;
+  private workletBlobUrl: string | null = null;
+
+  private transcriptEntries: TranscriptEntry[] = [];
+  private activeTurnSpeaker: 'customer' | 'ai' | null = null;
+  private turnSeq = 0;
+  private isAiSpeaking = false;
+
+  constructor(workerUrl: string, widgetKey: string, callbacks: GeminiLiveCallbacks) {
+    this.workerUrl = workerUrl.trim().replace(/\/+$/, '');
+    this.widgetKey = widgetKey.trim();
+    this.callbacks = callbacks;
+  }
+
+  public async start(): Promise<WorkerSessionSuccess> {
+    if (!this.workerUrl) {
+      throw new CallStartError(
+        'NO_WORKER',
+        'সার্ভিস এখনো চালু হয়নি, অ্যাডমিনের সাথে যোগাযোগ করুন।',
+      );
+    }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new CallStartError(
+        'MIC_DENIED',
+        'আপনার ব্রাউজারে মাইক্রোফোন সাপোর্ট পাওয়া যায়নি। Chrome বা Safari দিয়ে চেষ্টা করুন।',
+      );
+    }
+
+    this.callbacks.onStatusChange('requesting_mic');
+
+    // 1. Request microphone permission + initialize AudioContexts inside the user gesture
+    try {
+      this.micStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+    } catch (err) {
+      const errName = err instanceof Error ? err.name : '';
+      if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+        throw new CallStartError(
+          'MIC_DENIED',
+          'কোনো মাইক্রোফোন খুঁজে পাওয়া যায়নি। মাইক্রোফোন সংযুক্ত করে আবার চেষ্টা করুন।',
+        );
+      }
+      throw new CallStartError(
+        'MIC_DENIED',
+        'মাইক্রোফোনের অনুমতি মেলেনি। ব্রাউজারের মাইক্রোফোন অনুমতি চালু করে আবার চেষ্টা করুন।',
+      );
+    }
+
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+
+    try {
+      this.playbackCtx = new AudioCtx({ sampleRate: 24000 });
+    } catch {
+      this.playbackCtx = new AudioCtx();
+    }
+    this.playbackAnalyser = this.playbackCtx.createAnalyser();
+    this.playbackAnalyser.fftSize = 256;
+    this.playbackAnalyser.connect(this.playbackCtx.destination);
+    if (this.playbackCtx.state === 'suspended') {
+      await this.playbackCtx.resume().catch(() => undefined);
+    }
+
+    try {
+      this.captureCtx = new AudioCtx({ sampleRate: 16000 });
+    } catch {
+      this.captureCtx = new AudioCtx();
+    }
+    if (this.captureCtx.state === 'suspended') {
+      await this.captureCtx.resume().catch(() => undefined);
+    }
+
+    this.callbacks.onStatusChange('connecting');
+
+    // 2. Request ephemeral session from xona-brain Worker
+    let sessionData: WorkerSessionSuccess | WorkerSessionError;
+    try {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 15000);
+      try {
+        const response = await fetch(`${this.workerUrl}/v1/session`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ widgetKey: this.widgetKey }),
+          signal: controller.signal,
+        });
+        sessionData = (await response.json()) as WorkerSessionSuccess | WorkerSessionError;
+        if (!response.ok || !sessionData || !sessionData.ok) {
+          const workerMsg =
+            sessionData && 'message' in sessionData && typeof sessionData.message === 'string' && sessionData.message.trim()
+              ? sessionData.message.trim()
+              : 'কল শুরু করা যায়নি। কিছুক্ষণ পর আবার চেষ্টা করুন।';
+          this.cleanupMediaAndSocket();
+          throw new CallStartError('WORKER_REJECTED', workerMsg);
+        }
+      } finally {
+        window.clearTimeout(timeout);
+      }
+    } catch (err) {
+      this.cleanupMediaAndSocket();
+      if (err instanceof CallStartError) throw err;
+      throw new CallStartError(
+        'NETWORK',
+        'সার্ভারের সাথে সংযোগ করা যায়নি। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।',
+      );
+    }
+
+    if (this.isDisposed) {
+      this.cleanupMediaAndSocket();
+      throw new CallStartError('WEBSOCKET', 'কল বাতিল করা হয়েছে।');
+    }
+
+    this.session = sessionData;
+
+    // 3. Connect Gemini Live WebSocket
+    await this.connectWebSocket(sessionData);
+    return sessionData;
+  }
+
+  private connectWebSocket(session: WorkerSessionSuccess): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const wsUrl = `${GEMINI_LIVE_WS_BASE}?access_token=${encodeURIComponent(session.token)}`;
+      const ws = new WebSocket(wsUrl);
+      ws.binaryType = 'arraybuffer';
+      this.ws = ws;
+
+      let settled = false;
+      const modelPath = session.model.startsWith('models/')
+        ? session.model
+        : `models/${session.model}`;
+
+      const connectTimeout = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          this.cleanupMediaAndSocket();
+          reject(
+            new CallStartError(
+              'WEBSOCKET',
+              'AI ভয়েস সার্ভারে সংযোগ হতে বেশি সময় লাগছে। আবার চেষ্টা করুন।',
+            ),
+          );
+        }
+      }, 16000);
+
+      ws.onopen = () => {
+        if (this.isDisposed) {
+          ws.close();
+          return;
+        }
+        if (!session.tokenConstrained) {
+          const setupPayload: Record<string, unknown> = {
+            setup: {
+              model: modelPath,
+              generationConfig: {
+                responseModalities: ['AUDIO'],
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: {
+                      voiceName: session.voice,
+                    },
+                  },
+                },
+              },
+              ...(session.systemInstruction
+                ? {
+                    systemInstruction: {
+                      parts: [{ text: session.systemInstruction }],
+                    },
+                  }
+                : {}),
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+            },
+          };
+          ws.send(JSON.stringify(setupPayload));
+        } else {
+          // If constrained token expects a minimal model handshake on v1beta, fallback after 1.5s if setupComplete hasn't arrived
+          this.setupFallbackTimer = window.setTimeout(() => {
+            if (!this.setupComplete && this.ws && this.ws.readyState === WebSocket.OPEN) {
+              this.ws.send(JSON.stringify({ setup: { model: modelPath } }));
+            }
+          }, 1500);
+        }
+      };
+
+      ws.onmessage = async (event) => {
+        if (this.isDisposed) return;
+        let rawText = '';
+        try {
+          if (typeof event.data === 'string') {
+            rawText = event.data;
+          } else if (event.data instanceof ArrayBuffer) {
+            rawText = new TextDecoder('utf-8').decode(event.data);
+          } else if (event.data instanceof Blob) {
+            rawText = await event.data.text();
+          } else {
+            return;
+          }
+          const msg = JSON.parse(rawText) as Record<string, unknown>;
+          this.handleServerMessage(msg, () => {
+            if (!settled) {
+              settled = true;
+              window.clearTimeout(connectTimeout);
+              resolve();
+            }
+          });
+        } catch {
+          // Ignore malformed keepalive frames
+        }
+      };
+
+      ws.onerror = () => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(connectTimeout);
+          this.cleanupMediaAndSocket();
+          reject(
+            new CallStartError(
+              'WEBSOCKET',
+              'AI ভয়েস সংযোগ স্থাপন করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।',
+            ),
+          );
+        }
+      };
+
+      ws.onclose = () => {
+        window.clearTimeout(connectTimeout);
+        if (this.setupFallbackTimer !== null) {
+          window.clearTimeout(this.setupFallbackTimer);
+          this.setupFallbackTimer = null;
+        }
+        if (!settled) {
+          settled = true;
+          this.cleanupMediaAndSocket();
+          reject(
+            new CallStartError(
+              'WEBSOCKET',
+              'ভয়েস সংযোগ বিচ্ছিন্ন হয়ে গেছে। অনুগ্রহ করে আবার চেষ্টা করুন।',
+            ),
+          );
+          return;
+        }
+        if (!this.isDisposed && !this.hasSentEnd) {
+          this.callbacks.onRemoteClose('সংযোগ বিচ্ছিন্ন হয়েছে');
+        }
+      };
+    });
+  }
+
+  private handleServerMessage(msg: Record<string, unknown>, onSetupDone: () => void) {
+    if ('setupComplete' in msg) {
+      if (!this.setupComplete) {
+        this.setupComplete = true;
+        if (this.setupFallbackTimer !== null) {
+          window.clearTimeout(this.setupFallbackTimer);
+          this.setupFallbackTimer = null;
+        }
+        this.connectedAtMs = Date.now();
+        this.startMicStreaming().catch(() => undefined);
+        this.startLevelLoop();
+
+        // Trigger the Bangla greeting immediately after setupComplete
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this.ws.send(
+            JSON.stringify({
+              clientContent: {
+                turns: [
+                  {
+                    role: 'user',
+                    parts: [{ text: 'কল শুরু হয়েছে, সালাম দিয়ে শুরু করুন।' }],
+                  },
+                ],
+                turnComplete: true,
+              },
+            }),
+          );
+        }
+
+        this.callbacks.onStatusChange('listening');
+        if (this.session) {
+          this.callbacks.onConnected(this.session);
+        }
+        onSetupDone();
+      }
+      return;
+    }
+
+    const serverContent = msg.serverContent as
+      | {
+          interrupted?: boolean;
+          turnComplete?: boolean;
+          inputTranscription?: { text?: string };
+          outputTranscription?: { text?: string };
+          modelTurn?: {
+            parts?: Array<{
+              inlineData?: { data?: string; mimeType?: string };
+            }>;
+          };
+        }
+      | undefined;
+
+    if (!serverContent) return;
+
+    // Barge-in: customer spoke over AI -> stop all queued playback immediately
+    if (serverContent.interrupted === true) {
+      this.stopAiPlaybackImmediately();
+      this.activeTurnSpeaker = null;
+      this.callbacks.onStatusChange('listening');
+    }
+
+    // Customer speech transcription
+    if (
+      serverContent.inputTranscription &&
+      typeof serverContent.inputTranscription.text === 'string' &&
+      serverContent.inputTranscription.text.length > 0
+    ) {
+      this.appendTranscript('customer', serverContent.inputTranscription.text);
+    }
+
+    // AI speech transcription
+    if (
+      serverContent.outputTranscription &&
+      typeof serverContent.outputTranscription.text === 'string' &&
+      serverContent.outputTranscription.text.length > 0
+    ) {
+      this.appendTranscript('ai', serverContent.outputTranscription.text);
+    }
+
+    // AI PCM audio chunks
+    const parts = serverContent.modelTurn?.parts;
+    if (Array.isArray(parts)) {
+      for (const part of parts) {
+        const inline = part?.inlineData;
+        if (
+          inline &&
+          typeof inline.data === 'string' &&
+          inline.data.length > 0 &&
+          (!inline.mimeType || inline.mimeType.startsWith('audio/'))
+        ) {
+          const sampleRate = parsePcmSampleRate(inline.mimeType);
+          this.enqueueAiAudio(inline.data, sampleRate);
+        }
+      }
+    }
+
+    if (serverContent.turnComplete) {
+      this.activeTurnSpeaker = null;
+    }
+  }
+
+  private appendTranscript(speaker: 'customer' | 'ai', fragment: string) {
+    const cleaned = fragment.replace(/\s+/g, ' ');
+    if (!cleaned.trim()) return;
+
+    const last = this.transcriptEntries[this.transcriptEntries.length - 1];
+    if (last && last.speaker === speaker && this.activeTurnSpeaker === speaker) {
+      const needsSpace =
+        last.text.length > 0 &&
+        !last.text.endsWith(' ') &&
+        !cleaned.startsWith(' ') &&
+        !/^[।,.!?]/.test(cleaned);
+      last.text = `${last.text}${needsSpace ? ' ' : ''}${cleaned}`.trim();
+    } else {
+      this.turnSeq += 1;
+      this.transcriptEntries.push({
+        id: `turn_${this.turnSeq}`,
+        speaker,
+        text: cleaned.trim(),
+      });
+      this.activeTurnSpeaker = speaker;
+    }
+
+    this.callbacks.onTranscriptUpdate(
+      this.transcriptEntries.map((entry) => ({ ...entry })),
+    );
+  }
+
+  private async startMicStreaming() {
+    if (!this.captureCtx || !this.micStream || this.isDisposed) return;
+
+    const inputRate = this.captureCtx.sampleRate;
+    const source = this.captureCtx.createMediaStreamSource(this.micStream);
+    this.micSource = source;
+
+    const handlePcmFrame = (floatFrame: Float32Array) => {
+      if (this.isDisposed || !this.setupComplete) return;
+      if (this.isMuted) {
+        this.latestCustomerLevel = 0;
+        return;
+      }
+
+      this.latestCustomerLevel = computeRms(floatFrame);
+      const downsampled = downsampleFloat32(floatFrame, inputRate, 16000);
+      this.pcmPendingChunks.push(downsampled);
+      this.pcmPendingSamples += downsampled.length;
+
+      // Batch ~100ms chunks (1600 samples at 16kHz) for efficient WebSocket streaming
+      if (this.pcmPendingSamples >= 1600) {
+        const merged = new Float32Array(this.pcmPendingSamples);
+        let offset = 0;
+        for (const chunk of this.pcmPendingChunks) {
+          merged.set(chunk, offset);
+          offset += chunk.length;
+        }
+        this.pcmPendingChunks = [];
+        this.pcmPendingSamples = 0;
+
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          const base64 = float32ToPcm16Base64(merged);
+          this.ws.send(
+            JSON.stringify({
+              realtimeInput: {
+                audio: {
+                  data: base64,
+                  mimeType: 'audio/pcm;rate=16000',
+                },
+              },
+            }),
+          );
+        }
+      }
+    };
+
+    if (this.captureCtx.audioWorklet) {
+      try {
+        const blob = new Blob([WORKLET_PROCESSOR_CODE], {
+          type: 'application/javascript',
+        });
+        this.workletBlobUrl = URL.createObjectURL(blob);
+        await this.captureCtx.audioWorklet.addModule(this.workletBlobUrl);
+        if (this.isDisposed || !this.captureCtx) return;
+
+        const worklet = new AudioWorkletNode(this.captureCtx, 'xona-pcm-capture');
+        worklet.port.onmessage = (evt) => {
+          if (evt.data instanceof Float32Array) {
+            handlePcmFrame(evt.data);
+          }
+        };
+        source.connect(worklet);
+        this.workletNode = worklet;
+        return;
+      } catch {
+        // Fall through to ScriptProcessorNode fallback
+      }
+    }
+
+    // Fallback for browsers without AudioWorklet support
+    const scriptNode = this.captureCtx.createScriptProcessor(2048, 1, 1);
+    scriptNode.onaudioprocess = (event) => {
+      const channel = event.inputBuffer.getChannelData(0);
+      const copy = new Float32Array(channel.length);
+      copy.set(channel);
+      handlePcmFrame(copy);
+    };
+    source.connect(scriptNode);
+    scriptNode.connect(this.captureCtx.destination);
+    this.scriptNode = scriptNode;
+  }
+
+  private enqueueAiAudio(base64Data: string, sampleRate: number) {
+    if (!this.playbackCtx || !this.playbackAnalyser || this.isDisposed) return;
+
+    if (this.playbackCtx.state === 'suspended') {
+      void this.playbackCtx.resume().catch(() => undefined);
+    }
+
+    const floats = base64Pcm16ToFloat32(base64Data);
+    if (floats.length === 0) return;
+
+    const audioBuffer = this.playbackCtx.createBuffer(1, floats.length, sampleRate);
+    audioBuffer.copyToChannel(floats, 0);
+
+    const source = this.playbackCtx.createBufferSource();
+    source.buffer = audioBuffer;
+    source.connect(this.playbackAnalyser);
+
+    const now = this.playbackCtx.currentTime;
+    const startAt = Math.max(now + 0.015, this.nextPlayTime);
+    this.nextPlayTime = startAt + audioBuffer.duration;
+
+    this.activeSources.add(source);
+    if (!this.isAiSpeaking) {
+      this.isAiSpeaking = true;
+      this.callbacks.onStatusChange('speaking');
+    }
+
+    source.onended = () => {
+      this.activeSources.delete(source);
+      if (this.activeSources.size === 0 && !this.isDisposed) {
+        this.isAiSpeaking = false;
+        this.callbacks.onStatusChange('listening');
+      }
+    };
+
+    try {
+      source.start(startAt);
+    } catch {
+      this.activeSources.delete(source);
+    }
+  }
+
+  private stopAiPlaybackImmediately() {
+    for (const src of this.activeSources) {
+      try {
+        src.onended = null;
+        src.stop();
+        src.disconnect();
+      } catch {
+        // Already stopped
+      }
+    }
+    this.activeSources.clear();
+    this.nextPlayTime = 0;
+    this.isAiSpeaking = false;
+  }
+
+  private startLevelLoop() {
+    if (this.levelRafId !== null) return;
+    const freqData = new Uint8Array(128);
+
+    const tick = () => {
+      if (this.isDisposed) return;
+      let aiLevel = 0;
+      if (this.playbackAnalyser && this.activeSources.size > 0) {
+        this.playbackAnalyser.getByteTimeDomainData(freqData);
+        let sum = 0;
+        for (let i = 0; i < freqData.length; i++) {
+          const v = (freqData[i] - 128) / 128;
+          sum += v * v;
+        }
+        aiLevel = Math.min(1, Math.sqrt(sum / freqData.length) * 3.8);
+      }
+
+      this.callbacks.onAudioLevels({
+        customer: this.isMuted ? 0 : this.latestCustomerLevel,
+        ai: aiLevel,
+      });
+
+      this.levelRafId = window.requestAnimationFrame(tick);
+    };
+
+    this.levelRafId = window.requestAnimationFrame(tick);
+  }
+
+  public setMuted(muted: boolean) {
+    this.isMuted = muted;
+    if (muted) {
+      this.latestCustomerLevel = 0;
+    }
+    if (this.micStream) {
+      for (const track of this.micStream.getAudioTracks()) {
+        track.enabled = !muted;
+      }
+    }
+  }
+
+  public getFormattedTranscript(): string {
+    return this.transcriptEntries
+      .map((entry) => `${entry.speaker === 'customer' ? 'কাস্টমার' : 'AI'}: ${entry.text}`)
+      .join('\n');
+  }
+
+  public getElapsedSeconds(): number {
+    if (this.connectedAtMs === null) return 0;
+    return Math.max(0, Math.round((Date.now() - this.connectedAtMs) / 1000));
+  }
+
+  private cleanupMediaAndSocket() {
+    if (this.setupFallbackTimer !== null) {
+      window.clearTimeout(this.setupFallbackTimer);
+      this.setupFallbackTimer = null;
+    }
+    if (this.levelRafId !== null) {
+      window.cancelAnimationFrame(this.levelRafId);
+      this.levelRafId = null;
+    }
+
+    this.stopAiPlaybackImmediately();
+
+    if (this.workletNode) {
+      try {
+        this.workletNode.port.onmessage = null;
+        this.workletNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.workletNode = null;
+    }
+    if (this.scriptNode) {
+      try {
+        this.scriptNode.onaudioprocess = null;
+        this.scriptNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.scriptNode = null;
+    }
+    if (this.micSource) {
+      try {
+        this.micSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.micSource = null;
+    }
+    if (this.workletBlobUrl) {
+      URL.revokeObjectURL(this.workletBlobUrl);
+      this.workletBlobUrl = null;
+    }
+    if (this.micStream) {
+      for (const track of this.micStream.getTracks()) {
+        track.stop();
+      }
+      this.micStream = null;
+    }
+    if (this.captureCtx) {
+      void this.captureCtx.close().catch(() => undefined);
+      this.captureCtx = null;
+    }
+    if (this.playbackCtx) {
+      void this.playbackCtx.close().catch(() => undefined);
+      this.playbackCtx = null;
+    }
+    this.playbackAnalyser = null;
+
+    if (this.ws) {
+      try {
+        this.ws.onopen = null;
+        this.ws.onmessage = null;
+        this.ws.onerror = null;
+        this.ws.onclose = null;
+        if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
+          this.ws.close(1000, 'Call ended');
+        }
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
+  }
+
+  public sendEndBeaconIfActive() {
+    if (this.hasSentEnd || !this.session || !this.workerUrl) return;
+    this.hasSentEnd = true;
+    this.isDisposed = true;
+
+    const payload = {
+      sessionReceipt: this.session.sessionReceipt,
+      durationSeconds: this.getElapsedSeconds(),
+      transcript: this.getFormattedTranscript(),
+    };
+
+    this.cleanupMediaAndSocket();
+
+    const endUrl = `${this.workerUrl}/v1/session/end`;
+    const bodyStr = JSON.stringify(payload);
+
+    let sent = false;
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      try {
+        const blob = new Blob([bodyStr], { type: 'application/json' });
+        sent = navigator.sendBeacon(endUrl, blob);
+      } catch {
+        sent = false;
+      }
+    }
+
+    if (!sent) {
+      void fetch(endUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bodyStr,
+        keepalive: true,
+      }).catch(() => undefined);
+    }
+  }
+
+  public async end(): Promise<{
+    durationSeconds: number;
+    response: WorkerEndResponse | null;
+  }> {
+    this.isDisposed = true;
+    const durationSeconds = this.getElapsedSeconds();
+    const transcript = this.getFormattedTranscript();
+    const receipt = this.session?.sessionReceipt;
+
+    this.cleanupMediaAndSocket();
+
+    if (this.hasSentEnd || !receipt || !this.workerUrl) {
+      return { durationSeconds, response: null };
+    }
+
+    this.hasSentEnd = true;
+    const endUrl = `${this.workerUrl}/v1/session/end`;
+
+    try {
+      const res = await fetch(endUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionReceipt: receipt,
+          durationSeconds,
+          transcript,
+        }),
+        keepalive: true,
+      });
+      const data = (await res.json()) as WorkerEndResponse;
+      return { durationSeconds, response: data };
+    } catch {
+      return { durationSeconds, response: null };
+    }
+  }
+}

@@ -1,0 +1,359 @@
+import type { Timestamp } from 'firebase/firestore';
+
+export interface SiteSettings {
+  siteName: string;
+  workerUrl?: string;
+  updatedAt?: Timestamp;
+}
+
+export interface PlanSettings {
+  starterPrice?: string | number;
+  growthPrice?: string | number;
+  businessPrice?: string | number;
+  starter?: { price?: string | number };
+  growth?: { price?: string | number };
+  business?: { price?: string | number };
+  updatedAt?: Timestamp;
+}
+
+export type TenantPlan = 'trial' | 'starter' | 'growth' | 'business';
+export type TenantStatus = 'active' | 'paused' | 'suspended';
+export type AiVoiceOption = 'female' | 'male';
+export type WeekdayKey = 'sat' | 'sun' | 'mon' | 'tue' | 'wed' | 'thu' | 'fri';
+export type WidgetColorOption = 'teal' | 'marigold' | 'dark';
+export type WidgetPositionOption = 'bottom-right' | 'bottom-left';
+
+export type KnowledgeItemType = 'faq' | 'block';
+
+export type KnowledgeCategoryId =
+  | 'business'
+  | 'products'
+  | 'delivery'
+  | 'returns'
+  | 'payment'
+  | 'order_process'
+  | 'other';
+
+export type LiveDataTypeKey = 'products_price' | 'stock' | 'order_status';
+
+export interface TenantSetupFlags {
+  websiteConnected?: boolean;
+  knowledgeAdded?: boolean;
+  numberConfigured?: boolean;
+}
+
+export interface TenantAiSettings {
+  botName?: string;
+  greeting?: string;
+  voice?: AiVoiceOption;
+}
+
+export interface TenantOfficeHours {
+  openTime?: string;
+  closeTime?: string;
+  holidays?: WeekdayKey[];
+}
+
+export interface TenantAiRules {
+  neverSay?: string;
+  handoffWhen?: string;
+}
+
+export interface TenantLiveData {
+  enabled?: boolean;
+  endpointUrl?: string;
+  apiKey?: string;
+  dataTypes?: LiveDataTypeKey[];
+  lastTestAt?: Timestamp | null;
+  lastTestOk?: boolean | null;
+}
+
+export interface TenantWidgetSettings {
+  color: WidgetColorOption;
+  position: WidgetPositionOption;
+  welcomeText: string;
+}
+
+export interface PublicWidgetRecord {
+  widgetKey: string;
+  tenantId: string;
+  businessName: string;
+  botName: string;
+  color: WidgetColorOption;
+  position: WidgetPositionOption;
+  welcomeText: string;
+  updatedAt?: Timestamp | null;
+}
+
+export interface TenantRecord {
+  tenantId: string;
+  businessName: string;
+  ownerUid: string;
+  ownerName: string;
+  ownerEmail: string;
+  phone?: string;
+  address?: string;
+  websiteUrl?: string;
+  plan: TenantPlan;
+  minutesBalance: number;
+  status: TenantStatus;
+  todayCalls: number;
+  totalCalls: number;
+  setup?: TenantSetupFlags;
+  aiSettings?: TenantAiSettings;
+  officeHours?: TenantOfficeHours;
+  aiRules?: TenantAiRules;
+  liveData?: TenantLiveData;
+  widgetKey?: string;
+  allowedOrigins?: string[];
+  widgetSettings?: TenantWidgetSettings;
+  createdAt?: Timestamp | null;
+}
+
+export interface KnowledgeItemRecord {
+  id: string;
+  tenantId: string;
+  type: KnowledgeItemType;
+  category: KnowledgeCategoryId;
+  title: string;
+  body: string;
+  active: boolean;
+  sortOrder: number;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface UserLinkRecord {
+  uid: string;
+  name: string;
+  email: string;
+  tenantId: string;
+  role: 'owner' | 'staff';
+  createdAt?: Timestamp | null;
+}
+
+export interface CallRecord {
+  callId: string;
+  tenantId: string;
+  callerName?: string;
+  callerPhone?: string;
+  direction: 'inbound' | 'outbound';
+  status: 'completed' | 'missed' | 'transferred' | 'in_progress';
+  durationSeconds: number;
+  summary?: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface TenantCallRecord {
+  id: string;
+  tenantId: string;
+  source?: string;
+  direction?: string;
+  status?: string;
+  startedAt?: string | Timestamp | null;
+  endedAt?: string | Timestamp | null;
+  durationSeconds: number;
+  minutesUsed?: number;
+  transcript?: string;
+  summary?: string;
+  unanswered?: string[];
+  customerName?: string | null;
+  customerPhone?: string | null;
+  recordingUrl?: string | null;
+}
+
+export type TenantTabId =
+  | 'dashboard'
+  | 'live-calls'
+  | 'call-history'
+  | 'knowledge'
+  | 'staff'
+  | 'numbers'
+  | 'billing'
+  | 'reports'
+  | 'settings';
+
+export type AdminTabId =
+  | 'dashboard'
+  | 'customers'
+  | 'calls'
+  | 'billing'
+  | 'plans'
+  | 'settings';
+
+export interface KnowledgeCategoryMeta {
+  id: KnowledgeCategoryId;
+  label: string;
+  isCoreSix: boolean;
+  tintClass: string;
+  iconColorClass: string;
+}
+
+export const KNOWLEDGE_CATEGORIES: KnowledgeCategoryMeta[] = [
+  {
+    id: 'business',
+    label: 'ব্যবসা পরিচিতি',
+    isCoreSix: true,
+    tintClass: 'bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/30',
+    iconColorClass: 'text-[#0E6B5C] dark:text-[#6EE7C8]',
+  },
+  {
+    id: 'products',
+    label: 'প্রোডাক্ট ও দাম',
+    isCoreSix: true,
+    tintClass: 'bg-[#E9A426]/14 dark:bg-[#E9A426]/18',
+    iconColorClass: 'text-[#A36D0A] dark:text-[#E9A426]',
+  },
+  {
+    id: 'delivery',
+    label: 'ডেলিভারি',
+    isCoreSix: true,
+    tintClass: 'bg-[#12806E]/12 dark:bg-[#12806E]/32',
+    iconColorClass: 'text-[#0E6B5C] dark:text-[#7CEAD0]',
+  },
+  {
+    id: 'returns',
+    label: 'রিটার্ন ও রিফান্ড',
+    isCoreSix: true,
+    tintClass: 'bg-[#D99117]/12 dark:bg-[#D99117]/18',
+    iconColorClass: 'text-[#9A650B] dark:text-[#F2BE5A]',
+  },
+  {
+    id: 'payment',
+    label: 'পেমেন্ট',
+    isCoreSix: true,
+    tintClass: 'bg-[#2FBF71]/12 dark:bg-[#2FBF71]/18',
+    iconColorClass: 'text-[#1D884F] dark:text-[#5BE096]',
+  },
+  {
+    id: 'order_process',
+    label: 'অর্ডার প্রক্রিয়া',
+    isCoreSix: true,
+    tintClass: 'bg-[#0A5347]/14 dark:bg-[#0E6B5C]/38',
+    iconColorClass: 'text-[#0A5347] dark:text-[#E9A426]',
+  },
+  {
+    id: 'other',
+    label: 'অন্যান্য',
+    isCoreSix: false,
+    tintClass: 'bg-[#06231E]/8 dark:bg-[#FAF6F0]/10',
+    iconColorClass: 'text-[#355952] dark:text-[#B9CFC9]',
+  },
+];
+
+export const SUGGESTED_QUESTIONS: {
+  question: string;
+  category: KnowledgeCategoryId;
+}[] = [
+  { question: 'ডেলিভারি চার্জ কত?', category: 'delivery' },
+  { question: 'ক্যাশ অন ডেলিভারি আছে কি?', category: 'payment' },
+  { question: 'রিটার্ন করা যাবে কি?', category: 'returns' },
+  { question: 'অফিসের সময় কখন?', category: 'business' },
+  { question: 'অর্ডার করতে কী লাগবে?', category: 'order_process' },
+];
+
+export const LIVE_DATA_TYPE_OPTIONS: {
+  key: LiveDataTypeKey;
+  label: string;
+}[] = [
+  { key: 'products_price', label: 'প্রোডাক্ট ও দাম' },
+  { key: 'stock', label: 'স্টক' },
+  { key: 'order_status', label: 'অর্ডারের অবস্থা' },
+];
+
+const BANGLA_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+
+export function toBanglaNumber(value: number | string): string {
+  return String(value).replace(/\d/g, (d) => BANGLA_DIGITS[Number(d)] ?? d);
+}
+
+export function formatBanglaDate(timestamp?: Timestamp | null): string {
+  if (!timestamp || typeof timestamp.toDate !== 'function') {
+    return '—';
+  }
+  try {
+    const date = timestamp.toDate();
+    return new Intl.DateTimeFormat('bn-BD', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    }).format(date);
+  } catch {
+    return '—';
+  }
+}
+
+export function formatBanglaDateTime(timestamp?: Timestamp | null): string {
+  if (!timestamp || typeof timestamp.toDate !== 'function') {
+    return '—';
+  }
+  try {
+    const date = timestamp.toDate();
+    return new Intl.DateTimeFormat('bn-BD', {
+      day: 'numeric',
+      month: 'short',
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(date);
+  } catch {
+    return '—';
+  }
+}
+
+export function formatTodayBanglaWithWeekday(date: Date = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat('bn-BD', {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    }).format(date);
+  } catch {
+    return '';
+  }
+}
+
+export function formatCallDuration(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds || 0));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${toBanglaNumber(mins)}:${toBanglaNumber(secs.toString().padStart(2, '0'))}`;
+}
+
+export function getPlanLabel(plan: TenantPlan): string {
+  switch (plan) {
+    case 'trial':
+      return 'Trial';
+    case 'starter':
+      return 'Starter';
+    case 'growth':
+      return 'Growth';
+    case 'business':
+      return 'Business';
+    default:
+      return plan;
+  }
+}
+
+export function getStatusLabel(status: TenantStatus): string {
+  switch (status) {
+    case 'active':
+      return 'সক্রিয়';
+    case 'paused':
+      return 'বিরতি';
+    case 'suspended':
+      return 'স্থগিত';
+    default:
+      return status;
+  }
+}
+
+export const BANGLA_WEEKDAYS: { key: WeekdayKey; short: string; full: string }[] = [
+  { key: 'sat', short: 'শনি', full: 'শনিবার' },
+  { key: 'sun', short: 'রবি', full: 'রবিবার' },
+  { key: 'mon', short: 'সোম', full: 'সোমবার' },
+  { key: 'tue', short: 'মঙ্গল', full: 'মঙ্গলবার' },
+  { key: 'wed', short: 'বুধ', full: 'বুধবার' },
+  { key: 'thu', short: 'বৃহঃ', full: 'বৃহস্পতিবার' },
+  { key: 'fri', short: 'শুক্র', full: 'শুক্রবার' },
+];

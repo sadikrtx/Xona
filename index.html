@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="bn" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Xona — আপনার ব্যবসার AI কল সেন্টার</title>
+    <meta name="description" content="আপনার ব্যবসার AI কল সেন্টার — বাংলাদেশি ব্যবসার জন্য AI ভয়েস কলিং প্ল্যাটফর্ম।" />
+    <meta property="og:title" content="Xona — আপনার ব্যবসার AI কল সেন্টার" />
+    <meta property="og:description" content="আপনার ব্যবসার AI কল সেন্টার — বাংলাদেশি ব্যবসার জন্য AI ভয়েস কলিং প্ল্যাটফর্ম।" />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Noto+Serif+Bengali:wght@500;600;700&family=Sora:wght@700;800&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('xona-theme');
+          if (saved === 'light') {
+            document.documentElement.classList.remove('dark');
+          } else {
+            document.documentElement.classList.add('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[#FAF6F0] text-[#06231E] dark:bg-[#06231E] dark:text-[#FAF6F0] antialiased selection:bg-[#E9A426]/30">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

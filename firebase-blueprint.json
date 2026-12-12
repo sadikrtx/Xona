@@ -1,0 +1,473 @@
+{
+  "entities": {
+    "SiteSettings": {
+      "title": "SiteSettings",
+      "description": "Global branding settings for the platform (siteName).",
+      "type": "object",
+      "properties": {
+        "siteName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Product name displayed across navigation, landing, footer, and document title."
+        },
+        "workerUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Base HTTPS URL of the external xona-brain Cloudflare Worker."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": ["siteName"]
+    },
+    "PlanSettings": {
+      "title": "PlanSettings",
+      "description": "Minute-based pricing plan rates configured by Super Admin.",
+      "type": "object",
+      "properties": {
+        "starterPrice": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Display price for Starter (500 minutes) plan."
+        },
+        "growthPrice": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Display price for Growth (1500 minutes) plan."
+        },
+        "businessPrice": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Display price for Business (5000 minutes) plan."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": []
+    },
+    "SuperAdminSettings": {
+      "title": "SuperAdminSettings",
+      "description": "Allow-list of Super Admin email addresses.",
+      "type": "object",
+      "properties": {
+        "emails": {
+          "type": "array",
+          "description": "Bounded list of authorized Super Admin emails (max 50)."
+        }
+      },
+      "required": ["emails"]
+    },
+    "Tenant": {
+      "title": "Tenant",
+      "description": "Isolated customer business record with profile, setup flags, AI identity, office hours, AI rules, and live data endpoint settings.",
+      "type": "object",
+      "properties": {
+        "tenantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "businessName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 250
+        },
+        "websiteUrl": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["trial", "starter", "growth", "business"]
+        },
+        "minutesBalance": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "paused", "suspended"]
+        },
+        "todayCalls": {
+          "type": "number"
+        },
+        "totalCalls": {
+          "type": "number"
+        },
+        "setup": {
+          "type": "object",
+          "description": "Onboarding completion booleans (websiteConnected, knowledgeAdded, numberConfigured)."
+        },
+        "aiSettings": {
+          "type": "object",
+          "description": "AI persona configuration (botName, greeting, voice)."
+        },
+        "officeHours": {
+          "type": "object",
+          "description": "Business operating hours and weekly holiday days (openTime, closeTime, holidays)."
+        },
+        "aiRules": {
+          "type": "object",
+          "description": "AI guardrails (neverSay, handoffWhen)."
+        },
+        "liveData": {
+          "type": "object",
+          "description": "Live HTTPS data endpoint configuration (enabled, endpointUrl, apiKey, dataTypes, lastTestAt, lastTestOk)."
+        },
+        "widgetKey": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "allowedOrigins": {
+          "type": "array",
+          "description": "Bounded list of allowed https:// origins for embedded widget calls (max 30)."
+        },
+        "widgetSettings": {
+          "type": "object",
+          "description": "Widget appearance and welcome prompt (color, position, welcomeText)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "tenantId",
+        "businessName",
+        "ownerUid",
+        "ownerName",
+        "ownerEmail",
+        "plan",
+        "minutesBalance",
+        "status",
+        "todayCalls",
+        "totalCalls",
+        "createdAt"
+      ]
+    },
+    "KnowledgeItem": {
+      "title": "KnowledgeItem",
+      "description": "Tenant-owned FAQ or policy knowledge block taught to the AI.",
+      "type": "object",
+      "properties": {
+        "tenantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["faq", "block"]
+        },
+        "category": {
+          "type": "string",
+          "enum": ["business", "products", "delivery", "returns", "payment", "order_process", "other"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 220
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "sortOrder": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "tenantId",
+        "type",
+        "category",
+        "title",
+        "body",
+        "active",
+        "sortOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserLink": {
+      "title": "UserLink",
+      "description": "Links a Firebase Auth UID to a tenantId with a role.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "tenantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "staff"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "name", "email", "tenantId", "role", "createdAt"]
+    },
+    "CallRecord": {
+      "title": "CallRecord",
+      "description": "Tenant-scoped voice call log record.",
+      "type": "object",
+      "properties": {
+        "callId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tenantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "callerName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "callerPhone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["inbound", "outbound"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["completed", "missed", "transferred", "in_progress"]
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["callId", "tenantId", "direction", "status", "durationSeconds", "createdAt"]
+    },
+    "PublicWidget": {
+      "title": "PublicWidget",
+      "description": "Publicly readable subset of widget display settings keyed by widgetKey (never stores private tenant or billing data).",
+      "type": "object",
+      "properties": {
+        "widgetKey": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tenantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "businessName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "botName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "color": {
+          "type": "string",
+          "enum": ["teal", "marigold", "dark"]
+        },
+        "position": {
+          "type": "string",
+          "enum": ["bottom-right", "bottom-left"]
+        },
+        "welcomeText": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["widgetKey", "tenantId", "businessName", "botName", "color", "position", "welcomeText"]
+    },
+    "TenantCall": {
+      "title": "TenantCall",
+      "description": "Completed AI voice call record written by xona-brain Worker under tenants/{tenantId}/calls/{sessionId}.",
+      "type": "object",
+      "properties": {
+        "tenantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "direction": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "status": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "endedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "minutesUsed": {
+          "type": "number"
+        },
+        "transcript": {
+          "type": "string",
+          "maxLength": 50000
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "unanswered": {
+          "type": "array",
+          "description": "List of unanswered customer questions extracted from the call (max 50)."
+        },
+        "customerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "customerPhone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "recordingUrl": {
+          "type": "string",
+          "maxLength": 1000
+        }
+      },
+      "required": ["tenantId", "durationSeconds"]
+    }
+  },
+  "firestore": {
+    "/settings/site": {
+      "schema": { "$ref": "#/entities/SiteSettings" },
+      "description": "Global site branding and Worker URL document."
+    },
+    "/settings/plans": {
+      "schema": { "$ref": "#/entities/PlanSettings" },
+      "description": "Optional plan pricing document for Starter, Growth, and Business."
+    },
+    "/settings/superAdmins": {
+      "schema": { "$ref": "#/entities/SuperAdminSettings" },
+      "description": "Email allow-list defining Super Admin users."
+    },
+    "/tenants/{tenantId}": {
+      "schema": { "$ref": "#/entities/Tenant" },
+      "description": "Isolated tenant business records owned by a single ownerUid."
+    },
+    "/tenants/{tenantId}/knowledgeItems/{itemId}": {
+      "schema": { "$ref": "#/entities/KnowledgeItem" },
+      "description": "Tenant-isolated knowledge base FAQs and policy blocks."
+    },
+    "/tenants/{tenantId}/calls/{sessionId}": {
+      "schema": { "$ref": "#/entities/TenantCall" },
+      "description": "Completed call logs written by xona-brain Worker (owner read, unanswered update, owner delete; Super Admin read-only)."
+    },
+    "/publicWidgets/{widgetKey}": {
+      "schema": { "$ref": "#/entities/PublicWidget" },
+      "description": "Publicly readable widget display metadata (zero private fields)."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserLink" },
+      "description": "User profile document linking uid to tenantId and role."
+    },
+    "/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallRecord" },
+      "description": "Tenant-isolated voice call records queried by tenantId."
+    }
+  }
+}

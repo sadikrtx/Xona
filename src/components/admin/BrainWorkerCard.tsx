@@ -1,0 +1,350 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Cpu,
+  Loader2,
+  Lock,
+  Pencil,
+  Save,
+  XCircle,
+} from 'lucide-react';
+import { useSiteSettings } from '../../contexts/SiteSettingsContext';
+
+type HealthStatus =
+  | { state: 'ok'; message: string; timeLabel: string }
+  | { state: 'missing_secrets'; message: string; secrets: string[]; timeLabel: string }
+  | { state: 'error'; message: string; timeLabel: string };
+
+export function BrainWorkerCard() {
+  const { workerUrl, settingsLoaded, updateWorkerUrl } = useSiteSettings();
+
+  const [editing, setEditing] = useState(false);
+  const [draftUrl, setDraftUrl] = useState(workerUrl);
+  const [saving, setSaving] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [healthResult, setHealthResult] = useState<HealthStatus | null>(null);
+
+  // Sync draftUrl from Firestore without clobbering active edits; lock when saved value exists
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    if (!editing) {
+      setDraftUrl(workerUrl);
+    }
+  }, [workerUrl, settingsLoaded, editing]);
+
+  const showEditForm = !workerUrl || editing;
+
+  const handleOpenEdit = () => {
+    setDraftUrl(workerUrl);
+    setErrorMsg(null);
+    setSavedNotice(false);
+    setEditing(true);
+  };
+
+  const handleCancel = () => {
+    setDraftUrl(workerUrl);
+    setErrorMsg(null);
+    setEditing(false);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setSavedNotice(false);
+    setHealthResult(null);
+
+    const trimmed = draftUrl.trim().replace(/\/+$/, '');
+    if (!trimmed) {
+      setErrorMsg('Worker-এর https:// ঠিকানা লিখুন।');
+      return;
+    }
+    if (!trimmed.startsWith('https://')) {
+      setErrorMsg('Worker URL অবশ্যই https:// দিয়ে শুরু হতে হবে।');
+      return;
+    }
+
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'https:' || !parsed.hostname) {
+        setErrorMsg('সঠিক https:// Worker URL লিখুন।');
+        return;
+      }
+    } catch {
+      setErrorMsg('সঠিক https:// Worker URL লিখুন।');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await updateWorkerUrl(trimmed);
+      setDraftUrl(trimmed);
+      setEditing(false);
+      setSavedNotice(true);
+    } catch (err) {
+      const msg =
+        err instanceof Error && !err.message.startsWith('{')
+          ? err.message
+          : 'Worker URL সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।';
+      setErrorMsg(msg);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleHealthTest = async () => {
+    const targetBase = workerUrl.trim().replace(/\/+$/, '');
+    if (!targetBase) return;
+
+    setTesting(true);
+    setHealthResult(null);
+    setErrorMsg(null);
+
+    const timeLabel = new Intl.DateTimeFormat('bn-BD', {
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(new Date());
+
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 10000);
+
+    try {
+      const res = await fetch(`${targetBase}/health`, {
+        method: 'GET',
+        signal: controller.signal,
+      });
+
+      let payload: Record<string, unknown> | null = null;
+      try {
+        payload = (await res.json()) as Record<string, unknown>;
+      } catch {
+        payload = null;
+      }
+
+      const missingSecrets = Array.isArray(payload?.missingSecrets)
+        ? payload.missingSecrets.filter((s): s is string => typeof s === 'string' && s.length > 0)
+        : [];
+
+      if (missingSecrets.length > 0) {
+        setHealthResult({
+          state: 'missing_secrets',
+          message: 'Worker সাড়া দিয়েছে, তবে কিছু সিক্রেট কনফিগার করা হয়নি:',
+          secrets: missingSecrets,
+          timeLabel,
+        });
+      } else if (res.ok && payload && payload.ok === true) {
+        setHealthResult({
+          state: 'ok',
+          message: 'সংযোগ ঠিক আছে — Brain Worker সচল আছে',
+          timeLabel,
+        });
+      } else if (res.ok && payload && payload.ok === false) {
+        const detail =
+          typeof payload.message === 'string' && payload.message.trim()
+            ? payload.message.trim()
+            : 'Worker প্রস্তুত নয়';
+        setHealthResult({
+          state: 'error',
+          message: detail,
+          timeLabel,
+        });
+      } else if (res.ok) {
+        setHealthResult({
+          state: 'error',
+          message: 'সার্ভার সাড়া দিয়েছে, তবে সঠিক health ডেটা মেলেনি',
+          timeLabel,
+        });
+      } else {
+        setHealthResult({
+          state: 'error',
+          message: `Worker সাড়া দেয়নি (HTTP ${res.status})`,
+          timeLabel,
+        });
+      }
+    } catch {
+      setHealthResult({
+        state: 'error',
+        message: 'Worker-এ পৌঁছানো যায়নি — URL বা নেটওয়ার্ক যাচাই করুন',
+        timeLabel,
+      });
+    } finally {
+      window.clearTimeout(timeoutId);
+      setTesting(false);
+    }
+  };
+
+  return (
+    <div className="lg:col-span-6 xona-glass p-6 sm:p-8 flex flex-col justify-between">
+      <div>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="inline-flex items-center gap-2 text-[#0E6B5C] dark:text-[#E9A426] mb-2">
+              <Cpu className="h-4 w-4" strokeWidth={1.8} />
+              <span className="text-xs font-semibold">ভয়েস ইঞ্জিন সংযোগ</span>
+            </div>
+            <h2 className="font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              Brain Worker
+            </h2>
+          </div>
+
+          {!showEditForm && (
+            <button
+              type="button"
+              onClick={handleOpenEdit}
+              className="xona-btn-secondary px-4 py-2 text-xs sm:text-sm cursor-pointer"
+            >
+              <Pencil className="h-3.5 w-3.5" strokeWidth={1.9} />
+              <span>এডিট</span>
+            </button>
+          )}
+        </div>
+
+        <p className="mt-2 text-sm text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
+          Cloudflare-এ চলা <span className="font-mono text-xs">xona-brain</span> Worker-এর বেস URL এখানে যুক্ত করুন। সব কলের সেশন ও মিনিট হিসাব এই Worker-এর মাধ্যমে চলবে।
+        </p>
+
+        {!settingsLoaded ? (
+          <div className="mt-6 h-12 rounded-2xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/10 animate-pulse" />
+        ) : !showEditForm ? (
+          /* Locked Saved View */
+          <div className="mt-6 space-y-5">
+            <div className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/65 px-4 py-3.5">
+              <p className="text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9] mb-1">
+                Worker Base URL (workerUrl)
+              </p>
+              <p className="font-mono text-xs sm:text-sm text-[#0E6B5C] dark:text-[#E9A426] break-all select-all">
+                {workerUrl}
+              </p>
+            </div>
+
+            {savedNotice && (
+              <p className="inline-flex items-center gap-1.5 text-sm text-[#2FBF71]">
+                <Check className="h-4 w-4" strokeWidth={2.2} />
+                <span>Worker URL সংরক্ষিত হয়েছে।</span>
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                disabled={testing}
+                onClick={() => void handleHealthTest()}
+                className="xona-btn-primary px-5 py-2.5 text-sm cursor-pointer"
+              >
+                {testing ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                    <span>টেস্ট হচ্ছে...</span>
+                  </>
+                ) : (
+                  <>
+                    <Activity className="h-4 w-4" strokeWidth={2} />
+                    <span>টেস্ট করুন</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {healthResult && (
+              <div
+                role="status"
+                className={`rounded-2xl border px-4 py-3 text-sm space-y-1.5 ${
+                  healthResult.state === 'ok'
+                    ? 'border-[#2FBF71]/40 bg-[#2FBF71]/10 text-[#197B47] dark:text-[#7CE8AB]'
+                    : healthResult.state === 'missing_secrets'
+                      ? 'border-[#E9A426]/50 bg-[#E9A426]/12 text-[#8F5F09] dark:text-[#F6CB73]'
+                      : 'border-[#E4572E]/45 bg-[#E4572E]/10 text-[#B53714] dark:text-[#FFB09A]'
+                }`}
+              >
+                <div className="flex items-start gap-2 font-semibold">
+                  {healthResult.state === 'ok' ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" strokeWidth={2} />
+                  ) : healthResult.state === 'missing_secrets' ? (
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" strokeWidth={2} />
+                  ) : (
+                    <XCircle className="h-4 w-4 shrink-0 mt-0.5" strokeWidth={2} />
+                  )}
+                  <span>
+                    {healthResult.message} ({healthResult.timeLabel})
+                  </span>
+                </div>
+                {healthResult.state === 'missing_secrets' && (
+                  <p className="font-mono text-xs pl-6 break-all">
+                    {healthResult.secrets.join(', ')}
+                  </p>
+                )}
+              </div>
+            )}
+
+            <p className="flex items-center gap-1.5 text-xs text-[#4C7169] dark:text-[#B9CFC9]/75">
+              <Lock className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
+              <span>URL সুরক্ষিত আছে — বদলাতে উপরের “এডিট” বাটনে চাপুন।</span>
+            </p>
+          </div>
+        ) : (
+          /* Edit / Initial Setup Form */
+          <form onSubmit={handleSave} className="mt-6 space-y-4">
+            <div>
+              <label
+                htmlFor="admin-worker-url"
+                className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+              >
+                Worker Base URL (workerUrl)
+              </label>
+              <input
+                id="admin-worker-url"
+                type="url"
+                maxLength={500}
+                value={draftUrl}
+                onChange={(e) => setDraftUrl(e.target.value)}
+                placeholder="https://xona-brain.your-account.workers.dev"
+                className="xona-input font-mono text-sm"
+              />
+            </div>
+
+            {errorMsg && (
+              <p className="text-sm text-[#E4572E]" role="alert">
+                {errorMsg}
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <button
+                type="submit"
+                disabled={saving}
+                className="xona-btn-primary px-6 py-2.5 text-sm cursor-pointer"
+              >
+                {saving ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                    <span>সংরক্ষণ হচ্ছে...</span>
+                  </>
+                ) : (
+                  <>
+                    <Save className="h-4 w-4" strokeWidth={2} />
+                    <span>সংরক্ষণ করুন</span>
+                  </>
+                )}
+              </button>
+
+              {workerUrl && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleCancel}
+                  className="xona-btn-secondary px-5 py-2.5 text-sm cursor-pointer"
+                >
+                  বাতিল
+                </button>
+              )}
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}

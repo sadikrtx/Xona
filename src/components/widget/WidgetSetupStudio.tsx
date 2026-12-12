@@ -1,0 +1,1098 @@
+import React, { useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowUpRight,
+  Check,
+  Code2,
+  Copy,
+  Globe,
+  Headphones,
+  KeyRound,
+  Loader2,
+  Palette,
+  Phone,
+  Plus,
+  RefreshCw,
+  Save,
+  ShieldCheck,
+  Smartphone,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { doc, updateDoc, writeBatch } from 'firebase/firestore';
+import { useSiteSettings } from '../../contexts/SiteSettingsContext';
+import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import {
+  buildPublicWidgetPayload,
+  DEFAULT_WIDGET_SETTINGS,
+  generateWidgetKey,
+  maskWidgetKey,
+  normalizeWidgetSettings,
+} from '../../lib/publicWidgetSync';
+import type {
+  TenantRecord,
+  WidgetColorOption,
+  WidgetPositionOption,
+} from '../../types/xona';
+import { CallStage } from '../call/CallStage';
+
+interface WidgetSetupStudioProps {
+  tenant: TenantRecord | null;
+  initialOpenStudio?: boolean;
+}
+
+const COLOR_OPTIONS: {
+  id: WidgetColorOption;
+  label: string;
+  swatchBg: string;
+  buttonClasses: string;
+}[] = [
+  {
+    id: 'teal',
+    label: 'ডিপ টিল',
+    swatchBg: 'bg-[#0E6B5C]',
+    buttonClasses:
+      'bg-[#0E6B5C] text-[#FAF6F0] shadow-[0_12px_28px_-6px_rgba(14,107,92,0.75)]',
+  },
+  {
+    id: 'marigold',
+    label: 'মেরিগোল্ড',
+    swatchBg: 'bg-[#E9A426]',
+    buttonClasses:
+      'bg-[#E9A426] text-[#06231E] shadow-[0_12px_28px_-6px_rgba(233,164,38,0.75)]',
+  },
+  {
+    id: 'dark',
+    label: 'ডার্ক টিল',
+    swatchBg: 'bg-[#06231E]',
+    buttonClasses:
+      'bg-[#06231E] text-[#E9A426] border border-[#E9A426]/55 shadow-[0_12px_28px_-6px_rgba(6,35,30,0.85)]',
+  },
+];
+
+const POSITION_OPTIONS: { id: WidgetPositionOption; label: string }[] = [
+  { id: 'bottom-right', label: 'নিচে ডানে' },
+  { id: 'bottom-left', label: 'নিচে বামে' },
+];
+
+export function WidgetSetupStudio({
+  tenant,
+  initialOpenStudio = false,
+}: WidgetSetupStudioProps) {
+  const { workerUrl, siteName } = useSiteSettings();
+  const [studioOpen, setStudioOpen] = useState(initialOpenStudio);
+
+  const savedWidgetKey = tenant?.widgetKey ?? '';
+  const savedOrigins = tenant?.allowedOrigins ?? [];
+  const savedAppearance = normalizeWidgetSettings(tenant?.widgetSettings);
+
+  // Local appearance draft synced from real saved values
+  const [color, setColor] = useState<WidgetColorOption>(savedAppearance.color);
+  const [position, setPosition] = useState<WidgetPositionOption>(savedAppearance.position);
+  const [welcomeText, setWelcomeText] = useState<string>(
+    tenant?.widgetSettings?.welcomeText ?? DEFAULT_WIDGET_SETTINGS.welcomeText,
+  );
+
+  // Origin editor
+  const [originInput, setOriginInput] = useState('');
+  const [originError, setOriginError] = useState<string | null>(null);
+  const [savingOrigin, setSavingOrigin] = useState(false);
+  const [originToRemove, setOriginToRemove] = useState<string | null>(null);
+
+  // Key actions
+  const [generatingKey, setGeneratingKey] = useState(false);
+  const [confirmRegenerateOpen, setConfirmRegenerateOpen] = useState(false);
+
+  // Appearance save
+  const [savingAppearance, setSavingAppearance] = useState(false);
+
+  // Copy states
+  const [copiedKey, setCopiedKey] = useState(false);
+  const [copiedEmbed, setCopiedEmbed] = useState(false);
+
+  // Live preview test call modal
+  const [previewCallOpen, setPreviewCallOpen] = useState(false);
+
+  // Feedback
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  const savedColor = tenant?.widgetSettings?.color;
+  const savedPosition = tenant?.widgetSettings?.position;
+  const savedWelcome = tenant?.widgetSettings?.welcomeText;
+
+  useEffect(() => {
+    if (savedColor === 'teal' || savedColor === 'marigold' || savedColor === 'dark') {
+      setColor(savedColor);
+    }
+    if (savedPosition === 'bottom-right' || savedPosition === 'bottom-left') {
+      setPosition(savedPosition);
+    }
+    if (typeof savedWelcome === 'string') {
+      setWelcomeText(savedWelcome);
+    }
+  }, [savedColor, savedPosition, savedWelcome]);
+
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    window.setTimeout(() => {
+      setToastMessage((prev) => (prev === msg ? null : prev));
+    }, 3000);
+  };
+
+  const copyText = async (text: string, which: 'key' | 'embed') => {
+    try {
+      await navigator.clipboard.writeText(text);
+      if (which === 'key') {
+        setCopiedKey(true);
+        window.setTimeout(() => setCopiedKey(false), 2000);
+      } else {
+        setCopiedEmbed(true);
+        window.setTimeout(() => setCopiedEmbed(false), 2000);
+      }
+      showToast('কপি হয়েছে');
+    } catch {
+      setErrorBanner('ক্লিপবোর্ডে কপি করা যায়নি। ম্যানুয়ালি সিলেক্ট করে কপি করুন।');
+    }
+  };
+
+  const handleGenerateOrRegenerateKey = async () => {
+    if (!tenant?.tenantId) return;
+    setErrorBanner(null);
+    setGeneratingKey(true);
+    try {
+      const newKey = generateWidgetKey();
+      const oldKey = tenant.widgetKey;
+      const websiteConnected = savedOrigins.length > 0;
+
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'tenants', tenant.tenantId), {
+        widgetKey: newKey,
+        'setup.websiteConnected': websiteConnected,
+        ...(tenant.widgetSettings
+          ? {}
+          : {
+              widgetSettings: {
+                color,
+                position,
+                welcomeText: welcomeText.trim().slice(0, 160),
+              },
+            }),
+      });
+
+      if (oldKey && oldKey !== newKey) {
+        batch.delete(doc(db, 'publicWidgets', oldKey));
+      }
+
+      batch.set(
+        doc(db, 'publicWidgets', newKey),
+        buildPublicWidgetPayload(tenant, newKey, {
+          widgetSettings: {
+            color,
+            position,
+            welcomeText: welcomeText.trim().slice(0, 160),
+          },
+        }),
+      );
+
+      await batch.commit();
+      setConfirmRegenerateOpen(false);
+      showToast(oldKey ? 'নতুন উইজেট key তৈরি হয়েছে' : 'উইজেট চালু হয়েছে');
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.WRITE, `tenants/${tenant.tenantId}`);
+      } catch {
+        setErrorBanner('উইজেট key তৈরি করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
+      }
+    } finally {
+      setGeneratingKey(false);
+    }
+  };
+
+  const handleAddOrigin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setOriginError(null);
+    setErrorBanner(null);
+
+    if (!tenant?.tenantId) return;
+    const raw = originInput.trim();
+    if (!raw) {
+      setOriginError('একটি https:// ওয়েবসাইট অরিজিন লিখুন।');
+      return;
+    }
+
+    if (!raw.startsWith('https://')) {
+      setOriginError('অবশ্যই https:// দিয়ে শুরু হতে হবে (যেমন: https://example.com)।');
+      return;
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      setOriginError('সঠিক https:// অরিজিন লিখুন (যেমন: https://example.com)।');
+      return;
+    }
+
+    if (parsed.protocol !== 'https:' || !parsed.hostname || !parsed.hostname.includes('.')) {
+      setOriginError('সঠিক ডোমেইনসহ https:// অরিজিন লিখুন।');
+      return;
+    }
+
+    // Reject path, query string, or hash
+    const hasPath = parsed.pathname !== '/' && parsed.pathname !== '';
+    const hadTrailingSlashOnly = raw.endsWith('/') && !hasPath;
+    if (hasPath || parsed.search || parsed.hash || hadTrailingSlashOnly) {
+      setOriginError('শুধু মূল অরিজিন দিন, কোনো পাথ বা স্ল্যাশ নয় (যেমন: https://example.com)।');
+      return;
+    }
+
+    const normalized = parsed.origin;
+    if (savedOrigins.includes(normalized)) {
+      setOriginError('এই ওয়েবসাইটটি আগেই তালিকায় আছে।');
+      return;
+    }
+
+    if (savedOrigins.length >= 30) {
+      setOriginError('সর্বোচ্চ ৩০টি ওয়েবসাইট যোগ করা যাবে।');
+      return;
+    }
+
+    setSavingOrigin(true);
+    try {
+      const nextOrigins = [...savedOrigins, normalized];
+      const websiteConnected = Boolean(savedWidgetKey && nextOrigins.length > 0);
+      await updateDoc(doc(db, 'tenants', tenant.tenantId), {
+        allowedOrigins: nextOrigins,
+        'setup.websiteConnected': websiteConnected,
+      });
+      setOriginInput('');
+      showToast('ওয়েবসাইট যোগ হয়েছে');
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, `tenants/${tenant.tenantId}`);
+      } catch {
+        setOriginError('ওয়েবসাইট সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।');
+      }
+    } finally {
+      setSavingOrigin(false);
+    }
+  };
+
+  const handleConfirmRemoveOrigin = async () => {
+    if (!tenant?.tenantId || !originToRemove) return;
+    setSavingOrigin(true);
+    setErrorBanner(null);
+    try {
+      const nextOrigins = savedOrigins.filter((item) => item !== originToRemove);
+      const websiteConnected = Boolean(savedWidgetKey && nextOrigins.length > 0);
+      await updateDoc(doc(db, 'tenants', tenant.tenantId), {
+        allowedOrigins: nextOrigins,
+        'setup.websiteConnected': websiteConnected,
+      });
+      setOriginToRemove(null);
+      showToast('ওয়েবসাইট সরানো হয়েছে');
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, `tenants/${tenant.tenantId}`);
+      } catch {
+        setErrorBanner('ওয়েবসাইট সরানো যায়নি। আবার চেষ্টা করুন।');
+      }
+    } finally {
+      setSavingOrigin(false);
+    }
+  };
+
+  const handleSaveAppearance = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tenant?.tenantId) return;
+    setErrorBanner(null);
+    setSavingAppearance(true);
+
+    const nextSettings = {
+      color,
+      position,
+      welcomeText: welcomeText.trim().slice(0, 160),
+    };
+
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'tenants', tenant.tenantId), {
+        widgetSettings: nextSettings,
+      });
+      if (savedWidgetKey) {
+        batch.set(
+          doc(db, 'publicWidgets', savedWidgetKey),
+          buildPublicWidgetPayload(tenant, savedWidgetKey, {
+            widgetSettings: nextSettings,
+          }),
+        );
+      }
+      await batch.commit();
+      showToast('উইজেট ডিজাইন সেভ হয়েছে');
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.WRITE, `tenants/${tenant.tenantId}`);
+      } catch {
+        setErrorBanner('উইজেট সেটিংস সেভ করা যায়নি। আবার চেষ্টা করুন।');
+      }
+    } finally {
+      setSavingAppearance(false);
+    }
+  };
+
+  const appOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const embedCode = savedWidgetKey
+    ? `<script src="${appOrigin}/widget.js" data-xona-key="${savedWidgetKey}" async></script>`
+    : '';
+
+  const activeColorMeta =
+    COLOR_OPTIONS.find((opt) => opt.id === color) ?? COLOR_OPTIONS[0];
+
+  const businessName = tenant?.businessName || 'আপনার ব্যবসা';
+  const botName = tenant?.aiSettings?.botName || `${siteName} সহকারী`;
+
+  /* VIEW 1: Three Channel Option Cards (উইজেট active + 096 & SIM coming soon) */
+  if (!studioOpen) {
+    const websiteReady = Boolean(savedWidgetKey && savedOrigins.length > 0);
+
+    return (
+      <section className="space-y-8">
+        <div className="max-w-2xl">
+          <div className="inline-flex items-center gap-2 text-[#0E6B5C] dark:text-[#E9A426] mb-2">
+            <Headphones className="h-4 w-4" strokeWidth={1.8} />
+            <span className="text-xs font-semibold">কল চ্যানেল</span>
+          </div>
+          <h1 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+            কল চ্যানেল ও নাম্বার সেটআপ
+          </h1>
+          <p className="mt-2 text-sm sm:text-base text-[#355952] dark:text-[#B9CFC9]">
+            কাস্টমাররা কীভাবে আপনার AI-র সাথে কথা বলবেন—ওয়েবসাইট উইজেট এখনই চালু করতে পারবেন; 096 ও SIM নাম্বার পরের ধাপে যুক্ত হবে।
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+          {/* Card 1: ওয়েবসাইট কল উইজেট (LIVE & INTERACTIVE) */}
+          <button
+            type="button"
+            onClick={() => setStudioOpen(true)}
+            className="text-left xona-glass-elevated xona-card-lift p-6 sm:p-7 flex flex-col justify-between min-h-[260px] cursor-pointer group"
+          >
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-[#E9A426] text-[#06231E] shadow-[0_10px_24px_-6px_rgba(233,164,38,0.65)]">
+                  <Globe className="h-6 w-6" strokeWidth={1.9} />
+                </div>
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#2FBF71]">
+                  <span className="h-2 w-2 rounded-full bg-[#2FBF71]" />
+                  <span>{websiteReady ? 'সংযুক্ত আছে' : 'চালু করুন'}</span>
+                </span>
+              </div>
+
+              <h2 className="mt-6 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                ওয়েবসাইট কল উইজেট
+              </h2>
+              <p className="mt-2.5 text-sm leading-relaxed text-[#355952] dark:text-[#B9CFC9]">
+                এক লাইনের কোড বসিয়ে আপনার ওয়েবসাইটের ভিজিটরদের জন্য সরাসরি ব্রাউজার AI কল চালু করুন।
+              </p>
+            </div>
+
+            <div className="mt-6 pt-4 border-t border-[#E9A426]/25 flex items-center justify-between text-sm font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+              <span>{savedWidgetKey ? 'উইজেট স্টুডিও খুলুন' : 'উইজেট সেটআপ করুন'}</span>
+              <ArrowUpRight
+                className="h-4 w-4 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+                strokeWidth={2.2}
+              />
+            </div>
+          </button>
+
+          {/* Card 2: 096 ভার্চুয়াল নাম্বার (Designed শীঘ্রই) */}
+          <div className="xona-glass p-6 sm:p-7 flex flex-col justify-between min-h-[260px] border-[#0E6B5C]/25 dark:border-[#FAF6F0]/12 opacity-90">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#0E6B5C]/35 dark:text-[#E9A426]">
+                  <Phone className="h-5 w-5" strokeWidth={1.8} />
+                </div>
+                <span className="font-wordmark text-lg font-extrabold tracking-tight text-[#0E6B5C]/65 dark:text-[#E9A426]/80">
+                  096
+                </span>
+              </div>
+              <h2 className="mt-6 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                096 ভার্চুয়াল নাম্বার
+              </h2>
+              <p className="mt-2.5 text-sm leading-relaxed text-[#355952] dark:text-[#B9CFC9]">
+                বাংলাদেশের যেকোনো মোবাইল বা ল্যান্ডলাইন থেকে কাস্টমার কল করলে AI সাথে সাথে উত্তর দেবে।
+              </p>
+            </div>
+            <div className="mt-6 pt-4 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
+              <span className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                শীঘ্রই
+              </span>
+            </div>
+          </div>
+
+          {/* Card 3: ব্যবসায়িক SIM সংযোগ (Designed শীঘ্রই) */}
+          <div className="xona-glass p-6 sm:p-7 flex flex-col justify-between min-h-[260px] border-[#0E6B5C]/25 dark:border-[#FAF6F0]/12 opacity-90">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#0E6B5C]/35 dark:text-[#E9A426]">
+                  <Smartphone className="h-5 w-5" strokeWidth={1.8} />
+                </div>
+                <span className="font-wordmark text-lg font-extrabold tracking-tight text-[#0E6B5C]/65 dark:text-[#E9A426]/80">
+                  SIM
+                </span>
+              </div>
+              <h2 className="mt-6 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                ব্যবসায়িক SIM সংযোগ
+              </h2>
+              <p className="mt-2.5 text-sm leading-relaxed text-[#355952] dark:text-[#B9CFC9]">
+                আপনার পরিচিত মোবাইল নাম্বার ব্যবহার করেই ইনকামিং ও আউটগোয়িং অর্ডার কল পরিচালনা করুন।
+              </p>
+            </div>
+            <div className="mt-6 pt-4 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
+              <span className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                শীঘ্রই
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  /* VIEW 2: WIDGET SETUP STUDIO WITH LIVE PHONE PREVIEW */
+  return (
+    <div className="space-y-6">
+      {/* Studio Top Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <button
+            type="button"
+            onClick={() => setStudioOpen(false)}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer mb-2"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={2} />
+            <span>সব চ্যানেল</span>
+          </button>
+          <h1 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+            ওয়েবসাইট কল উইজেট স্টুডিও
+          </h1>
+          <p className="mt-1 text-sm text-[#355952] dark:text-[#B9CFC9]">
+            উইজেট key তৈরি করুন, অনুমোদিত ওয়েবসাইট যোগ করুন এবং লাইভ প্রিভিউতে টেস্ট করুন।
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 text-xs font-semibold">
+          {tenant?.setup?.websiteConnected ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#2FBF71]/35 bg-[#2FBF71]/12 px-3.5 py-1.5 text-[#1D884F] dark:text-[#7CE8AB]">
+              <Check className="h-3.5 w-3.5" strokeWidth={2.4} />
+              <span>ওয়েবসাইট সংযুক্ত</span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E9A426]/40 bg-[#E9A426]/12 px-3.5 py-1.5 text-[#9A650B] dark:text-[#E9A426]">
+              <span>key ও ওয়েবসাইট যোগ করুন</span>
+            </span>
+          )}
+        </div>
+      </div>
+
+      {errorBanner && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-[#E4572E]/45 bg-[#E4572E]/10 px-4 py-3 text-sm text-[#B53714] dark:text-[#FFB09A] flex items-center justify-between gap-3"
+        >
+          <span>{errorBanner}</span>
+          <button
+            type="button"
+            onClick={() => setErrorBanner(null)}
+            aria-label="বন্ধ করুন"
+            className="shrink-0 cursor-pointer"
+          >
+            <X className="h-4 w-4" strokeWidth={2} />
+          </button>
+        </div>
+      )}
+
+      {/* 2-Column Studio Grid: Controls Left (7 cols) + Sticky Live Phone Preview Right (5 cols) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="lg:col-span-7 space-y-6">
+          {/* BLOCK 1: WIDGET KEY */}
+          <section className="xona-glass p-6 space-y-4">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#0E6B5C]/35 dark:text-[#E9A426]">
+                <KeyRound className="h-5 w-5" strokeWidth={1.8} />
+              </div>
+              <div>
+                <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  উইজেট Key
+                </h2>
+                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                  এই key দিয়ে আপনার ওয়েবসাইটের কলগুলো চেনা হবে।
+                </p>
+              </div>
+            </div>
+
+            {!savedWidgetKey ? (
+              <div className="pt-2">
+                <button
+                  type="button"
+                  disabled={generatingKey}
+                  onClick={() => void handleGenerateOrRegenerateKey()}
+                  className="xona-btn-primary px-6 py-3 text-sm cursor-pointer"
+                >
+                  {generatingKey ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                      <span>চালু হচ্ছে...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="h-4 w-4" strokeWidth={2} />
+                      <span>উইজেট চালু করুন</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.05] dark:bg-[#06231E]/70 px-4 py-3">
+                  <span className="font-mono text-sm font-semibold tracking-wide text-[#06231E] dark:text-[#E9A426]">
+                    {maskWidgetKey(savedWidgetKey)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void copyText(savedWidgetKey, 'key')}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[#0E6B5C]/25 dark:border-[#FAF6F0]/18 px-3.5 py-1.5 text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0] hover:border-[#E9A426] transition-colors cursor-pointer"
+                  >
+                    {copiedKey ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-[#2FBF71]" strokeWidth={2.3} />
+                        <span>কপি হয়েছে</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" strokeWidth={1.9} />
+                        <span>কপি করুন</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    disabled={generatingKey}
+                    onClick={() => setConfirmRegenerateOpen(true)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9] hover:text-[#E4572E] transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.9} />
+                    <span>নতুন key বানান</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* BLOCK 2: ALLOWED ORIGINS */}
+          <section className="xona-glass p-6 space-y-4">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#0E6B5C]/35 dark:text-[#E9A426]">
+                <ShieldCheck className="h-5 w-5" strokeWidth={1.8} />
+              </div>
+              <div>
+                <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  অনুমোদিত ওয়েবসাইট
+                </h2>
+                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                  শুধু এই ওয়েবসাইটগুলো থেকেই কল আসতে পারবে।
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleAddOrigin} className="flex flex-col sm:flex-row gap-2.5">
+              <input
+                type="url"
+                value={originInput}
+                onChange={(e) => {
+                  setOriginInput(e.target.value);
+                  if (originError) setOriginError(null);
+                }}
+                placeholder="https://example.com"
+                className="xona-input font-mono text-sm flex-1"
+              />
+              <button
+                type="submit"
+                disabled={savingOrigin}
+                className="xona-btn-primary px-5 py-2.5 text-sm cursor-pointer shrink-0"
+              >
+                {savingOrigin ? (
+                  <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                ) : (
+                  <Plus className="h-4 w-4" strokeWidth={2.2} />
+                )}
+                <span>যোগ করুন</span>
+              </button>
+            </form>
+
+            {originError && (
+              <p className="text-xs sm:text-sm text-[#E4572E]" role="alert">
+                {originError}
+              </p>
+            )}
+
+            {savedOrigins.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-[#0E6B5C]/22 dark:border-[#FAF6F0]/14 px-4 py-4 text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+                এখনো কোনো ওয়েবসাইট যোগ করা হয়নি। অন্তত একটি ওয়েবসাইট যোগ করলে সেটআপ ধাপ সম্পন্ন হবে।
+              </div>
+            ) : (
+              <ul className="divide-y divide-[#0E6B5C]/10 dark:divide-[#FAF6F0]/10 rounded-2xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#0E6B5C]/[0.03] dark:bg-[#06231E]/55 overflow-hidden">
+                {savedOrigins.map((origin) => (
+                  <li
+                    key={origin}
+                    className="px-4 py-3 flex items-center justify-between gap-3 text-sm"
+                  >
+                    <span className="font-mono text-xs sm:text-sm text-[#06231E] dark:text-[#FAF6F0] break-all">
+                      {origin}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setOriginToRemove(origin)}
+                      aria-label={`${origin} সরান`}
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#4C7169] dark:text-[#B9CFC9] hover:bg-[#E4572E]/12 hover:text-[#E4572E] transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="h-4 w-4" strokeWidth={1.8} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          {/* BLOCK 3: APPEARANCE */}
+          <section className="xona-glass p-6 space-y-5">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#0E6B5C]/35 dark:text-[#E9A426]">
+                <Palette className="h-5 w-5" strokeWidth={1.8} />
+              </div>
+              <div>
+                <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  উইজেট ডিজাইন ও অবস্থান
+                </h2>
+                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                  আপনার ওয়েবসাইটের রঙের সাথে মিলিয়ে কল বাটন সাজান।
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleSaveAppearance} className="space-y-5">
+              {/* Colour Swatches */}
+              <div>
+                <span className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-2.5">
+                  বাটনের রঙ
+                </span>
+                <div className="grid grid-cols-3 gap-3">
+                  {COLOR_OPTIONS.map((opt) => {
+                    const selected = color === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setColor(opt.id)}
+                        aria-pressed={selected}
+                        className={`rounded-2xl border p-3 text-left transition-all cursor-pointer flex items-center gap-2.5 ${
+                          selected
+                            ? 'border-[#E9A426] bg-[#E9A426]/12 shadow-[0_8px_22px_-12px_rgba(233,164,38,0.6)]'
+                            : 'border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 hover:border-[#0E6B5C]/40'
+                        }`}
+                      >
+                        <span
+                          className={`h-6 w-6 rounded-full shrink-0 border border-[#FAF6F0]/30 ${opt.swatchBg}`}
+                        />
+                        <span className="text-xs sm:text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
+                          {opt.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Position */}
+              <div>
+                <span className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-2.5">
+                  স্ক্রিনে অবস্থান
+                </span>
+                <div className="grid grid-cols-2 gap-3">
+                  {POSITION_OPTIONS.map((opt) => {
+                    const selected = position === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setPosition(opt.id)}
+                        aria-pressed={selected}
+                        className={`rounded-2xl border px-4 py-3 text-sm font-semibold transition-all cursor-pointer ${
+                          selected
+                            ? 'border-[#E9A426] bg-[#E9A426]/14 text-[#06231E] dark:text-[#FAF6F0]'
+                            : 'border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Welcome text */}
+              <div>
+                <label
+                  htmlFor="widget-welcome-text"
+                  className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                >
+                  স্বাগতম বার্তা
+                </label>
+                <input
+                  id="widget-welcome-text"
+                  type="text"
+                  maxLength={160}
+                  value={welcomeText}
+                  onChange={(e) => setWelcomeText(e.target.value)}
+                  placeholder="কল করে কথা বলুন"
+                  className="xona-input"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingAppearance}
+                className="xona-btn-primary px-6 py-2.5 text-sm cursor-pointer"
+              >
+                {savingAppearance ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                    <span>সেভ হচ্ছে...</span>
+                  </>
+                ) : (
+                  <>
+                    <Save className="h-4 w-4" strokeWidth={2} />
+                    <span>ডিজাইন সেভ করুন</span>
+                  </>
+                )}
+              </button>
+            </form>
+          </section>
+
+          {/* BLOCK 4: EMBED CODE */}
+          <section className="xona-glass p-6 space-y-4">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#0E6B5C]/35 dark:text-[#E9A426]">
+                <Code2 className="h-5 w-5" strokeWidth={1.8} />
+              </div>
+              <div>
+                <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  ওয়েবসাইট এম্বেড কোড
+                </h2>
+                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                  আপনার ওয়েবসাইটের <span className="font-mono">&lt;/body&gt;</span> ট্যাগের ঠিক আগে বসিয়ে দিন।
+                </p>
+              </div>
+            </div>
+
+            {!workerUrl ? (
+              <div
+                role="status"
+                className="rounded-2xl border border-[#E9A426]/45 bg-[#E9A426]/12 px-4 py-4 flex items-start gap-3 text-sm text-[#8F5F09] dark:text-[#F6CB73]"
+              >
+                <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5" strokeWidth={1.9} />
+                <p className="font-medium">
+                  সার্ভিস এখনো চালু হয়নি, অ্যাডমিনের সাথে যোগাযোগ করুন।
+                </p>
+              </div>
+            ) : !savedWidgetKey ? (
+              <div className="rounded-2xl border border-dashed border-[#0E6B5C]/22 dark:border-[#FAF6F0]/14 px-4 py-4 text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+                এম্বেড কোড পেতে উপরে “উইজেট চালু করুন” বাটনে চাপুন।
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <pre className="rounded-2xl border border-[#FAF6F0]/12 bg-[#06231E] text-[#FAF6F0] p-4 text-xs font-mono overflow-x-auto leading-relaxed select-all whitespace-pre-wrap break-all">
+                  <code>{embedCode}</code>
+                </pre>
+                <button
+                  type="button"
+                  onClick={() => void copyText(embedCode, 'embed')}
+                  className="xona-btn-secondary px-5 py-2 text-xs sm:text-sm cursor-pointer"
+                >
+                  {copiedEmbed ? (
+                    <>
+                      <Check className="h-4 w-4 text-[#2FBF71]" strokeWidth={2.3} />
+                      <span>কোড কপি হয়েছে</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-4 w-4" strokeWidth={1.9} />
+                      <span>এম্বেড কোড কপি করুন</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* RIGHT COLUMN: LIVE PHONE PREVIEW STUDIO */}
+        <aside className="lg:col-span-5 lg:sticky lg:top-24">
+          <div className="xona-glass p-5 sm:p-6 flex flex-col items-center">
+            <div className="w-full flex items-center justify-between gap-2 mb-4">
+              <div>
+                <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                  লাইভ প্রিভিউ
+                </p>
+                <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  কাস্টমারের ফোনে যেমন দেখাবে
+                </h2>
+              </div>
+            </div>
+
+            {/* Phone Frame */}
+            <div className="relative w-full max-w-[300px] aspect-[9/16] rounded-[38px] border-[7px] border-[#06231E] dark:border-[#12453C] bg-[#FAF6F0] shadow-[0_28px_70px_-20px_rgba(6,35,30,0.65)] overflow-hidden flex flex-col">
+              {/* Notch */}
+              <div
+                aria-hidden="true"
+                className="mx-auto mt-2.5 h-4 w-24 rounded-full bg-[#06231E]/90 shrink-0"
+              />
+
+              {/* Shop Page Silhouette (No fake numbers/copy — architectural skeleton) */}
+              <div className="flex-1 px-4 pt-4 pb-6 flex flex-col gap-3.5" aria-hidden="true">
+                <div className="flex items-center justify-between">
+                  <div className="h-3 w-20 rounded-full bg-[#06231E]/18" />
+                  <div className="flex gap-1.5">
+                    <div className="h-3 w-3 rounded-full bg-[#06231E]/14" />
+                    <div className="h-3 w-3 rounded-full bg-[#06231E]/14" />
+                  </div>
+                </div>
+
+                {/* Hero Banner Silhouette */}
+                <div className="h-28 rounded-2xl bg-gradient-to-br from-[#0E6B5C]/18 to-[#E9A426]/16 p-3.5 flex flex-col justify-end gap-1.5">
+                  <div className="h-2.5 w-2/3 rounded-full bg-[#06231E]/22" />
+                  <div className="h-2 w-1/2 rounded-full bg-[#06231E]/14" />
+                </div>
+
+                {/* Product Grid Silhouettes */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  {[0, 1, 2, 3].map((idx) => (
+                    <div
+                      key={idx}
+                      className="rounded-xl border border-[#06231E]/10 bg-white/85 p-2 space-y-2"
+                    >
+                      <div className="h-14 rounded-lg bg-[#0E6B5C]/10" />
+                      <div className="h-2 w-4/5 rounded-full bg-[#06231E]/16" />
+                      <div className="h-2 w-1/2 rounded-full bg-[#E9A426]/35" />
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* REAL FLOATING CALL BUTTON IN CHOSEN COLOUR + POSITION */}
+              <div
+                className={`absolute bottom-5 z-10 flex flex-col gap-2 ${
+                  position === 'bottom-left'
+                    ? 'left-4 items-start'
+                    : 'right-4 items-end'
+                }`}
+              >
+                {welcomeText.trim() && (
+                  <div className="max-w-[185px] rounded-2xl border border-[#06231E]/10 bg-[#06231E] text-[#FAF6F0] px-3 py-1.5 text-[11px] font-medium shadow-lg leading-snug">
+                    {welcomeText.trim()}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!savedWidgetKey) {
+                      setErrorBanner('টেস্ট কল করতে আগে “উইজেট চালু করুন” বাটনে চাপুন।');
+                      return;
+                    }
+                    setPreviewCallOpen(true);
+                  }}
+                  aria-label="প্রিভিউ কল টেস্ট করুন"
+                  className={`relative flex h-14 w-14 items-center justify-center rounded-full transition-transform hover:scale-105 active:scale-95 cursor-pointer ${activeColorMeta.buttonClasses}`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-0 rounded-full border-2 border-current opacity-40 animate-xona-ring-1"
+                  />
+                  <Phone className="h-6 w-6 relative z-10" strokeWidth={2.1} />
+                </button>
+              </div>
+            </div>
+
+            <p className="mt-4 text-center text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
+              {savedWidgetKey
+                ? 'ফোনের কল বাটনে ট্যাপ করে রিয়েল টেস্ট কল করে দেখুন (মিনিট কাটবে)।'
+                : 'আগে উইজেট key তৈরি করলে এখান থেকেই সরাসরি টেস্ট কল করা যাবে।'}
+            </p>
+          </div>
+        </aside>
+      </div>
+
+      {/* CONFIRM REGENERATE KEY MODAL */}
+      <AnimatePresence>
+        {confirmRegenerateOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => !generatingKey && setConfirmRegenerateOpen(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#06231E]/75 backdrop-blur-sm p-4"
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-[22px] border border-[#FAF6F0]/15 bg-[#FAF6F0] dark:bg-[#0A2E27] p-6 space-y-4 shadow-2xl"
+            >
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#E4572E]/14 text-[#E4572E]">
+                  <AlertTriangle className="h-5 w-5" strokeWidth={2} />
+                </div>
+                <div>
+                  <h3 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    নতুন উইজেট key বানাবেন?
+                  </h3>
+                  <p className="mt-1.5 text-sm text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
+                    নতুন key বানালে আগের এম্বেড কোড কাজ করা বন্ধ করে দেবে। আপনার ওয়েবসাইটে নতুন কোড বসাতে হবে।
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  disabled={generatingKey}
+                  onClick={() => setConfirmRegenerateOpen(false)}
+                  className="xona-btn-secondary px-4 py-2 text-sm cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="button"
+                  disabled={generatingKey}
+                  onClick={() => void handleGenerateOrRegenerateKey()}
+                  className="inline-flex items-center gap-2 rounded-full bg-[#E4572E] text-[#FAF6F0] px-5 py-2 text-sm font-bold hover:brightness-110 transition-all cursor-pointer disabled:opacity-55"
+                >
+                  {generatingKey && <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />}
+                  <span>হ্যাঁ, নতুন key বানান</span>
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* CONFIRM REMOVE ORIGIN MODAL */}
+      <AnimatePresence>
+        {originToRemove && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => !savingOrigin && setOriginToRemove(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#06231E]/75 backdrop-blur-sm p-4"
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-[22px] border border-[#FAF6F0]/15 bg-[#FAF6F0] dark:bg-[#0A2E27] p-6 space-y-4 shadow-2xl"
+            >
+              <h3 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                ওয়েবসাইট সরিয়ে ফেলবেন?
+              </h3>
+              <p className="text-sm text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
+                <span className="font-mono font-semibold text-[#06231E] dark:text-[#E9A426] break-all">
+                  {originToRemove}
+                </span>{' '}
+                মুছে ফেললে এই ওয়েবসাইট থেকে আর কল আসতে পারবে না।
+              </p>
+
+              <div className="flex items-center justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  disabled={savingOrigin}
+                  onClick={() => setOriginToRemove(null)}
+                  className="xona-btn-secondary px-4 py-2 text-sm cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="button"
+                  disabled={savingOrigin}
+                  onClick={() => void handleConfirmRemoveOrigin()}
+                  className="inline-flex items-center gap-2 rounded-full bg-[#E4572E] text-[#FAF6F0] px-5 py-2 text-sm font-bold hover:brightness-110 transition-all cursor-pointer disabled:opacity-55"
+                >
+                  {savingOrigin && <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />}
+                  <span>মুছে ফেলুন</span>
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* REAL CALL STAGE PREVIEW TEST MODAL */}
+      <AnimatePresence>
+        {previewCallOpen && savedWidgetKey && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#06231E]/85 backdrop-blur-md p-2 sm:p-5"
+          >
+            <motion.div
+              initial={{ scale: 0.96, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.96, opacity: 0 }}
+              className="w-full max-w-md"
+            >
+              <CallStage
+                widgetKey={savedWidgetKey}
+                workerUrl={workerUrl}
+                businessName={businessName}
+                botName={botName}
+                welcomeText={welcomeText}
+                mode="tenant-test"
+                onClose={() => setPreviewCallOpen(false)}
+              />
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Floating Bangla Save Toast */}
+      <AnimatePresence>
+        {toastMessage && (
+          <motion.div
+            initial={{ opacity: 0, y: 16, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 12, scale: 0.96 }}
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-20 lg:bottom-6 right-4 lg:right-6 z-50 flex items-center gap-2.5 rounded-full border border-[#2FBF71]/45 bg-[#06231E] text-[#FAF6F0] px-5 py-3 text-sm font-semibold shadow-[0_18px_40px_-10px_rgba(6,35,30,0.75)]"
+          >
+            <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#2FBF71] text-[#06231E]">
+              <Check className="h-3.5 w-3.5" strokeWidth={2.6} />
+            </span>
+            <span>{toastMessage}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

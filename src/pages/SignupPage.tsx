@@ -1,0 +1,209 @@
+import React, { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { ArrowRight, Eye, EyeOff, Loader2 } from 'lucide-react';
+import { AuthSplitShell } from '../components/AuthSplitShell';
+import { useAuth } from '../contexts/AuthContext';
+import { useSiteSettings } from '../contexts/SiteSettingsContext';
+import { translateAuthError } from '../lib/firebase';
+
+export function SignupPage() {
+  const { siteName } = useSiteSettings();
+  const { signUp, user, authReady, profileLoading, isSuperAdmin } = useAuth();
+  const navigate = useNavigate();
+
+  const [name, setName] = useState('');
+  const [businessName, setBusinessName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (authReady && !profileLoading && user && !submitting) {
+      navigate(isSuperAdmin ? '/admin' : '/app', { replace: true });
+    }
+  }, [authReady, profileLoading, user, isSuperAdmin, submitting, navigate]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+
+    if (name.trim().length < 2) {
+      setErrorMessage('আপনার পূর্ণ নাম লিখুন।');
+      return;
+    }
+    if (businessName.trim().length < 2) {
+      setErrorMessage('আপনার ব্যবসার নাম লিখুন।');
+      return;
+    }
+    if (!email.trim() || !email.includes('@')) {
+      setErrorMessage('সঠিক ইমেইল ঠিকানা লিখুন।');
+      return;
+    }
+    if (password.length < 6) {
+      setErrorMessage('পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const result = await signUp({
+        name,
+        businessName,
+        email,
+        password,
+      });
+      navigate(result.isSuperAdmin ? '/admin' : '/app', { replace: true });
+    } catch (err) {
+      setErrorMessage(translateAuthError(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <AuthSplitShell
+      orbHeadline="কয়েক মিনিটেই চালু করুন আপনার AI কল সেন্টার"
+      orbSubline={`${siteName}-তে অ্যাকাউন্ট খুললেই আপনার ব্যবসার জন্য সম্পূর্ণ আলাদা ও সুরক্ষিত ওয়ার্কস্পেস তৈরি হবে।`}
+    >
+      <div>
+        <h1 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+          নতুন অ্যাকাউন্ট খুলুন
+        </h1>
+        <p className="mt-2 text-sm text-[#42665E] dark:text-[#B9CFC9]">
+          নিচের তথ্য দিয়ে আপনার ব্যবসার প্যানেল তৈরি করুন।
+        </p>
+
+        {errorMessage && (
+          <div
+            role="alert"
+            className="mt-5 rounded-2xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-4 py-3 text-sm text-[#B53714] dark:text-[#FFB09A]"
+          >
+            {errorMessage}
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
+          <div>
+            <label
+              htmlFor="signup-name"
+              className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+            >
+              আপনার নাম
+            </label>
+            <input
+              id="signup-name"
+              type="text"
+              autoComplete="name"
+              required
+              maxLength={100}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="যেমন: তানভীর আহমেদ"
+              className="xona-input"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="signup-business"
+              className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+            >
+              ব্যবসার নাম
+            </label>
+            <input
+              id="signup-business"
+              type="text"
+              autoComplete="organization"
+              required
+              maxLength={120}
+              value={businessName}
+              onChange={(e) => setBusinessName(e.target.value)}
+              placeholder="যেমন: আরণ্যক লাইফস্টাইল"
+              className="xona-input"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="signup-email"
+              className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+            >
+              ইমেইল
+            </label>
+            <input
+              id="signup-email"
+              type="email"
+              autoComplete="email"
+              required
+              maxLength={254}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="owner@business.com"
+              className="xona-input"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="signup-password"
+              className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+            >
+              পাসওয়ার্ড
+            </label>
+            <div className="relative">
+              <input
+                id="signup-password"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="new-password"
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="কমপক্ষে ৬ অক্ষর"
+                className="xona-input pr-11"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
+                className="absolute inset-y-0 right-0 flex items-center px-3.5 text-[#4C7169] hover:text-[#0E6B5C] dark:text-[#B9CFC9] dark:hover:text-[#E9A426] cursor-pointer"
+              >
+                {showPassword ? <EyeOff className="h-4 w-4" strokeWidth={1.8} /> : <Eye className="h-4 w-4" strokeWidth={1.8} />}
+              </button>
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={submitting}
+            className="xona-btn-primary w-full py-3.5 text-sm mt-2 cursor-pointer"
+          >
+            {submitting ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                <span>অ্যাকাউন্ট তৈরি হচ্ছে...</span>
+              </>
+            ) : (
+              <>
+                <span>অ্যাকাউন্ট খুলুন</span>
+                <ArrowRight className="h-4 w-4" strokeWidth={2} />
+              </>
+            )}
+          </button>
+        </form>
+
+        <p className="mt-6 text-center text-sm text-[#42665E] dark:text-[#B9CFC9]">
+          আগে থেকেই অ্যাকাউন্ট আছে?{' '}
+          <Link
+            to="/login"
+            className="font-semibold text-[#0E6B5C] hover:underline dark:text-[#E9A426]"
+          >
+            লগইন করুন
+          </Link>
+        </p>
+      </div>
+    </AuthSplitShell>
+  );
+}

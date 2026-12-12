@@ -1,0 +1,551 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Super Admin determined strictly by settings/superAdmins.emails allow-list.
+    // If settings/superAdmins does not exist, nobody is Super Admin.
+    function isSuperAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email != null &&
+        exists(/databases/$(database)/documents/settings/superAdmins) &&
+        get(/databases/$(database)/documents/settings/superAdmins).data.emails is list &&
+        request.auth.token.email.lower() in get(/databases/$(database)/documents/settings/superAdmins).data.emails;
+    }
+
+    // Request-constant lookup for the signed-in user's tenantId
+    function hasUserTenantLink() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserTenantId() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.tenantId;
+    }
+
+    // Master Gate helper verifying parent tenant ownership
+    function isTenantOwner(tenantId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/tenants/$(tenantId)) &&
+        get(/databases/$(database)/documents/tenants/$(tenantId)).data.ownerUid == request.auth.uid;
+    }
+
+    // Validation Blueprints
+    function isValidSiteSettings(data) {
+      return data.keys().hasAll(['siteName']) &&
+        data.keys().hasOnly(['siteName', 'workerUrl', 'updatedAt']) &&
+        data.siteName is string &&
+        data.siteName.size() >= 1 &&
+        data.siteName.size() <= 64 &&
+        (!('workerUrl' in data) || (data.workerUrl is string && data.workerUrl.size() <= 500)) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidPlanSettings(data) {
+      return data.keys().hasOnly(['starterPrice', 'growthPrice', 'businessPrice', 'updatedAt']) &&
+        (!('starterPrice' in data) || (data.starterPrice is string && data.starterPrice.size() <= 40)) &&
+        (!('growthPrice' in data) || (data.growthPrice is string && data.growthPrice.size() <= 40)) &&
+        (!('businessPrice' in data) || (data.businessPrice is string && data.businessPrice.size() <= 40)) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidSuperAdminSettings(data) {
+      return data.keys().hasAll(['emails']) &&
+        data.keys().hasOnly(['emails']) &&
+        data.emails is list &&
+        data.emails.size() <= 50 &&
+        (data.emails.size() == 0 || (data.emails[0] is string && data.emails[0].size() >= 3 && data.emails[0].size() <= 254));
+    }
+
+    function isValidTenantSetup(setup) {
+      return setup is map &&
+        setup.keys().hasOnly(['websiteConnected', 'knowledgeAdded', 'numberConfigured']) &&
+        (!('websiteConnected' in setup) || setup.websiteConnected is bool) &&
+        (!('knowledgeAdded' in setup) || setup.knowledgeAdded is bool) &&
+        (!('numberConfigured' in setup) || setup.numberConfigured is bool);
+    }
+
+    function isValidAiSettings(ai) {
+      return ai is map &&
+        ai.keys().hasOnly(['botName', 'greeting', 'voice']) &&
+        (!('botName' in ai) || (ai.botName is string && ai.botName.size() >= 1 && ai.botName.size() <= 80)) &&
+        (!('greeting' in ai) || (ai.greeting is string && ai.greeting.size() <= 300)) &&
+        (!('voice' in ai) || (ai.voice is string && ai.voice in ['female', 'male']));
+    }
+
+    function isValidOfficeHours(oh) {
+      return oh is map &&
+        oh.keys().hasOnly(['openTime', 'closeTime', 'holidays']) &&
+        (!('openTime' in oh) || (oh.openTime is string && oh.openTime.size() <= 10)) &&
+        (!('closeTime' in oh) || (oh.closeTime is string && oh.closeTime.size() <= 10)) &&
+        (!('holidays' in oh) || (
+          oh.holidays is list &&
+          oh.holidays.size() <= 7 &&
+          (oh.holidays.size() == 0 || (oh.holidays[0] is string && oh.holidays[0].size() >= 2 && oh.holidays[0].size() <= 12))
+        ));
+    }
+
+    function isValidAiRules(rules) {
+      return rules is map &&
+        rules.keys().hasOnly(['neverSay', 'handoffWhen']) &&
+        (!('neverSay' in rules) || (rules.neverSay is string && rules.neverSay.size() <= 2000)) &&
+        (!('handoffWhen' in rules) || (rules.handoffWhen is string && rules.handoffWhen.size() <= 2000));
+    }
+
+    function isValidLiveData(ld) {
+      return ld is map &&
+        ld.keys().hasOnly(['enabled', 'endpointUrl', 'apiKey', 'dataTypes', 'lastTestAt', 'lastTestOk']) &&
+        (!('enabled' in ld) || ld.enabled is bool) &&
+        (!('endpointUrl' in ld) || (ld.endpointUrl is string && ld.endpointUrl.size() <= 500)) &&
+        (!('apiKey' in ld) || (ld.apiKey is string && ld.apiKey.size() <= 300)) &&
+        (!('dataTypes' in ld) || (
+          ld.dataTypes is list &&
+          ld.dataTypes.size() <= 5 &&
+          (ld.dataTypes.size() == 0 || (ld.dataTypes[0] is string && ld.dataTypes[0].size() >= 1 && ld.dataTypes[0].size() <= 40))
+        )) &&
+        (!('lastTestAt' in ld) || ld.lastTestAt == null || ld.lastTestAt is timestamp) &&
+        (!('lastTestOk' in ld) || ld.lastTestOk == null || ld.lastTestOk is bool);
+    }
+
+    function isValidWidgetSettings(ws) {
+      return ws is map &&
+        ws.keys().hasOnly(['color', 'position', 'welcomeText']) &&
+        (!('color' in ws) || (ws.color is string && ws.color in ['teal', 'marigold', 'dark'])) &&
+        (!('position' in ws) || (ws.position is string && ws.position in ['bottom-right', 'bottom-left'])) &&
+        (!('welcomeText' in ws) || (ws.welcomeText is string && ws.welcomeText.size() <= 160));
+    }
+
+    function isValidPublicWidget(data, widgetKey) {
+      return data.keys().hasAll([
+          'widgetKey', 'tenantId', 'businessName', 'botName', 'color', 'position', 'welcomeText'
+        ]) &&
+        data.keys().hasOnly([
+          'widgetKey', 'tenantId', 'businessName', 'botName', 'color', 'position', 'welcomeText', 'updatedAt'
+        ]) &&
+        data.widgetKey is string &&
+        data.widgetKey == widgetKey &&
+        isValidId(data.widgetKey) &&
+        data.widgetKey.size() >= 5 &&
+        data.tenantId is string &&
+        isValidId(data.tenantId) &&
+        data.businessName is string &&
+        data.businessName.size() >= 1 &&
+        data.businessName.size() <= 120 &&
+        data.botName is string &&
+        data.botName.size() >= 1 &&
+        data.botName.size() <= 80 &&
+        data.color is string &&
+        data.color in ['teal', 'marigold', 'dark'] &&
+        data.position is string &&
+        data.position in ['bottom-right', 'bottom-left'] &&
+        data.welcomeText is string &&
+        data.welcomeText.size() <= 160 &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidTenant(data, tenantId) {
+      return data.keys().hasAll([
+          'tenantId', 'businessName', 'ownerUid', 'ownerName', 'ownerEmail',
+          'plan', 'minutesBalance', 'status', 'todayCalls', 'totalCalls', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'tenantId', 'businessName', 'ownerUid', 'ownerName', 'ownerEmail',
+          'phone', 'address', 'websiteUrl', 'setup', 'aiSettings', 'officeHours',
+          'aiRules', 'liveData', 'widgetKey', 'allowedOrigins', 'widgetSettings',
+          'plan', 'minutesBalance', 'status', 'todayCalls', 'totalCalls', 'createdAt'
+        ]) &&
+        data.tenantId is string &&
+        data.tenantId == tenantId &&
+        isValidId(data.tenantId) &&
+        data.businessName is string &&
+        data.businessName.size() >= 1 &&
+        data.businessName.size() <= 120 &&
+        data.ownerUid is string &&
+        isValidId(data.ownerUid) &&
+        data.ownerName is string &&
+        data.ownerName.size() >= 1 &&
+        data.ownerName.size() <= 100 &&
+        data.ownerEmail is string &&
+        data.ownerEmail.size() >= 3 &&
+        data.ownerEmail.size() <= 254 &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 30)) &&
+        (!('address' in data) || (data.address is string && data.address.size() <= 250)) &&
+        (!('websiteUrl' in data) || (data.websiteUrl is string && data.websiteUrl.size() <= 200)) &&
+        (!('setup' in data) || isValidTenantSetup(data.setup)) &&
+        (!('aiSettings' in data) || isValidAiSettings(data.aiSettings)) &&
+        (!('officeHours' in data) || isValidOfficeHours(data.officeHours)) &&
+        (!('aiRules' in data) || isValidAiRules(data.aiRules)) &&
+        (!('liveData' in data) || isValidLiveData(data.liveData)) &&
+        (!('widgetKey' in data) || (data.widgetKey is string && isValidId(data.widgetKey) && data.widgetKey.size() >= 5)) &&
+        (!('allowedOrigins' in data) || (
+          data.allowedOrigins is list &&
+          data.allowedOrigins.size() <= 30 &&
+          (data.allowedOrigins.size() == 0 || (data.allowedOrigins[0] is string && data.allowedOrigins[0].size() >= 8 && data.allowedOrigins[0].size() <= 200))
+        )) &&
+        (!('widgetSettings' in data) || isValidWidgetSettings(data.widgetSettings)) &&
+        data.plan is string &&
+        data.plan in ['trial', 'starter', 'growth', 'business'] &&
+        data.minutesBalance is number &&
+        data.minutesBalance >= 0 &&
+        data.minutesBalance <= 10000000 &&
+        data.status is string &&
+        data.status in ['active', 'paused', 'suspended'] &&
+        data.todayCalls is number &&
+        data.todayCalls >= 0 &&
+        data.todayCalls <= 10000000 &&
+        data.totalCalls is number &&
+        data.totalCalls >= 0 &&
+        data.totalCalls <= 100000000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidKnowledgeItem(data, tenantId) {
+      return data.keys().hasAll([
+          'tenantId', 'type', 'category', 'title', 'body', 'active', 'sortOrder', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'tenantId', 'type', 'category', 'title', 'body', 'active', 'sortOrder', 'createdAt', 'updatedAt'
+        ]) &&
+        data.tenantId is string &&
+        data.tenantId == tenantId &&
+        isValidId(data.tenantId) &&
+        data.type is string &&
+        data.type in ['faq', 'block'] &&
+        data.category is string &&
+        data.category in ['business', 'products', 'delivery', 'returns', 'payment', 'order_process', 'other'] &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 220 &&
+        data.body is string &&
+        data.body.size() >= 1 &&
+        data.body.size() <= 4000 &&
+        data.active is bool &&
+        data.sortOrder is number &&
+        data.sortOrder >= 0 &&
+        data.sortOrder <= 10000000000000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUser(data, uid) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'tenantId', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'name', 'email', 'tenantId', 'role', 'createdAt']) &&
+        data.uid is string &&
+        data.uid == uid &&
+        isValidId(data.uid) &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 100 &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 254 &&
+        data.tenantId is string &&
+        isValidId(data.tenantId) &&
+        data.role is string &&
+        data.role in ['owner', 'staff'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCall(data, callId) {
+      return data.keys().hasAll(['callId', 'tenantId', 'direction', 'status', 'durationSeconds', 'createdAt']) &&
+        data.keys().hasOnly(['callId', 'tenantId', 'callerName', 'callerPhone', 'direction', 'status', 'durationSeconds', 'summary', 'createdAt']) &&
+        data.callId is string &&
+        data.callId == callId &&
+        isValidId(data.callId) &&
+        data.tenantId is string &&
+        isValidId(data.tenantId) &&
+        (!('callerName' in data) || (data.callerName is string && data.callerName.size() <= 100)) &&
+        (!('callerPhone' in data) || (data.callerPhone is string && data.callerPhone.size() <= 30)) &&
+        data.direction is string &&
+        data.direction in ['inbound', 'outbound'] &&
+        data.status is string &&
+        data.status in ['completed', 'missed', 'transferred', 'in_progress'] &&
+        data.durationSeconds is number &&
+        data.durationSeconds >= 0 &&
+        data.durationSeconds <= 86400 &&
+        (!('summary' in data) || (data.summary is string && data.summary.size() <= 500)) &&
+        data.createdAt is timestamp;
+    }
+
+    // Settings: Global site branding & Worker URL
+    match /settings/site {
+      allow get: if true;
+      allow create: if isSignedIn() &&
+        isValidSiteSettings(incoming()) &&
+        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time) &&
+        (isSuperAdmin() || (incoming().siteName == 'Xona' && !('workerUrl' in incoming())));
+      allow update: if isSignedIn() &&
+        isValidSiteSettings(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['siteName', 'workerUrl', 'updatedAt']) &&
+        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time) &&
+        isSuperAdmin();
+      allow delete: if false;
+    }
+
+    // Settings: Pricing plans
+    match /settings/plans {
+      allow get: if true;
+      allow create: if isSignedIn() &&
+        isValidPlanSettings(incoming()) &&
+        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time) &&
+        isSuperAdmin();
+      allow update: if isSignedIn() &&
+        isValidPlanSettings(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['starterPrice', 'growthPrice', 'businessPrice', 'updatedAt']) &&
+        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time) &&
+        isSuperAdmin();
+      allow delete: if false;
+    }
+
+    // Settings: Super Admin allow-list (PII isolated)
+    match /settings/superAdmins {
+      allow get: if isSuperAdmin();
+      allow create: if false;
+      allow update: if isSignedIn() &&
+        isValidSuperAdminSettings(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['emails']) &&
+        isSuperAdmin();
+      allow delete: if false;
+    }
+
+    // Tenants: Multi-tenant isolated business documents
+    match /tenants/{tenantId} {
+      allow get: if isSignedIn() &&
+        isValidId(tenantId) &&
+        (isSuperAdmin() || (resource != null && existing().ownerUid == request.auth.uid));
+
+      allow list: if isSignedIn() &&
+        (resource.data.ownerUid == request.auth.uid || isSuperAdmin());
+
+      allow create: if isSignedIn() &&
+        isValidId(tenantId) &&
+        isValidTenant(incoming(), tenantId) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().plan == 'trial' &&
+        incoming().minutesBalance == 0 &&
+        incoming().status == 'active' &&
+        incoming().todayCalls == 0 &&
+        incoming().totalCalls == 0 &&
+        incoming().createdAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(tenantId) &&
+        isValidTenant(incoming(), tenantId) &&
+        incoming().tenantId == existing().tenantId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().ownerEmail == existing().ownerEmail &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (
+            isSuperAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'businessName', 'ownerName', 'phone', 'address', 'websiteUrl',
+              'setup', 'aiSettings', 'officeHours', 'aiRules', 'liveData',
+              'widgetKey', 'allowedOrigins', 'widgetSettings',
+              'plan', 'minutesBalance', 'status', 'todayCalls', 'totalCalls'
+            ])
+          ) ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            existing().status != 'suspended' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'businessName', 'ownerName', 'phone', 'address', 'websiteUrl',
+              'setup', 'aiSettings', 'officeHours', 'aiRules', 'liveData',
+              'widgetKey', 'allowedOrigins', 'widgetSettings'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(tenantId) && isSuperAdmin();
+
+      // Master Gate Subcollection: Tenant Knowledge Base Items
+      match /knowledgeItems/{itemId} {
+        allow get: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(itemId) &&
+          (isSuperAdmin() || (resource != null && existing().tenantId == tenantId && isTenantOwner(tenantId)));
+
+        allow list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          resource.data.tenantId == tenantId &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(itemId) &&
+          isValidKnowledgeItem(incoming(), tenantId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isTenantOwner(tenantId);
+
+        allow update: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(itemId) &&
+          isValidKnowledgeItem(incoming(), tenantId) &&
+          incoming().tenantId == existing().tenantId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'type', 'category', 'title', 'body', 'active', 'sortOrder', 'updatedAt'
+          ]) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+
+        allow delete: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(itemId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+      }
+
+      // Master Gate Subcollection: Tenant Call History (written by xona-brain Worker)
+      match /calls/{sessionId} {
+        allow get: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(sessionId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+
+        allow list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+
+        allow create: if isSuperAdmin();
+
+        // Owner may only update the unanswered array (e.g. removing questions after teaching or dismissing)
+        allow update: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(sessionId) &&
+          isTenantOwner(tenantId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['unanswered']) &&
+          incoming().unanswered is list &&
+          incoming().unanswered.size() <= 50 &&
+          (incoming().unanswered.size() == 0 || (incoming().unanswered[0] is string && incoming().unanswered[0].size() <= 500));
+
+        // Owner-only delete (Super Admin is strictly read-only on calls)
+        allow delete: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(sessionId) &&
+          isTenantOwner(tenantId);
+      }
+    }
+
+    // Super Admin read-only collectionGroup access across tenants/{tenantId}/calls
+    match /{path=**}/calls/{sessionId} {
+      allow get, list: if isSuperAdmin();
+    }
+
+    // Public Widgets: Publicly readable display metadata (strictly no PII/private fields)
+    match /publicWidgets/{widgetKey} {
+      allow get: if isValidId(widgetKey);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidId(widgetKey) &&
+        isValidPublicWidget(incoming(), widgetKey) &&
+        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time) &&
+        (isTenantOwner(incoming().tenantId) || isSuperAdmin());
+
+      allow update: if isSignedIn() &&
+        isValidId(widgetKey) &&
+        isValidPublicWidget(incoming(), widgetKey) &&
+        incoming().widgetKey == existing().widgetKey &&
+        incoming().tenantId == existing().tenantId &&
+        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'businessName', 'botName', 'color', 'position', 'welcomeText', 'updatedAt'
+        ]) &&
+        (isTenantOwner(existing().tenantId) || isSuperAdmin());
+
+      allow delete: if isSignedIn() &&
+        isValidId(widgetKey) &&
+        (isTenantOwner(existing().tenantId) || isSuperAdmin());
+    }
+
+    // Users: Links uid -> tenantId with role (PII isolated)
+    match /users/{uid} {
+      allow get: if isSignedIn() &&
+        isValidId(uid) &&
+        (request.auth.uid == uid || isSuperAdmin());
+
+      allow list: if isSuperAdmin();
+
+      allow create: if isSignedIn() &&
+        isValidId(uid) &&
+        request.auth.uid == uid &&
+        isValidUser(incoming(), uid) &&
+        incoming().role == 'owner' &&
+        incoming().createdAt == request.time &&
+        (
+          exists(/databases/$(database)/documents/tenants/$(incoming().tenantId)) ||
+          existsAfter(/databases/$(database)/documents/tenants/$(incoming().tenantId))
+        ) &&
+        getAfter(/databases/$(database)/documents/tenants/$(incoming().tenantId)).data.ownerUid == request.auth.uid;
+
+      allow update: if isSignedIn() &&
+        isValidId(uid) &&
+        isValidUser(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().tenantId == existing().tenantId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (
+            isSuperAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role'])
+          ) ||
+          (
+            request.auth.uid == uid &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name'])
+          )
+        );
+
+      allow delete: if isValidId(uid) && isSuperAdmin();
+    }
+
+    // Calls: Tenant-isolated call logs (strictly scoped by tenantId)
+    match /calls/{callId} {
+      allow get: if isSignedIn() &&
+        isValidId(callId) &&
+        (isSuperAdmin() || (resource != null && hasUserTenantLink() && existing().tenantId == getUserTenantId()));
+
+      allow list: if isSignedIn() &&
+        (isSuperAdmin() || (hasUserTenantLink() && resource.data.tenantId == getUserTenantId()));
+
+      allow create: if isSignedIn() &&
+        isValidId(callId) &&
+        isValidCall(incoming(), callId) &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/tenants/$(incoming().tenantId)) &&
+        (isSuperAdmin() || (hasUserTenantLink() && incoming().tenantId == getUserTenantId()));
+
+      allow update: if isSignedIn() &&
+        isValidId(callId) &&
+        isValidCall(incoming(), callId) &&
+        incoming().callId == existing().callId &&
+        incoming().tenantId == existing().tenantId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'durationSeconds', 'summary', 'callerName']) &&
+        (isSuperAdmin() || (hasUserTenantLink() && existing().tenantId == getUserTenantId()));
+
+      allow delete: if isValidId(callId) && isSuperAdmin();
+    }
+  }
+}

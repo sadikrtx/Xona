@@ -1,0 +1,852 @@
+import { useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  ArrowUpRight,
+  BookOpen,
+  Check,
+  Clock,
+  Download,
+  Globe,
+  HelpCircle,
+  History,
+  Loader2,
+  Phone,
+  Radio,
+  RotateCcw,
+  Search,
+  User,
+} from 'lucide-react';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  writeBatch,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import {
+  aggregateUnansweredQuestions,
+  exportCallsToCsv,
+  formatCallTime,
+  formatDurationDigits,
+  formatSourceLabel,
+  getCallDate,
+  getCallTimestampMs,
+  getDecorativeWaveformBars,
+  getSummaryFirstLine,
+  groupCallsByDay,
+} from '../../lib/callHistoryUtils';
+import type { TenantCallRecord, TenantRecord, TenantTabId } from '../../types/xona';
+import { CountUpNumber } from '../CountUpNumber';
+import { CallDetailPanel } from './CallDetailPanel';
+import { TeachAnswerModal } from './TeachAnswerModal';
+import { UnansweredTeachBoard } from './UnansweredTeachBoard';
+
+interface CallHistoryTabViewProps {
+  tenant: TenantRecord | null;
+  onNavigateTab: (tab: TenantTabId) => void;
+}
+
+type DateFilterId = 'today' | '7d' | '30d' | 'all';
+type HistorySubView = 'timeline' | 'teach';
+
+const DATE_FILTER_OPTIONS: { id: DateFilterId; label: string }[] = [
+  { id: 'today', label: 'আজ' },
+  { id: '7d', label: 'গত ৭ দিন' },
+  { id: '30d', label: 'গত ৩০ দিন' },
+  { id: 'all', label: 'সব' },
+];
+
+const PAGE_SIZE = 50;
+
+export function CallHistoryTabView({
+  tenant,
+  onNavigateTab,
+}: CallHistoryTabViewProps) {
+  const tenantId = tenant?.tenantId ?? '';
+
+  const [subView, setSubView] = useState<HistorySubView>('timeline');
+  const [calls, setCalls] = useState<TenantCallRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [pageLimit, setPageLimit] = useState(PAGE_SIZE);
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  // Filters
+  const [searchQuery, setSearchQuery] = useState('');
+  const [dateFilter, setDateFilter] = useState<DateFilterId>('all');
+  const [onlyUnanswered, setOnlyUnanswered] = useState(false);
+
+  // Detail & modals
+  const [selectedCallId, setSelectedCallId] = useState<string | null>(null);
+  const [teachQuestion, setTeachQuestion] = useState<string | null>(null);
+  const [deletingCall, setDeletingCall] = useState(false);
+  const [dismissingQuestion, setDismissingQuestion] = useState<string | null>(null);
+  const [showCsvTooltip, setShowCsvTooltip] = useState(false);
+
+  // Toast & error
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    window.setTimeout(() => {
+      setToastMessage((prev) => (prev === msg ? null : prev));
+    }, 3400);
+  };
+
+  // Real-time listener on tenants/{tenantId}/calls ordered newest first
+  useEffect(() => {
+    if (!tenantId) {
+      setCalls([]);
+      setLoading(false);
+      return;
+    }
+
+    if (pageLimit === PAGE_SIZE) {
+      setLoading(true);
+    } else {
+      setLoadingMore(true);
+    }
+
+    const callsQuery = query(
+      collection(db, 'tenants', tenantId, 'calls'),
+      orderBy('startedAt', 'desc'),
+      limit(pageLimit),
+    );
+
+    const unsubscribe = onSnapshot(
+      callsQuery,
+      (snapshot) => {
+        const list: TenantCallRecord[] = snapshot.docs
+          .map((d) => {
+            const data = d.data() as Record<string, unknown>;
+            return {
+              id: d.id,
+              tenantId:
+                typeof data.tenantId === 'string' && data.tenantId
+                  ? data.tenantId
+                  : tenantId,
+              source: typeof data.source === 'string' ? data.source : 'widget',
+              direction: typeof data.direction === 'string' ? data.direction : 'inbound',
+              status: typeof data.status === 'string' ? data.status : 'completed',
+              startedAt: (data.startedAt as TenantCallRecord['startedAt']) ?? null,
+              endedAt: (data.endedAt as TenantCallRecord['endedAt']) ?? null,
+              durationSeconds:
+                typeof data.durationSeconds === 'number' ? data.durationSeconds : 0,
+              minutesUsed: typeof data.minutesUsed === 'number' ? data.minutesUsed : 0,
+              transcript: typeof data.transcript === 'string' ? data.transcript : '',
+              summary: typeof data.summary === 'string' ? data.summary : '',
+              unanswered: Array.isArray(data.unanswered)
+                ? data.unanswered.filter((q): q is string => typeof q === 'string')
+                : [],
+              customerName:
+                typeof data.customerName === 'string' ? data.customerName : null,
+              customerPhone:
+                typeof data.customerPhone === 'string' ? data.customerPhone : null,
+              recordingUrl:
+                typeof data.recordingUrl === 'string' ? data.recordingUrl : null,
+            };
+          })
+          .sort((a, b) => getCallTimestampMs(b) - getCallTimestampMs(a));
+
+        setCalls(list);
+        setLoading(false);
+        setLoadingMore(false);
+      },
+      (error) => {
+        setLoading(false);
+        setLoadingMore(false);
+        try {
+          handleFirestoreError(error, OperationType.LIST, `tenants/${tenantId}/calls`);
+        } catch {
+          setErrorBanner('কল হিস্ট্রি লোড করা যায়নি। অনুগ্রহ করে পরে আবার চেষ্টা করুন।');
+        }
+      },
+    );
+
+    return () => unsubscribe();
+  }, [tenantId, pageLimit]);
+
+  const hasActiveFilters =
+    searchQuery.trim().length > 0 || dateFilter !== 'all' || onlyUnanswered;
+
+  // Filtered calls for timeline, ribbon, and CSV export
+  const filteredCalls = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const cutoff7d = now.getTime() - 7 * 24 * 60 * 60 * 1000;
+    const cutoff30d = now.getTime() - 30 * 24 * 60 * 60 * 1000;
+
+    return calls.filter((call) => {
+      if (onlyUnanswered) {
+        const count = Array.isArray(call.unanswered)
+          ? call.unanswered.filter((item) => item.trim().length > 0).length
+          : 0;
+        if (count === 0) return false;
+      }
+
+      if (dateFilter !== 'all') {
+        const ms = getCallTimestampMs(call);
+        if (dateFilter === 'today' && ms < startOfToday) return false;
+        if (dateFilter === '7d' && ms < cutoff7d) return false;
+        if (dateFilter === '30d' && ms < cutoff30d) return false;
+      }
+
+      if (q) {
+        const haystack = [
+          call.summary ?? '',
+          call.transcript ?? '',
+          call.customerName ?? '',
+          call.customerPhone ?? '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+
+      return true;
+    });
+  }, [calls, searchQuery, dateFilter, onlyUnanswered]);
+
+  // Aggregated unanswered questions across ALL loaded calls (for Teach Board + tab badge)
+  const unansweredGroups = useMemo(
+    () => aggregateUnansweredQuestions(calls),
+    [calls],
+  );
+
+  // Ribbon metrics computed strictly from filteredCalls (honest zeros when empty)
+  const ribbonStats = useMemo(() => {
+    const totalCalls = filteredCalls.length;
+    let totalMinutes = 0;
+    let totalDurationSec = 0;
+    let totalUnanswered = 0;
+
+    for (const c of filteredCalls) {
+      totalMinutes += typeof c.minutesUsed === 'number' ? c.minutesUsed : 0;
+      totalDurationSec += typeof c.durationSeconds === 'number' ? c.durationSeconds : 0;
+      if (Array.isArray(c.unanswered)) {
+        totalUnanswered += c.unanswered.filter((q) => q.trim().length > 0).length;
+      }
+    }
+
+    const avgDurationSec = totalCalls > 0 ? Math.round(totalDurationSec / totalCalls) : 0;
+    return {
+      totalCalls,
+      totalMinutes: Math.round(totalMinutes * 10) / 10,
+      avgDurationSec,
+      totalUnanswered,
+    };
+  }, [filteredCalls]);
+
+  const dayGroups = useMemo(() => groupCallsByDay(filteredCalls), [filteredCalls]);
+
+  const selectedCall = useMemo(
+    () => calls.find((c) => c.id === selectedCallId) ?? null,
+    [calls, selectedCallId],
+  );
+
+  const canLoadMore = calls.length >= pageLimit;
+
+  const clearFilters = () => {
+    setSearchQuery('');
+    setDateFilter('all');
+    setOnlyUnanswered(false);
+  };
+
+  const handleDeleteCall = async (call: TenantCallRecord) => {
+    if (!tenantId) return;
+    setDeletingCall(true);
+    setErrorBanner(null);
+    try {
+      await deleteDoc(doc(db, 'tenants', tenantId, 'calls', call.id));
+      if (selectedCallId === call.id) {
+        setSelectedCallId(null);
+      }
+      showToast('কল মুছে ফেলা হয়েছে');
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.DELETE, `tenants/${tenantId}/calls/${call.id}`);
+      } catch {
+        setErrorBanner('কলটি মুছে ফেলা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
+      }
+    } finally {
+      setDeletingCall(false);
+    }
+  };
+
+  const handleDismissQuestion = async (question: string) => {
+    if (!tenantId) return;
+    setDismissingQuestion(question);
+    setErrorBanner(null);
+    const target = question.trim();
+
+    try {
+      const matchingCalls = calls.filter(
+        (c) =>
+          Array.isArray(c.unanswered) &&
+          c.unanswered.some((q) => typeof q === 'string' && q.trim() === target),
+      );
+
+      for (let i = 0; i < matchingCalls.length; i += 400) {
+        const chunk = matchingCalls.slice(i, i + 400);
+        const batch = writeBatch(db);
+        for (const call of chunk) {
+          const nextUnanswered = (call.unanswered ?? []).filter(
+            (q) => typeof q !== 'string' || q.trim() !== target,
+          );
+          batch.update(doc(db, 'tenants', tenantId, 'calls', call.id), {
+            unanswered: nextUnanswered,
+          });
+        }
+        await batch.commit();
+      }
+      showToast('প্রশ্নটি তালিকা থেকে বাদ দেওয়া হয়েছে');
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, `tenants/${tenantId}/calls`);
+      } catch {
+        setErrorBanner('প্রশ্নটি বাদ দেওয়া যায়নি। আবার চেষ্টা করুন।');
+      }
+    } finally {
+      setDismissingQuestion(null);
+    }
+  };
+
+  /* FIRST-RUN EMPTY STATE (Distinct stacked silent rows with flat waveforms + link to লাইভ কল) */
+  const renderFirstRunEmpty = () => (
+    <section className="xona-glass px-5 py-10 sm:px-10 sm:py-14 space-y-8">
+      <div className="max-w-xl mx-auto space-y-3" aria-hidden="true">
+        {[0.8, 0.5, 0.24].map((op, idx) => (
+          <div
+            key={idx}
+            style={{ opacity: op }}
+            className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/60 px-4 py-4 flex items-center justify-between gap-4"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="h-2.5 w-2.5 rounded-full bg-[#E9A426]/45 shrink-0" />
+              <div className="space-y-1.5">
+                <div className="h-2.5 w-28 sm:w-36 rounded-full bg-[#0E6B5C]/20 dark:bg-[#FAF6F0]/16" />
+                <div className="h-2 w-20 rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10" />
+              </div>
+            </div>
+
+            {/* Flat silent waveform horizon */}
+            <div className="flex-1 max-w-[180px] flex items-center gap-1">
+              <div className="h-[1.5px] flex-1 bg-gradient-to-r from-transparent via-[#0E6B5C]/30 dark:via-[#FAF6F0]/22 to-[#0E6B5C]/30 dark:to-[#FAF6F0]/22" />
+              <span className="h-1.5 w-1.5 rounded-full bg-[#0E6B5C]/30 dark:bg-[#FAF6F0]/22" />
+              <div className="h-[1.5px] flex-1 bg-gradient-to-l from-transparent via-[#0E6B5C]/30 dark:via-[#FAF6F0]/22 to-[#0E6B5C]/30 dark:to-[#FAF6F0]/22" />
+            </div>
+
+            <div className="h-2.5 w-10 rounded-full bg-[#0E6B5C]/14 dark:bg-[#FAF6F0]/12 shrink-0" />
+          </div>
+        ))}
+      </div>
+
+      <div className="text-center max-w-md mx-auto">
+        <h2 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+          এখনো কোনো কল হয়নি
+        </h2>
+        <p className="mt-2.5 text-sm sm:text-base text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
+          প্রথম কল সম্পন্ন হলেই তার বাংলা সারাংশ, কথোপকথন ও উত্তর-না-পাওয়া প্রশ্ন এখানে টাইমলাইনে চলে আসবে।
+        </p>
+
+        <button
+          type="button"
+          onClick={() => onNavigateTab('live-calls')}
+          className="mt-6 xona-btn-primary px-6 py-3 text-sm cursor-pointer"
+        >
+          <Radio className="h-4 w-4" strokeWidth={2} />
+          <span>লাইভ কল টেস্ট করুন</span>
+          <ArrowUpRight className="h-4 w-4" strokeWidth={2} />
+        </button>
+      </div>
+    </section>
+  );
+
+  return (
+    <div className="space-y-6">
+      {/* UNIQUE CALL HISTORY HEADER STRIP */}
+      <header className="space-y-4">
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+          <div>
+            <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+              <History className="h-3.5 w-3.5" strokeWidth={1.9} />
+              <span>কল টাইমলাইন ও আর্কাইভ</span>
+            </p>
+            <h1 className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              কল হিস্ট্রি
+            </h1>
+          </div>
+
+          {/* Right Controls: Tab-Level Toggle ("হিস্ট্রি" / "উত্তর শেখান {count}") + CSV Export */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div
+              role="tablist"
+              aria-label="কল হিস্ট্রি বিভাগ"
+              className="inline-flex items-center rounded-full border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.05] dark:bg-[#0A2E27]/85 p-1"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={subView === 'timeline'}
+                onClick={() => setSubView('timeline')}
+                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                  subView === 'timeline'
+                    ? 'bg-[#0E6B5C] text-[#FAF6F0] shadow-sm'
+                    : 'text-[#355952] dark:text-[#B9CFC9] hover:text-[#06231E] dark:hover:text-[#FAF6F0]'
+                }`}
+              >
+                <History className="h-3.5 w-3.5" strokeWidth={1.9} />
+                <span>হিস্ট্রি</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={subView === 'teach'}
+                onClick={() => setSubView('teach')}
+                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                  subView === 'teach'
+                    ? 'bg-[#E9A426] text-[#06231E] shadow-sm'
+                    : 'text-[#355952] dark:text-[#B9CFC9] hover:text-[#06231E] dark:hover:text-[#FAF6F0]'
+                }`}
+              >
+                <BookOpen className="h-3.5 w-3.5" strokeWidth={1.9} />
+                <span>উত্তর শেখান</span>
+                <span
+                  className={`ml-0.5 rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums leading-none ${
+                    subView === 'teach'
+                      ? 'bg-[#06231E]/18 text-[#06231E]'
+                      : unansweredGroups.length > 0
+                        ? 'bg-[#E9A426]/22 text-[#9A650B] dark:text-[#E9A426]'
+                        : 'bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10 text-current'
+                  }`}
+                >
+                  {unansweredGroups.length}
+                </span>
+              </button>
+            </div>
+
+            {/* CSV Export Button (Disabled with honest tooltip when filtered list empty) */}
+            <div className="relative">
+              {showCsvTooltip && filteredCalls.length === 0 && (
+                <div
+                  role="tooltip"
+                  className="absolute right-0 -top-10 z-20 whitespace-nowrap rounded-full border border-[#E9A426]/40 bg-[#06231E] px-3 py-1 text-[11px] font-semibold text-[#FAF6F0] shadow-lg"
+                >
+                  ডাউনলোড করার মতো কোনো কল নেই
+                </div>
+              )}
+              <button
+                type="button"
+                disabled={filteredCalls.length === 0}
+                title={
+                  filteredCalls.length === 0
+                    ? 'ডাউনলোড করার মতো কোনো কল নেই'
+                    : 'ফিল্টার করা কল CSV হিসেবে ডাউনলোড করুন'
+                }
+                onMouseEnter={() => {
+                  if (filteredCalls.length === 0) setShowCsvTooltip(true);
+                }}
+                onMouseLeave={() => setShowCsvTooltip(false)}
+                onClick={() => exportCallsToCsv(filteredCalls, tenant?.businessName)}
+                className="xona-btn-secondary px-4 py-2 text-xs sm:text-sm cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <Download className="h-3.5 w-3.5" strokeWidth={2} />
+                <span>CSV ডাউনলোড</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* SINGLE FLOWING REAL-NUMBERS RIBBON (NOT four separate stat cards) */}
+        <div className="xona-glass px-5 py-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-y-4 sm:gap-y-0 sm:divide-x divide-[#0E6B5C]/14 dark:divide-[#FAF6F0]/12">
+            <div className="sm:pr-5">
+              <p className="text-[11px] sm:text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9]">
+                মোট কল
+              </p>
+              <p className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                <CountUpNumber value={ribbonStats.totalCalls} banglaDigits={false} />
+              </p>
+            </div>
+
+            <div className="sm:px-5">
+              <p className="text-[11px] sm:text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9]">
+                মোট মিনিট খরচ
+              </p>
+              <p className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#0E6B5C] dark:text-[#E9A426] tabular-nums">
+                {Number.isInteger(ribbonStats.totalMinutes) ? (
+                  <CountUpNumber value={ribbonStats.totalMinutes} banglaDigits={false} />
+                ) : (
+                  ribbonStats.totalMinutes.toFixed(1)
+                )}
+              </p>
+            </div>
+
+            <div className="sm:px-5">
+              <p className="text-[11px] sm:text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9]">
+                গড় কল সময়
+              </p>
+              <p className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+                {formatDurationDigits(ribbonStats.avgDurationSec)}
+              </p>
+            </div>
+
+            <div className="sm:pl-5">
+              <p className="text-[11px] sm:text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9]">
+                উত্তর-না-পাওয়া প্রশ্ন
+              </p>
+              <p className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                <CountUpNumber value={ribbonStats.totalUnanswered} banglaDigits={false} />
+              </p>
+            </div>
+          </div>
+
+          {(hasActiveFilters || canLoadMore) && (
+            <p className="mt-3 pt-2.5 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]/80">
+              {hasActiveFilters
+                ? `ফিল্টার করা ${filteredCalls.length}টি কলের হিসাব দেখানো হচ্ছে।`
+                : `সর্বশেষ লোড হওয়া ${calls.length}টি কলের হিসাব দেখানো হচ্ছে।`}
+            </p>
+          )}
+        </div>
+      </header>
+
+      {errorBanner && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-4 py-3 text-sm text-[#B53714] dark:text-[#FFB09A]"
+        >
+          {errorBanner}
+        </div>
+      )}
+
+      {/* MAIN BODY */}
+      {loading ? (
+        <div className="space-y-4">
+          <div className="h-12 rounded-2xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+          <div className="h-24 rounded-2xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+          <div className="h-24 rounded-2xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+        </div>
+      ) : calls.length === 0 ? (
+        renderFirstRunEmpty()
+      ) : subView === 'teach' ? (
+        <UnansweredTeachBoard
+          groups={unansweredGroups}
+          dismissingQuestion={dismissingQuestion}
+          onTeach={(q) => setTeachQuestion(q)}
+          onDismiss={handleDismissQuestion}
+        />
+      ) : (
+        /* TIMELINE SUB-VIEW */
+        <div className="space-y-5">
+          {/* FILTER BAR: Search + Date Chips + Unanswered Toggle */}
+          <div className="xona-glass p-3.5 sm:p-4 space-y-3">
+            <div className="flex flex-col md:flex-row gap-3">
+              <div className="relative flex-1">
+                <Search
+                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#4C7169] dark:text-[#B9CFC9]"
+                  strokeWidth={1.8}
+                />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="সারাংশ, transcript, কাস্টমারের নাম বা ফোন খুঁজুন..."
+                  className="xona-input pl-10 py-2.5 text-sm"
+                />
+              </div>
+
+              <button
+                type="button"
+                aria-pressed={onlyUnanswered}
+                onClick={() => setOnlyUnanswered((prev) => !prev)}
+                className={`inline-flex items-center justify-center gap-2 rounded-2xl border px-4 py-2.5 text-xs sm:text-sm font-semibold transition-all cursor-pointer shrink-0 ${
+                  onlyUnanswered
+                    ? 'border-[#E9A426] bg-[#E9A426]/18 text-[#06231E] dark:text-[#E9A426]'
+                    : 'border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9] hover:border-[#0E6B5C]/40'
+                }`}
+              >
+                <HelpCircle className="h-4 w-4 shrink-0" strokeWidth={1.9} />
+                <span>শুধু উত্তর-না-পাওয়া আছে</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {DATE_FILTER_OPTIONS.map((opt) => {
+                  const active = dateFilter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setDateFilter(opt.id)}
+                      className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                        active
+                          ? 'bg-[#0E6B5C] text-[#FAF6F0]'
+                          : 'border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9] hover:border-[#E9A426]/55'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" strokeWidth={2} />
+                  <span>ফিল্টার পরিষ্কার করুন</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* EMPTY FILTER RESULT STATE */}
+          {filteredCalls.length === 0 ? (
+            <div className="xona-glass px-6 py-12 text-center space-y-3">
+              <Search
+                className="mx-auto h-8 w-8 text-[#0E6B5C]/45 dark:text-[#B9CFC9]/45"
+                strokeWidth={1.6}
+              />
+              <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                ফিল্টারের সাথে কোনো কল মেলেনি
+              </h2>
+              <p className="text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+                অন্য তারিখ বা শব্দ দিয়ে খুঁজে দেখুন অথবা ফিল্টার পরিষ্কার করুন।
+              </p>
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="mt-2 xona-btn-secondary px-5 py-2 text-xs sm:text-sm cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5" strokeWidth={2} />
+                <span>ফিল্টার পরিষ্কার করুন</span>
+              </button>
+            </div>
+          ) : (
+            /* DESKTOP SPLIT PANE: TIMELINE LEFT + SLIDE-IN DETAIL RIGHT */
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div
+                className={`space-y-7 ${
+                  selectedCall ? 'lg:col-span-7' : 'lg:col-span-12'
+                }`}
+              >
+                {dayGroups.map((group) => (
+                  <section key={group.dayKey} className="space-y-3.5">
+                    {/* Day Heading with Marigold Node */}
+                    <div className="flex items-center gap-3">
+                      <span
+                        aria-hidden="true"
+                        className="h-3 w-3 rounded-full bg-[#E9A426] ring-4 ring-[#E9A426]/20 shrink-0"
+                      />
+                      <h2 className="font-serif-bn text-base sm:text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                        {group.heading}
+                      </h2>
+                      <div
+                        aria-hidden="true"
+                        className="h-[1px] flex-1 bg-gradient-to-r from-[#0E6B5C]/25 dark:from-[#FAF6F0]/14 to-transparent"
+                      />
+                    </div>
+
+                    {/* Vertical Slim Teal Rail Connecting Recording-Style Rows */}
+                    <div className="relative pl-5 sm:pl-7 border-l-2 border-[#0E6B5C]/28 dark:border-[#0E6B5C]/65 ml-[5px] space-y-3">
+                      {group.calls.map((call) => {
+                        const date = getCallDate(call);
+                        const timeLabel = formatCallTime(date);
+                        const durationLabel = formatDurationDigits(call.durationSeconds);
+                        const minutesUsed =
+                          typeof call.minutesUsed === 'number' ? call.minutesUsed : 0;
+                        const sourceLabel = formatSourceLabel(call.source);
+                        const customerLabel =
+                          call.customerName?.trim() ||
+                          call.customerPhone?.trim() ||
+                          'নাম জানা নেই';
+                        const summaryLine = getSummaryFirstLine(call.summary);
+                        const unansweredCount = Array.isArray(call.unanswered)
+                          ? call.unanswered.filter((q) => q.trim().length > 0).length
+                          : 0;
+                        const bars = getDecorativeWaveformBars(call.id, 16);
+                        const isSelected = call.id === selectedCallId;
+
+                        return (
+                          <div key={call.id} className="relative">
+                            {/* Marigold Rail Connector Dot */}
+                            <span
+                              aria-hidden="true"
+                              className={`absolute -left-[25px] sm:-left-[33px] top-6 h-2.5 w-2.5 rounded-full border-2 transition-colors ${
+                                isSelected
+                                  ? 'border-[#E9A426] bg-[#E9A426] shadow-[0_0_10px_rgba(233,164,38,0.85)]'
+                                  : 'border-[#0E6B5C] dark:border-[#E9A426]/75 bg-[#FAF6F0] dark:bg-[#06231E]'
+                              }`}
+                            />
+
+                            <button
+                              type="button"
+                              onClick={() => setSelectedCallId(call.id)}
+                              className={`w-full text-left xona-glass xona-card-lift p-4 sm:p-5 transition-all cursor-pointer ${
+                                isSelected
+                                  ? 'border-[#E9A426] ring-1 ring-[#E9A426]/45'
+                                  : ''
+                              }`}
+                            >
+                              {/* Top Meta Line */}
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2 text-xs">
+                                  <span className="font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+                                    {timeLabel}
+                                  </span>
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/40 text-[#0E6B5C] dark:text-[#7CEAD0] px-2.5 py-0.5 font-semibold">
+                                    <Globe className="h-3 w-3" strokeWidth={1.8} />
+                                    <span>{sourceLabel}</span>
+                                  </span>
+                                  {unansweredCount > 0 && (
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-[#E9A426]/18 text-[#9A650B] dark:text-[#E9A426] px-2.5 py-0.5 font-bold tabular-nums">
+                                      <HelpCircle className="h-3 w-3" strokeWidth={2} />
+                                      <span>{unansweredCount}টি উত্তর বাকি</span>
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-2 text-xs text-[#4C7169] dark:text-[#B9CFC9] tabular-nums shrink-0">
+                                  <span className="inline-flex items-center gap-1 font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                                    <Clock className="h-3.5 w-3.5 text-[#E9A426]" strokeWidth={1.9} />
+                                    <span>{durationLabel}</span>
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{minutesUsed} মিনিট</span>
+                                </div>
+                              </div>
+
+                              {/* Middle Row: Customer + Summary + Decorative Waveform Silhouette */}
+                              <div className="mt-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#274640] dark:text-[#B9CFC9]">
+                                    <span className="inline-flex items-center gap-1">
+                                      <User className="h-3.5 w-3.5 opacity-75" strokeWidth={1.8} />
+                                      <span>{customerLabel}</span>
+                                    </span>
+                                    {call.customerName?.trim() && call.customerPhone?.trim() && (
+                                      <span className="inline-flex items-center gap-1 text-[#4C7169] dark:text-[#B9CFC9]/80 tabular-nums">
+                                        <Phone className="h-3 w-3 opacity-70" strokeWidth={1.8} />
+                                        <span>{call.customerPhone.trim()}</span>
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <p className="text-sm text-[#06231E] dark:text-[#FAF6F0]/92 line-clamp-2 leading-relaxed">
+                                    {summaryLine || (
+                                      <span className="italic text-[#4C7169] dark:text-[#B9CFC9]/70">
+                                        সারাংশ তৈরি হয়নি
+                                      </span>
+                                    )}
+                                  </p>
+                                </div>
+
+                                {/* Purely Decorative Waveform Silhouette (never implies playable audio) */}
+                                <div
+                                  aria-hidden="true"
+                                  className="hidden sm:flex items-center gap-[3px] h-7 shrink-0 opacity-65"
+                                >
+                                  {bars.map((h, bIdx) => (
+                                    <span
+                                      key={bIdx}
+                                      className={`w-[3px] rounded-full ${
+                                        isSelected
+                                          ? 'bg-[#E9A426]/80'
+                                          : 'bg-[#0E6B5C]/35 dark:bg-[#B9CFC9]/28'
+                                      }`}
+                                      style={{ height: `${h}px` }}
+                                    />
+                                  ))}
+                                </div>
+                              </div>
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ))}
+
+                {/* Pagination Button ("আরো দেখুন") */}
+                {canLoadMore && (
+                  <div className="pt-2 flex justify-center">
+                    <button
+                      type="button"
+                      disabled={loadingMore}
+                      onClick={() => setPageLimit((prev) => prev + PAGE_SIZE)}
+                      className="xona-btn-secondary px-6 py-2.5 text-sm cursor-pointer"
+                    >
+                      {loadingMore ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                          <span>লোড হচ্ছে...</span>
+                        </>
+                      ) : (
+                        <span>আরো দেখুন</span>
+                      )}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Detail Panel (Desktop Slide-In Right / Mobile Full-Screen Sheet) */}
+              <AnimatePresence>
+                {selectedCall && (
+                  <div className="lg:col-span-5">
+                    <CallDetailPanel
+                      call={selectedCall}
+                      deleting={deletingCall}
+                      onClose={() => setSelectedCallId(null)}
+                      onTeachQuestion={(q) => setTeachQuestion(q)}
+                      onDeleteCall={handleDeleteCall}
+                    />
+                  </div>
+                )}
+              </AnimatePresence>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TEACH ANSWER SHEET / DIALOG */}
+      <TeachAnswerModal
+        open={teachQuestion !== null}
+        tenantId={tenantId}
+        initialQuestion={teachQuestion ?? ''}
+        calls={calls}
+        onClose={() => setTeachQuestion(null)}
+        onSuccessToast={(msg) => showToast(msg)}
+      />
+
+      {/* FLOATING BANGLA TOAST */}
+      <AnimatePresence>
+        {toastMessage && (
+          <motion.div
+            initial={{ opacity: 0, y: 16, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 12, scale: 0.96 }}
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-20 lg:bottom-6 right-4 lg:right-6 z-50 flex items-center gap-2.5 rounded-full border border-[#2FBF71]/45 bg-[#06231E] text-[#FAF6F0] px-5 py-3 text-sm font-semibold shadow-[0_18px_40px_-10px_rgba(6,35,30,0.75)]"
+          >
+            <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#2FBF71] text-[#06231E]">
+              <Check className="h-3.5 w-3.5" strokeWidth={2.6} />
+            </span>
+            <span>{toastMessage}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

@@ -427,9 +427,586 @@
         "recordingUrl": {
           "type": "string",
           "maxLength": 1000
+        },
+        "staffName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "staffExtension": {
+          "type": "number"
+        },
+        "staffUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "callPurpose": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "campaignId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "campaignName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "orderId": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "outcome": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "handoffStaffName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "callbackTicketId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "callbackCreated": {
+          "type": "boolean"
         }
       },
       "required": ["tenantId", "durationSeconds"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Tenant staff member or owner record with extension, ring group flag, live availability, and heartbeat.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "extension": {
+          "type": "number"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "staff"]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "ringGroup": {
+          "type": "boolean"
+        },
+        "availability": {
+          "type": "string",
+          "enum": ["available", "busy", "away"]
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "inviteToken": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "required": ["uid", "email", "name", "extension", "role", "active", "ringGroup", "availability", "lastSeenAt", "createdAt"]
+    },
+    "StaffInvite": {
+      "title": "StaffInvite",
+      "description": "Tenant-owned invite record with assigned extension, random token, and 7-day expiry.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "extension": {
+          "type": "number"
+        },
+        "token": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "revoked"]
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "acceptedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "acceptedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "name", "extension", "token", "status", "expiresAt", "createdAt"]
+    },
+    "PublicInvite": {
+      "title": "PublicInvite",
+      "description": "Token-indexed invite lookup document allowing /invite/{token} preview without tenant collection listing.",
+      "type": "object",
+      "properties": {
+        "token": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tenantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "inviteId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "businessName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "inviteeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "inviteeEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "extension": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "revoked"]
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["token", "tenantId", "inviteId", "businessName", "inviteeName", "inviteeEmail", "extension", "status", "expiresAt", "createdAt"]
+    },
+    "IncomingCall": {
+      "title": "IncomingCall",
+      "description": "Real-time incoming ring and server-side call lock document under tenants/{tenantId}/incomingCalls/{callId}.",
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["ringing", "answered", "missed", "ended"]
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "customerPhone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "orderId": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "answeredBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "answeredByName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "answeredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "endedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "declinedBy": {
+          "type": "array"
+        },
+        "isTest": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "officeClosed": {
+          "type": "boolean"
+        },
+        "customerOffer": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "customerIce": {
+          "type": "array"
+        },
+        "staffAnswer": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "staffIce": {
+          "type": "array"
+        }
+      },
+      "required": ["status", "source", "customerName", "summary", "createdAt", "declinedBy", "isTest"]
+    },
+    "SipSettings": {
+      "title": "SipSettings",
+      "description": "Private 096 IPTSP SIP/WSS credentials and connection test status stored at tenants/{tenantId}/private/sipSettings.",
+      "type": "object",
+      "properties": {
+        "sipNumber": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 30
+        },
+        "sipServer": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "wssUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "sipUsername": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "sipPassword": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "channelCount": {
+          "type": "number"
+        },
+        "callerIdName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "lastTestAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastTestOk": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["sipNumber", "sipServer", "wssUrl", "sipUsername", "sipPassword", "channelCount", "updatedAt"]
+    },
+    "OutboundLock": {
+      "title": "OutboundLock",
+      "description": "Server-side duplicate outbound call lock per normalized phone number under tenants/{tenantId}/outboundLocks/{phone}.",
+      "type": "object",
+      "properties": {
+        "phone": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20
+        },
+        "staffId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "staffName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["staff", "ai"]
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["phone", "staffId", "staffName", "startedAt"]
+    },
+    "CallbackTicket": {
+      "title": "CallbackTicket",
+      "description": "Customer callback ticket under tenants/{tenantId}/callbackTickets/{ticketId} (or legacy callbacks).",
+      "type": "object",
+      "properties": {
+        "customerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "customerPhone": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 30
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "callId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "orderId": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "done", "called", "completed", "cancelled"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "doneBy": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "doneAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "calledBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "calledByName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "calledAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["customerPhone", "status", "createdAt"]
+    },
+    "Campaign": {
+      "title": "Campaign",
+      "description": "AI outbound order-confirmation and follow-up campaign under tenants/{tenantId}/campaigns/{campaignId}.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "type": { "type": "string", "enum": ["order_confirmation", "follow_up", "reactivation"] },
+        "instruction": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "windowStart": { "type": "string", "minLength": 3, "maxLength": 10 },
+        "windowEnd": { "type": "string", "minLength": 3, "maxLength": 10 },
+        "maxAttempts": { "type": "number" },
+        "retryGapHours": { "type": "number" },
+        "dailyLimit": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "running", "paused", "completed"] },
+        "consentChecked": { "type": "boolean" },
+        "consentByUid": { "type": "string", "maxLength": 128 },
+        "consentByName": { "type": "string", "maxLength": 100 },
+        "consentAt": { "type": "string", "format": "date-time" },
+        "callsAttemptedToday": { "type": "number" },
+        "lastRunDateKey": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tenantId", "name", "type", "instruction", "windowStart", "windowEnd", "maxAttempts", "retryGapHours", "dailyLimit", "status", "consentChecked", "createdAt", "updatedAt"]
+    },
+    "CampaignQueueItem": {
+      "title": "CampaignQueueItem",
+      "description": "Individual customer order queue entry under tenants/{tenantId}/campaigns/{campaignId}/queue/{itemId}.",
+      "type": "object",
+      "properties": {
+        "campaignId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 25 },
+        "orderId": { "type": "string", "maxLength": 100 },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "calling", "confirmed", "cancelled", "no-answer", "busy", "failed", "callback", "done"] },
+        "attempts": { "type": "number" },
+        "lastAttemptAt": { "type": "string", "format": "date-time" },
+        "nextRetryAt": { "type": "string", "format": "date-time" },
+        "outcomeNote": { "type": "string", "maxLength": 500 },
+        "callId": { "type": "string", "maxLength": 128 },
+        "webhookStatus": { "type": "string", "enum": ["success", "failed"] },
+        "webhookCode": { "type": "number" },
+        "webhookError": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["campaignId", "tenantId", "name", "phone", "orderId", "amount", "status", "attempts", "createdAt", "updatedAt"]
+    },
+    "CampaignWebhook": {
+      "title": "CampaignWebhook",
+      "description": "Private optional HTTPS result webhook settings under tenants/{tenantId}/private/campaignWebhook.",
+      "type": "object",
+      "properties": {
+        "callbackUrl": { "type": "string", "minLength": 8, "maxLength": 500 },
+        "secretValue": { "type": "string", "maxLength": 300 },
+        "lastStatus": { "type": "string", "enum": ["success", "failed"] },
+        "lastCode": { "type": "number" },
+        "lastError": { "type": "string", "maxLength": 400 },
+        "lastTestedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["callbackUrl", "secretValue", "updatedAt"]
+    },
+    "BillingPlan": {
+      "title": "BillingPlan",
+      "description": "Recharge minute package configured by Super Admin under plans/{planId}.",
+      "type": "object",
+      "properties": {
+        "planId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "minutes": { "type": "number" },
+        "priceBdt": { "type": "number" },
+        "bonusMinutes": { "type": "number" },
+        "validityDays": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "badgeText": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["planId", "name", "minutes", "priceBdt", "bonusMinutes", "validityDays", "isActive", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "PaymentSettings": {
+      "title": "PaymentSettings",
+      "description": "Non-secret PayVerify routing settings under settings/payment (secrets stay only in Worker).",
+      "type": "object",
+      "properties": {
+        "payVerifyEnabled": { "type": "boolean" },
+        "payBaseUrl": { "type": "string", "minLength": 8, "maxLength": 300 },
+        "payWebUrl": { "type": "string", "minLength": 8, "maxLength": 300 },
+        "supportWhatsApp": { "type": "string", "maxLength": 30 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["payVerifyEnabled", "payBaseUrl", "payWebUrl", "updatedAt"]
+    },
+    "BillingOrder": {
+      "title": "BillingOrder",
+      "description": "Minute recharge order created before payment under tenants/{tenantId}/billingOrders/{orderId}.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 9, "maxLength": 16, "pattern": "^XN-[0-9]{6}$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantName": { "type": "string", "maxLength": 120 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByEmail": { "type": "string", "maxLength": 254 },
+        "planId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "planSnapshot": { "type": "object", "description": "Frozen snapshot of plan name, minutes, bonusMinutes, priceBdt, validityDays, totalMinutes." },
+        "amountBdt": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "paid", "failed", "expired", "manual-approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "paidAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "creditedMinutes": { "type": "number" },
+        "paymentRef": { "type": "string", "maxLength": 200 },
+        "tenantTrxNote": { "type": "string", "maxLength": 160 },
+        "paymentMethod": { "type": "string", "maxLength": 80 },
+        "paymentWallet": { "type": "string", "maxLength": 60 },
+        "paymentSessionId": { "type": "string", "maxLength": 160 },
+        "paymentSessionExpiresAt": { "type": "string", "maxLength": 60 },
+        "manualNote": { "type": "string", "maxLength": 500 },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedByEmail": { "type": "string", "maxLength": 254 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "isManual": { "type": "boolean" }
+      },
+      "required": ["orderId", "tenantId", "createdByUid", "planId", "planSnapshot", "amountBdt", "status", "createdAt", "creditedMinutes"]
+    },
+    "BillingAudit": {
+      "title": "BillingAudit",
+      "description": "Immutable Super Admin audit trail for manual approvals, rejections, minute grants, and minute deductions.",
+      "type": "object",
+      "properties": {
+        "auditId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actionType": { "type": "string", "enum": ["manual_approve", "manual_reject", "manual_grant", "manual_deduct"] },
+        "orderId": { "type": "string", "maxLength": 32 },
+        "deltaMinutes": { "type": "number" },
+        "balanceBefore": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "reason": { "type": "string", "minLength": 2, "maxLength": 500 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["auditId", "tenantId", "tenantName", "actionType", "deltaMinutes", "balanceBefore", "balanceAfter", "reason", "actorUid", "actorEmail", "createdAt"]
     }
   },
   "firestore": {
@@ -441,9 +1018,21 @@
       "schema": { "$ref": "#/entities/PlanSettings" },
       "description": "Optional plan pricing document for Starter, Growth, and Business."
     },
+    "/settings/payment": {
+      "schema": { "$ref": "#/entities/PaymentSettings" },
+      "description": "PayVerify toggle, URLs, and optional support WhatsApp number (zero secrets)."
+    },
     "/settings/superAdmins": {
       "schema": { "$ref": "#/entities/SuperAdminSettings" },
       "description": "Email allow-list defining Super Admin users."
+    },
+    "/plans/{planId}": {
+      "schema": { "$ref": "#/entities/BillingPlan" },
+      "description": "Minute recharge packages managed by Super Admin."
+    },
+    "/billingAudit/{auditId}": {
+      "schema": { "$ref": "#/entities/BillingAudit" },
+      "description": "Immutable Super Admin audit log for manual billing interventions."
     },
     "/tenants/{tenantId}": {
       "schema": { "$ref": "#/entities/Tenant" },
@@ -451,11 +1040,59 @@
     },
     "/tenants/{tenantId}/knowledgeItems/{itemId}": {
       "schema": { "$ref": "#/entities/KnowledgeItem" },
-      "description": "Tenant-isolated knowledge base FAQs and policy blocks."
+      "description": "Tenant-isolated knowledge base FAQs and policy blocks (owner CRUD, Super Admin read/update/delete)."
     },
     "/tenants/{tenantId}/calls/{sessionId}": {
       "schema": { "$ref": "#/entities/TenantCall" },
-      "description": "Completed call logs written by xona-brain Worker (owner read, unanswered update, owner delete; Super Admin read-only)."
+      "description": "Completed call logs written by xona-brain Worker (active member read, owner unanswered update/delete, Super Admin read-only)."
+    },
+    "/tenants/{tenantId}/billingOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/BillingOrder" },
+      "description": "Tenant minute recharge orders (XN-xxxxxx) created before PayVerify checkout."
+    },
+    "/tenants/{tenantId}/staff/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Tenant owner and staff accounts with unique extensions, live presence heartbeat, and ring-group toggle."
+    },
+    "/tenants/{tenantId}/staffInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Tenant staff invitations created by owner with 7-day expiry and auto-assigned extensions."
+    },
+    "/tenants/{tenantId}/incomingCalls/{callId}": {
+      "schema": { "$ref": "#/entities/IncomingCall" },
+      "description": "Incoming ring queue and transactional call-lock state per tenant."
+    },
+    "/tenants/{tenantId}/private/sipSettings": {
+      "schema": { "$ref": "#/entities/SipSettings" },
+      "description": "Private 096 SIP/WSS credentials readable only by tenant owner and active staff."
+    },
+    "/tenants/{tenantId}/outboundLocks/{phone}": {
+      "schema": { "$ref": "#/entities/OutboundLock" },
+      "description": "Per-number transactional outbound call lock preventing simultaneous duplicate dials."
+    },
+    "/tenants/{tenantId}/callbackTickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/CallbackTicket" },
+      "description": "Human handoff callback tickets created by xona-brain Worker for staff resolution."
+    },
+    "/tenants/{tenantId}/callbacks/{callbackId}": {
+      "schema": { "$ref": "#/entities/CallbackTicket" },
+      "description": "Customer callback ticket queue for staff follow-up."
+    },
+    "/tenants/{tenantId}/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/Campaign" },
+      "description": "Tenant owner AI outbound batch campaign configurations and consent records."
+    },
+    "/tenants/{tenantId}/campaigns/{campaignId}/queue/{itemId}": {
+      "schema": { "$ref": "#/entities/CampaignQueueItem" },
+      "description": "Queued customers and call outcomes inside a campaign."
+    },
+    "/tenants/{tenantId}/private/campaignWebhook": {
+      "schema": { "$ref": "#/entities/CampaignWebhook" },
+      "description": "Private optional order-confirmation webhook endpoint and secret."
+    },
+    "/publicInvites/{token}": {
+      "schema": { "$ref": "#/entities/PublicInvite" },
+      "description": "Token-addressed invite preview lookup for /invite/{token} (no listing allowed)."
     },
     "/publicWidgets/{widgetKey}": {
       "schema": { "$ref": "#/entities/PublicWidget" },

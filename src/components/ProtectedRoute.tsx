@@ -36,7 +36,9 @@ export function ProtectedRoute({ requireSuperAdmin = false, children }: Protecte
             <ShieldAlert className="h-6 w-6" strokeWidth={1.8} />
           </div>
           <h1 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            ডাটাবেস অ্যাক্সেস পাওয়া যায়নি
+            {firestoreError.includes('নিষ্ক্রিয়')
+              ? 'স্টাফ অ্যাকাউন্ট নিষ্ক্রিয়'
+              : 'ডাটাবেস অ্যাক্সেস পাওয়া যায়নি'}
           </h1>
           <p className="mt-2.5 text-sm text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
             {firestoreError}

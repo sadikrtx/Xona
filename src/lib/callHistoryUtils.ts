@@ -1,5 +1,5 @@
 import type { Timestamp } from 'firebase/firestore';
-import type { TenantCallRecord } from '../types/xona';
+import type { IncomingCallRecord, TenantCallRecord } from '../types/xona';
 
 export interface ParsedTranscriptTurn {
   id: string;
@@ -103,11 +103,60 @@ export function formatDurationDigits(seconds: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
-export function formatSourceLabel(source?: string): string {
-  if (!source || source.toLowerCase() === 'widget') return 'ওয়েবসাইট';
-  if (source.toLowerCase() === 'phone' || source.toLowerCase() === '096') return '096 নাম্বার';
-  if (source.toLowerCase() === 'sim') return 'SIM';
-  return source;
+export function formatSourceLabel(source?: string, isTest?: boolean): string {
+  const lower = (source || '').toLowerCase();
+  if (isTest || lower === 'test') return 'টেস্ট রিং';
+  if (lower === 'sip-outbound') return '০৯৬ আউটবাউন্ড · স্টাফ';
+  if (lower === 'sip-ai-outbound') return '০৯৬ AI কল';
+  if (lower === 'campaign') return 'ক্যাম্পেইন AI';
+  if (lower && ['staff', 'ai-handoff', 'ring', 'handoff'].includes(lower)) {
+    return 'স্টাফ কল';
+  }
+  if (!lower || lower === 'widget') return 'ওয়েবসাইট';
+  if (lower === 'phone' || lower === '096') return '096 নাম্বার';
+  if (lower === 'sim') return 'SIM';
+  return source || 'ওয়েবসাইট';
+}
+
+export function mapIncomingCallToTenantCall(
+  inc: IncomingCallRecord,
+): TenantCallRecord | null {
+  if (inc.status === 'ringing') return null;
+
+  return {
+    id: `ring_${inc.id}`,
+    incomingCallId: inc.id,
+    tenantId: inc.tenantId,
+    source: inc.isTest ? 'test' : 'staff',
+    direction: 'inbound',
+    status: inc.status,
+    startedAt: inc.createdAt ?? null,
+    endedAt: inc.endedAt ?? null,
+    durationSeconds: typeof inc.durationSeconds === 'number' ? inc.durationSeconds : 0,
+    minutesUsed: 0,
+    transcript: '',
+    summary: inc.summary || '',
+    unanswered: [],
+    customerName: inc.customerName || 'কাস্টমার',
+    customerPhone: inc.customerPhone ?? null,
+    recordingUrl: null,
+    answeredByName: inc.answeredByName ?? null,
+    isTest: Boolean(inc.isTest),
+  };
+}
+
+export function mergeCallTimelines(
+  workerCalls: TenantCallRecord[],
+  incomingCalls: IncomingCallRecord[],
+): TenantCallRecord[] {
+  const mappedRings: TenantCallRecord[] = [];
+  for (const inc of incomingCalls) {
+    const mapped = mapIncomingCallToTenantCall(inc);
+    if (mapped) mappedRings.push(mapped);
+  }
+  return [...workerCalls, ...mappedRings].sort(
+    (a, b) => getCallTimestampMs(b) - getCallTimestampMs(a),
+  );
 }
 
 function toLocalDayKey(date: Date): string {

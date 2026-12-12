@@ -144,6 +144,120 @@ export interface CallRecord {
   createdAt?: Timestamp | null;
 }
 
+export type StaffRole = 'owner' | 'staff';
+export type StaffAvailability = 'available' | 'busy' | 'away';
+
+export interface StaffMemberRecord {
+  uid: string;
+  email: string;
+  name: string;
+  extension: number;
+  role: StaffRole;
+  active: boolean;
+  ringGroup: boolean;
+  availability: StaffAvailability;
+  lastSeenAt?: Timestamp | null;
+  createdAt?: Timestamp | null;
+  inviteToken?: string;
+}
+
+export type StaffInviteStatus = 'pending' | 'accepted' | 'revoked';
+
+export interface StaffInviteRecord {
+  id: string;
+  tenantId: string;
+  email: string;
+  name: string;
+  extension: number;
+  token: string;
+  status: StaffInviteStatus;
+  expiresAt: Timestamp;
+  createdAt?: Timestamp | null;
+  acceptedByUid?: string | null;
+  acceptedAt?: Timestamp | null;
+}
+
+export interface PublicInviteRecord {
+  token: string;
+  tenantId: string;
+  inviteId: string;
+  businessName: string;
+  inviteeName: string;
+  inviteeEmail: string;
+  extension: number;
+  status: StaffInviteStatus;
+  expiresAt: Timestamp;
+  createdAt?: Timestamp | null;
+}
+
+export type IncomingCallStatus = 'ringing' | 'answered' | 'missed' | 'ended';
+
+export interface IncomingCallRecord {
+  id: string;
+  tenantId: string;
+  status: IncomingCallStatus;
+  source: string;
+  customerName: string;
+  customerPhone?: string | null;
+  summary: string;
+  reason?: string | null;
+  officeClosed?: boolean;
+  orderId?: string | null;
+  createdAt?: Timestamp | null;
+  answeredBy?: string | null;
+  answeredByName?: string | null;
+  answeredAt?: Timestamp | null;
+  endedAt?: Timestamp | null;
+  durationSeconds?: number | null;
+  declinedBy: string[];
+  isTest: boolean;
+  customerOffer?: string | null;
+  customerIce?: string[];
+  staffAnswer?: string | null;
+  staffIce?: string[];
+}
+
+export interface SipSettingsRecord {
+  sipNumber: string;
+  sipServer: string;
+  wssUrl: string;
+  sipUsername: string;
+  sipPassword?: string;
+  hasPassword?: boolean;
+  channelCount: number;
+  callerIdName?: string;
+  lastTestAt?: Timestamp | null;
+  lastTestOk?: boolean | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface OutboundLockRecord {
+  phone: string;
+  staffId: string;
+  staffName: string;
+  mode?: 'staff' | 'ai';
+  startedAt?: Timestamp | null;
+}
+
+export interface CallbackTicketRecord {
+  id: string;
+  tenantId: string;
+  customerName?: string | null;
+  customerPhone: string;
+  reason?: string | null;
+  summary?: string | null;
+  callId?: string | null;
+  orderId?: string | null;
+  status: 'pending' | 'done' | 'called' | 'completed' | 'cancelled';
+  createdAt?: Timestamp | null;
+  doneBy?: string | null;
+  doneAt?: Timestamp | null;
+  calledBy?: string | null;
+  calledByName?: string | null;
+  calledAt?: Timestamp | null;
+  sourceCollection?: 'callbackTickets' | 'callbacks';
+}
+
 export interface TenantCallRecord {
   id: string;
   tenantId: string;
@@ -160,12 +274,183 @@ export interface TenantCallRecord {
   customerName?: string | null;
   customerPhone?: string | null;
   recordingUrl?: string | null;
+  answeredByName?: string | null;
+  handoffStaffName?: string | null;
+  callbackTicketId?: string | null;
+  callbackCreated?: boolean;
+  staffName?: string | null;
+  staffExtension?: number | null;
+  staffUid?: string | null;
+  callPurpose?: string | null;
+  isTest?: boolean;
+  incomingCallId?: string | null;
+  campaignId?: string | null;
+  campaignName?: string | null;
+  orderId?: string | null;
+  outcome?: string | null;
+}
+
+export type CampaignType = 'order_confirmation' | 'follow_up' | 'reactivation';
+export type CampaignStatus = 'draft' | 'running' | 'paused' | 'completed';
+export type CampaignQueueStatus =
+  | 'pending'
+  | 'calling'
+  | 'confirmed'
+  | 'cancelled'
+  | 'no-answer'
+  | 'busy'
+  | 'failed'
+  | 'callback'
+  | 'done';
+
+export interface CampaignRecord {
+  id: string;
+  tenantId: string;
+  name: string;
+  type: CampaignType;
+  instruction: string;
+  windowStart: string;
+  windowEnd: string;
+  maxAttempts: number;
+  retryGapHours: number;
+  dailyLimit: number;
+  status: CampaignStatus;
+  consentChecked: boolean;
+  consentByUid?: string | null;
+  consentByName?: string | null;
+  consentAt?: Timestamp | null;
+  callsAttemptedToday?: number;
+  lastRunDateKey?: string | null;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface CampaignQueueItemRecord {
+  id: string;
+  campaignId: string;
+  tenantId: string;
+  name: string;
+  phone: string;
+  orderId: string;
+  amount: number;
+  status: CampaignQueueStatus;
+  attempts: number;
+  lastAttemptAt?: Timestamp | null;
+  nextRetryAt?: Timestamp | null;
+  outcomeNote?: string | null;
+  callId?: string | null;
+  webhookStatus?: 'success' | 'failed' | null;
+  webhookCode?: number | null;
+  webhookError?: string | null;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface CampaignWebhookSettings {
+  callbackUrl: string;
+  secretValue: string;
+  lastStatus?: 'success' | 'failed' | null;
+  lastCode?: number | null;
+  lastError?: string | null;
+  lastTestedAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface BillingPlanRecord {
+  id: string;
+  planId: string;
+  name: string;
+  minutes: number;
+  priceBdt: number;
+  bonusMinutes: number;
+  validityDays: number;
+  isActive: boolean;
+  sortOrder: number;
+  badgeText?: string | null;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface PaymentSettings {
+  payVerifyEnabled: boolean;
+  payBaseUrl: string;
+  payWebUrl: string;
+  supportWhatsApp?: string;
+  updatedAt?: Timestamp | null;
+}
+
+export type BillingOrderStatus =
+  | 'pending'
+  | 'paid'
+  | 'failed'
+  | 'expired'
+  | 'manual-approved'
+  | 'rejected';
+
+export interface BillingOrderPlanSnapshot {
+  name: string;
+  minutes: number;
+  bonusMinutes: number;
+  priceBdt: number;
+  validityDays: number;
+  totalMinutes: number;
+}
+
+export interface BillingOrderRecord {
+  id: string;
+  orderId: string;
+  tenantId: string;
+  tenantName?: string;
+  createdByUid: string;
+  createdByEmail?: string;
+  planId: string;
+  planSnapshot: BillingOrderPlanSnapshot;
+  amountBdt: number;
+  status: BillingOrderStatus;
+  createdAt?: Timestamp | null;
+  paidAt?: Timestamp | null;
+  expiresAt?: Timestamp | null;
+  creditedMinutes: number;
+  paymentRef?: string | null;
+  tenantTrxNote?: string | null;
+  paymentMethod?: string | null;
+  paymentWallet?: string | null;
+  paymentSessionId?: string | null;
+  paymentSessionExpiresAt?: string | null;
+  manualNote?: string | null;
+  reviewedByUid?: string | null;
+  reviewedByEmail?: string | null;
+  reviewedAt?: Timestamp | null;
+  isManual?: boolean;
+}
+
+export type BillingAuditAction =
+  | 'manual_approve'
+  | 'manual_reject'
+  | 'manual_grant'
+  | 'manual_deduct';
+
+export interface BillingAuditRecord {
+  id: string;
+  auditId: string;
+  tenantId: string;
+  tenantName: string;
+  actionType: BillingAuditAction;
+  orderId?: string | null;
+  deltaMinutes: number;
+  balanceBefore: number;
+  balanceAfter: number;
+  reason: string;
+  actorUid: string;
+  actorEmail: string;
+  createdAt?: Timestamp | null;
 }
 
 export type TenantTabId =
   | 'dashboard'
   | 'live-calls'
   | 'call-history'
+  | 'campaigns'
   | 'knowledge'
   | 'staff'
   | 'numbers'

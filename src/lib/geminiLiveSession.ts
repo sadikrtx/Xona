@@ -12,6 +12,8 @@ export interface WorkerSessionSuccess {
   sessionReceipt: string;
   maxDurationSeconds: number;
   minutesBalance?: number;
+  inOfficeHours?: boolean;
+  officeClosed?: boolean;
 }
 
 export interface WorkerSessionError {
@@ -29,8 +31,20 @@ export interface WorkerEndResponse {
 
 export interface TranscriptEntry {
   id: string;
-  speaker: 'customer' | 'ai';
+  speaker: 'customer' | 'ai' | 'system';
   text: string;
+}
+
+export interface HandoffToolCallPayload {
+  id: string;
+  name: string;
+  args: {
+    summary?: string;
+    reason?: string;
+    customerName?: string;
+    customerPhone?: string;
+    orderId?: string;
+  };
 }
 
 export interface AudioLevels {
@@ -43,6 +57,7 @@ export interface GeminiLiveCallbacks {
   onConnected: (session: WorkerSessionSuccess) => void;
   onTranscriptUpdate: (entries: TranscriptEntry[]) => void;
   onAudioLevels: (levels: AudioLevels) => void;
+  onToolCall?: (toolCall: HandoffToolCallPayload) => void;
   onRemoteClose: (reasonBangla?: string) => void;
 }
 
@@ -184,6 +199,8 @@ export class GeminiLiveCallController {
   private setupComplete = false;
   private setupFallbackTimer: number | null = null;
   private isMuted = false;
+  private handoffMicPaused = false;
+  private detachedForStaff = false;
   private isDisposed = false;
   private hasSentEnd = false;
   private connectedAtMs: number | null = null;
@@ -371,6 +388,39 @@ export class GeminiLiveCallController {
                 : {}),
               inputAudioTranscription: {},
               outputAudioTranscription: {},
+              tools: [
+                {
+                  functionDeclarations: [
+                    {
+                      name: 'request_human_handoff',
+                      description:
+                        'Transfer the customer to a human staff member when the customer asks for a human or needs staff help.',
+                      parameters: {
+                        type: 'OBJECT',
+                        properties: {
+                          summary: {
+                            type: 'STRING',
+                            description: 'Short Bangla summary of what the customer needs',
+                          },
+                          reason: {
+                            type: 'STRING',
+                            description: 'Short reason for transfer',
+                          },
+                          customerName: {
+                            type: 'STRING',
+                            description: 'Customer name if already provided',
+                          },
+                          customerPhone: {
+                            type: 'STRING',
+                            description: 'Customer mobile number if already provided',
+                          },
+                        },
+                        required: ['summary', 'reason'],
+                      },
+                    },
+                  ],
+                },
+              ],
             },
           };
           ws.send(JSON.stringify(setupPayload));
@@ -486,6 +536,37 @@ export class GeminiLiveCallController {
       return;
     }
 
+    const toolCall = msg.toolCall as
+      | {
+          functionCalls?: Array<{
+            id?: string;
+            name?: string;
+            args?: Record<string, unknown>;
+          }>;
+        }
+      | undefined;
+
+    if (toolCall && Array.isArray(toolCall.functionCalls)) {
+      for (const fnCall of toolCall.functionCalls) {
+        if (fnCall?.id && fnCall.name === 'request_human_handoff') {
+          const rawArgs = fnCall.args ?? {};
+          this.callbacks.onToolCall?.({
+            id: fnCall.id,
+            name: fnCall.name,
+            args: {
+              summary: typeof rawArgs.summary === 'string' ? rawArgs.summary : undefined,
+              reason: typeof rawArgs.reason === 'string' ? rawArgs.reason : undefined,
+              customerName:
+                typeof rawArgs.customerName === 'string' ? rawArgs.customerName : undefined,
+              customerPhone:
+                typeof rawArgs.customerPhone === 'string' ? rawArgs.customerPhone : undefined,
+              orderId: typeof rawArgs.orderId === 'string' ? rawArgs.orderId : undefined,
+            },
+          });
+        }
+      }
+    }
+
     const serverContent = msg.serverContent as
       | {
           interrupted?: boolean;
@@ -584,8 +665,8 @@ export class GeminiLiveCallController {
     this.micSource = source;
 
     const handlePcmFrame = (floatFrame: Float32Array) => {
-      if (this.isDisposed || !this.setupComplete) return;
-      if (this.isMuted) {
+      if (this.isDisposed || !this.setupComplete || this.detachedForStaff) return;
+      if (this.isMuted || this.handoffMicPaused) {
         this.latestCustomerLevel = 0;
         return;
       }
@@ -755,9 +836,161 @@ export class GeminiLiveCallController {
     }
   }
 
+  public getSession(): WorkerSessionSuccess | null {
+    return this.session;
+  }
+
+  public getMicStream(): MediaStream | null {
+    return this.micStream;
+  }
+
+  public getTranscript(): TranscriptEntry[] {
+    return this.transcriptEntries.map((entry) => ({ ...entry }));
+  }
+
+  public setHandoffMicPaused(paused: boolean) {
+    this.handoffMicPaused = paused;
+    if (paused) {
+      this.latestCustomerLevel = 0;
+      this.pcmPendingChunks = [];
+      this.pcmPendingSamples = 0;
+    }
+  }
+
+  public sendToolResponse(
+    id: string,
+    name: string,
+    responseObj: Record<string, unknown>,
+  ): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      this.ws.send(
+        JSON.stringify({
+          toolResponse: {
+            functionResponses: [
+              {
+                id,
+                name,
+                response: responseObj,
+              },
+            ],
+          },
+        }),
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public sendClientInstruction(text: string): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      this.ws.send(
+        JSON.stringify({
+          clientContent: {
+            turns: [{ role: 'user', parts: [{ text }] }],
+            turnComplete: true,
+          },
+        }),
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public detachGeminiKeepCallForStaff(staffName: string) {
+    if (this.detachedForStaff) return;
+    this.detachedForStaff = true;
+    this.handoffMicPaused = true;
+    this.activeTurnSpeaker = null;
+    this.latestCustomerLevel = 0;
+
+    this.turnSeq += 1;
+    this.transcriptEntries.push({
+      id: `turn_${this.turnSeq}`,
+      speaker: 'system',
+      text: `স্টাফের সাথে কথা হয়েছে (${staffName})`,
+    });
+    this.callbacks.onTranscriptUpdate(
+      this.transcriptEntries.map((entry) => ({ ...entry })),
+    );
+
+    if (this.setupFallbackTimer !== null) {
+      window.clearTimeout(this.setupFallbackTimer);
+      this.setupFallbackTimer = null;
+    }
+    if (this.levelRafId !== null) {
+      window.cancelAnimationFrame(this.levelRafId);
+      this.levelRafId = null;
+    }
+
+    this.stopAiPlaybackImmediately();
+
+    if (this.workletNode) {
+      try {
+        this.workletNode.port.onmessage = null;
+        this.workletNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.workletNode = null;
+    }
+    if (this.scriptNode) {
+      try {
+        this.scriptNode.onaudioprocess = null;
+        this.scriptNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.scriptNode = null;
+    }
+    if (this.micSource) {
+      try {
+        this.micSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.micSource = null;
+    }
+    if (this.workletBlobUrl) {
+      URL.revokeObjectURL(this.workletBlobUrl);
+      this.workletBlobUrl = null;
+    }
+    if (this.captureCtx) {
+      void this.captureCtx.close().catch(() => undefined);
+      this.captureCtx = null;
+    }
+    if (this.playbackCtx) {
+      void this.playbackCtx.close().catch(() => undefined);
+      this.playbackCtx = null;
+    }
+    this.playbackAnalyser = null;
+
+    if (this.ws) {
+      try {
+        this.ws.onopen = null;
+        this.ws.onmessage = null;
+        this.ws.onerror = null;
+        this.ws.onclose = null;
+        if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
+          this.ws.close(1000, 'Staff handoff connected');
+        }
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
+  }
+
   public getFormattedTranscript(): string {
     return this.transcriptEntries
-      .map((entry) => `${entry.speaker === 'customer' ? 'কাস্টমার' : 'AI'}: ${entry.text}`)
+      .map((entry) => {
+        if (entry.speaker === 'customer') return `কাস্টমার: ${entry.text}`;
+        if (entry.speaker === 'ai') return `AI: ${entry.text}`;
+        return entry.text;
+      })
       .join('\n');
   }
 

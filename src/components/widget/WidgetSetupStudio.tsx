@@ -33,15 +33,19 @@ import {
   normalizeWidgetSettings,
 } from '../../lib/publicWidgetSync';
 import type {
+  SipSettingsRecord,
   TenantRecord,
   WidgetColorOption,
   WidgetPositionOption,
 } from '../../types/xona';
 import { CallStage } from '../call/CallStage';
+import { Sip096SetupStudio } from './Sip096SetupStudio';
 
 interface WidgetSetupStudioProps {
   tenant: TenantRecord | null;
   initialOpenStudio?: boolean;
+  sipSettings?: SipSettingsRecord | null;
+  loadingSip?: boolean;
 }
 
 const COLOR_OPTIONS: {
@@ -81,9 +85,13 @@ const POSITION_OPTIONS: { id: WidgetPositionOption; label: string }[] = [
 export function WidgetSetupStudio({
   tenant,
   initialOpenStudio = false,
+  sipSettings = null,
+  loadingSip = false,
 }: WidgetSetupStudioProps) {
   const { workerUrl, siteName } = useSiteSettings();
-  const [studioOpen, setStudioOpen] = useState(initialOpenStudio);
+  const [channelView, setChannelView] = useState<'list' | 'widget' | 'sip096'>(
+    initialOpenStudio ? 'widget' : 'list',
+  );
 
   const savedWidgetKey = tenant?.widgetKey ?? '';
   const savedOrigins = tenant?.allowedOrigins ?? [];
@@ -355,9 +363,22 @@ export function WidgetSetupStudio({
   const businessName = tenant?.businessName || 'আপনার ব্যবসা';
   const botName = tenant?.aiSettings?.botName || `${siteName} সহকারী`;
 
-  /* VIEW 1: Three Channel Option Cards (উইজেট active + 096 & SIM coming soon) */
-  if (!studioOpen) {
+  /* VIEW 1: Three Channel Option Cards (উইজেট active + 096 IPTSP Studio + SIM coming soon) */
+  if (channelView === 'sip096') {
+    return (
+      <Sip096SetupStudio
+        tenant={tenant}
+        sipSettings={sipSettings}
+        loadingSip={loadingSip}
+        onBack={() => setChannelView('list')}
+      />
+    );
+  }
+
+  if (channelView === 'list') {
     const websiteReady = Boolean(savedWidgetKey && savedOrigins.length > 0);
+    const sipConfigured = Boolean(sipSettings?.sipNumber?.trim() && sipSettings?.wssUrl?.trim());
+    const sipSavedWithoutWss = Boolean(sipSettings?.sipNumber?.trim() && !sipSettings?.wssUrl?.trim());
 
     return (
       <section className="space-y-8">
@@ -370,7 +391,7 @@ export function WidgetSetupStudio({
             কল চ্যানেল ও নাম্বার সেটআপ
           </h1>
           <p className="mt-2 text-sm sm:text-base text-[#355952] dark:text-[#B9CFC9]">
-            কাস্টমাররা কীভাবে আপনার AI-র সাথে কথা বলবেন—ওয়েবসাইট উইজেট এখনই চালু করতে পারবেন; 096 ও SIM নাম্বার পরের ধাপে যুক্ত হবে।
+            ওয়েবসাইট কল উইজেট এবং আপনার নিজের 096 IPTSP নাম্বার এখনই সংযুক্ত করতে পারবেন; SIM নাম্বার পরের ধাপে যুক্ত হবে।
           </p>
         </div>
 
@@ -378,7 +399,7 @@ export function WidgetSetupStudio({
           {/* Card 1: ওয়েবসাইট কল উইজেট (LIVE & INTERACTIVE) */}
           <button
             type="button"
-            onClick={() => setStudioOpen(true)}
+            onClick={() => setChannelView('widget')}
             className="text-left xona-glass-elevated xona-card-lift p-6 sm:p-7 flex flex-col justify-between min-h-[260px] cursor-pointer group"
           >
             <div>
@@ -409,30 +430,57 @@ export function WidgetSetupStudio({
             </div>
           </button>
 
-          {/* Card 2: 096 ভার্চুয়াল নাম্বার (Designed শীঘ্রই) */}
-          <div className="xona-glass p-6 sm:p-7 flex flex-col justify-between min-h-[260px] border-[#0E6B5C]/25 dark:border-[#FAF6F0]/12 opacity-90">
+          {/* Card 2: 096 IPTSP নাম্বার স্টুডিও (LIVE & INTERACTIVE) */}
+          <button
+            type="button"
+            onClick={() => setChannelView('sip096')}
+            className="text-left xona-glass-elevated xona-card-lift p-6 sm:p-7 flex flex-col justify-between min-h-[260px] cursor-pointer group"
+          >
             <div>
               <div className="flex items-center justify-between gap-2">
-                <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#0E6B5C]/35 dark:text-[#E9A426]">
-                  <Phone className="h-5 w-5" strokeWidth={1.8} />
+                <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0E6B5C] text-[#FAF6F0] shadow-[0_10px_24px_-6px_rgba(14,107,92,0.65)]">
+                  <Phone className="h-5 w-5" strokeWidth={1.9} />
                 </div>
-                <span className="font-wordmark text-lg font-extrabold tracking-tight text-[#0E6B5C]/65 dark:text-[#E9A426]/80">
-                  096
-                </span>
+
+                {sipConfigured ? (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#2FBF71]">
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        sipSettings?.lastTestOk === false
+                          ? 'bg-[#E4572E]'
+                          : sipSettings?.lastTestOk === true
+                            ? 'bg-[#2FBF71]'
+                            : 'bg-[#E9A426]'
+                      }`}
+                    />
+                    <span className="font-mono">{sipSettings?.sipNumber}</span>
+                  </span>
+                ) : sipSavedWithoutWss ? (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#E9A426]">
+                    <span className="h-2 w-2 rounded-full bg-[#E9A426]" />
+                    <span>WSS বাকি</span>
+                  </span>
+                ) : (
+                  <span className="font-wordmark text-lg font-extrabold tracking-tight text-[#0E6B5C] dark:text-[#E9A426]">
+                    096
+                  </span>
+                )}
               </div>
               <h2 className="mt-6 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                096 ভার্চুয়াল নাম্বার
+                096 IPTSP নাম্বার
               </h2>
               <p className="mt-2.5 text-sm leading-relaxed text-[#355952] dark:text-[#B9CFC9]">
-                বাংলাদেশের যেকোনো মোবাইল বা ল্যান্ডলাইন থেকে কাস্টমার কল করলে AI সাথে সাথে উত্তর দেবে।
+                আপনার NID বা ট্রেড লাইসেন্সে নেওয়া 096 নাম্বারের SIP ও WebSocket তথ্য যুক্ত করে প্যানেল থেকে কল করুন।
               </p>
             </div>
-            <div className="mt-6 pt-4 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
-              <span className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                শীঘ্রই
-              </span>
+            <div className="mt-6 pt-4 border-t border-[#E9A426]/25 flex items-center justify-between text-sm font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+              <span>{sipSettings ? '096 স্টুডিও খুলুন' : '096 নাম্বার সেটআপ করুন'}</span>
+              <ArrowUpRight
+                className="h-4 w-4 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+                strokeWidth={2.2}
+              />
             </div>
-          </div>
+          </button>
 
           {/* Card 3: ব্যবসায়িক SIM সংযোগ (Designed শীঘ্রই) */}
           <div className="xona-glass p-6 sm:p-7 flex flex-col justify-between min-h-[260px] border-[#0E6B5C]/25 dark:border-[#FAF6F0]/12 opacity-90">
@@ -471,7 +519,7 @@ export function WidgetSetupStudio({
         <div>
           <button
             type="button"
-            onClick={() => setStudioOpen(false)}
+            onClick={() => setChannelView('list')}
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer mb-2"
           >
             <ArrowLeft className="h-3.5 w-3.5" strokeWidth={2} />

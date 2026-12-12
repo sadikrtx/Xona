@@ -13,6 +13,7 @@ import {
   Loader2,
   Pause,
   Phone,
+  PhoneCall,
   Play,
   Sparkles,
   Trash2,
@@ -34,9 +35,12 @@ import type { TenantCallRecord } from '../../types/xona';
 
 interface CallDetailPanelProps {
   call: TenantCallRecord | null;
+  hasCallback?: boolean;
   businessName?: string;
   readOnly?: boolean;
   deleting?: boolean;
+  canDialInApp?: boolean;
+  onDialInApp?: (phone: string, customerName?: string | null) => void;
   onClose: () => void;
   onTeachQuestion?: (question: string) => void;
   onDeleteCall?: (call: TenantCallRecord) => Promise<void>;
@@ -145,9 +149,12 @@ function RecordingPlayer({ src }: { src: string }) {
 
 export function CallDetailPanel({
   call,
+  hasCallback = false,
   businessName,
   readOnly = false,
   deleting = false,
+  canDialInApp = false,
+  onDialInApp,
   onClose,
   onTeachQuestion,
   onDeleteCall,
@@ -169,7 +176,7 @@ export function CallDetailPanel({
   const timeLabel = formatCallTime(callDate);
   const durationLabel = formatDurationDigits(call.durationSeconds);
   const minutesUsed = typeof call.minutesUsed === 'number' ? call.minutesUsed : 0;
-  const sourceLabel = formatSourceLabel(call.source);
+  const sourceLabel = formatSourceLabel(call.source, call.isTest);
   const customerName = call.customerName?.trim() || 'নাম জানা নেই';
   const customerPhone = call.customerPhone?.trim() || '';
   const telHref = sanitizeTelHref(customerPhone);
@@ -256,6 +263,53 @@ export function CallDetailPanel({
               <Globe className="h-3.5 w-3.5" strokeWidth={1.8} />
               <span>{sourceLabel}</span>
             </span>
+            {(call.answeredByName || call.handoffStaffName) && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#2FBF71]/16 text-[#1A7D48] dark:text-[#6EE7A8] px-3 py-1">
+                <User className="h-3.5 w-3.5" strokeWidth={1.9} />
+                <span>ধরেছেন: {call.answeredByName || call.handoffStaffName}</span>
+              </span>
+            )}
+            {(hasCallback || call.callbackCreated || Boolean(call.callbackTicketId)) && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E9A426]/18 text-[#9A650B] dark:text-[#E9A426] px-3 py-1">
+                <PhoneCall className="h-3.5 w-3.5" strokeWidth={1.9} />
+                <span>কলব্যাক টিকেট তৈরি হয়েছে</span>
+              </span>
+            )}
+            {call.staffName && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/40 text-[#0E6B5C] dark:text-[#7CEAD0] px-3 py-1">
+                <User className="h-3.5 w-3.5" strokeWidth={1.9} />
+                <span>
+                  {call.staffName}
+                  {call.staffExtension ? ` · Ext ${call.staffExtension}` : ''}
+                </span>
+              </span>
+            )}
+            {call.callPurpose && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-[#E9A426]/35 bg-[#E9A426]/12 text-[#9A650B] dark:text-[#E9A426] px-3 py-1">
+                <span>{call.callPurpose}</span>
+              </span>
+            )}
+            {call.campaignName && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-[#0E6B5C]/25 bg-[#0E6B5C]/10 text-[#0E6B5C] dark:text-[#7CEAD0] px-3 py-1">
+                <span>ক্যাম্পেইন: {call.campaignName}</span>
+              </span>
+            )}
+            {call.orderId && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/18 px-3 py-1 font-mono text-[#274640] dark:text-[#FAF6F0]">
+                <span>#{call.orderId}</span>
+              </span>
+            )}
+            {(call.status === 'missed' || call.status === 'no-answer' || call.status === 'busy' || call.status === 'failed') && (
+              <span className="inline-flex items-center rounded-full bg-[#E4572E]/16 text-[#B53714] dark:text-[#FF9E82] px-3 py-1">
+                {call.status === 'busy'
+                  ? 'লাইনে ব্যস্ত'
+                  : call.status === 'no-answer'
+                    ? 'উত্তর মেলেনি'
+                    : call.status === 'failed'
+                      ? 'সংযোগ ব্যর্থ'
+                      : 'মিসড কল'}
+              </span>
+            )}
             <span className="inline-flex items-center gap-1.5 rounded-full border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 text-[#274640] dark:text-[#FAF6F0] px-3 py-1 tabular-nums">
               <Clock className="h-3.5 w-3.5 text-[#E9A426]" strokeWidth={1.9} />
               <span>{durationLabel}</span>
@@ -283,14 +337,25 @@ export function CallDetailPanel({
               </div>
             </div>
 
-            {telHref && (
-              <a
-                href={telHref}
-                className="xona-btn-primary px-3.5 py-2 text-xs shrink-0"
+            {customerPhone && canDialInApp && onDialInApp ? (
+              <button
+                type="button"
+                onClick={() => onDialInApp(customerPhone, call.customerName)}
+                className="xona-btn-primary px-3.5 py-2 text-xs shrink-0 cursor-pointer"
               >
                 <Phone className="h-3.5 w-3.5" strokeWidth={2.1} />
                 <span>কল করুন</span>
-              </a>
+              </button>
+            ) : (
+              telHref && (
+                <a
+                  href={telHref}
+                  className="xona-btn-primary px-3.5 py-2 text-xs shrink-0"
+                >
+                  <Phone className="h-3.5 w-3.5" strokeWidth={2.1} />
+                  <span>কল করুন</span>
+                </a>
+              )
             )}
           </div>
         </div>
@@ -432,10 +497,16 @@ export function CallDetailPanel({
                   );
                 }
 
+                const isHandoffNote =
+                  turn.text.includes('স্টাফের সাথে') || turn.text.includes('কলব্যাক');
                 return (
                   <div
                     key={turn.id}
-                    className="rounded-xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 px-3.5 py-2 text-xs text-[#355952] dark:text-[#B9CFC9] whitespace-pre-wrap"
+                    className={`rounded-xl border px-3.5 py-2 text-xs whitespace-pre-wrap ${
+                      isHandoffNote
+                        ? 'border-[#E9A426]/40 bg-[#E9A426]/12 text-[#8F5F09] dark:text-[#F6CB73] font-semibold text-center'
+                        : 'border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 text-[#355952] dark:text-[#B9CFC9]'
+                    }`}
                   >
                     {turn.text}
                   </div>

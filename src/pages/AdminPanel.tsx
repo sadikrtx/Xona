@@ -16,14 +16,12 @@ import {
   Wallet,
 } from 'lucide-react';
 import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { AdminBillingOrdersView } from '../components/admin/AdminBillingOrdersView';
 import { AdminCallsView } from '../components/admin/AdminCallsView';
+import { AdminPlansView } from '../components/admin/AdminPlansView';
 import { BrandWordmark } from '../components/BrandWordmark';
 import { CountUpNumber } from '../components/CountUpNumber';
-import {
-  AdminBillingScene,
-  AdminPlansScene,
-  AdminSettingsScene,
-} from '../components/PanelEmptyScenes';
+import { AdminSettingsScene } from '../components/PanelEmptyScenes';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
@@ -617,8 +615,8 @@ export function AdminPanel() {
               )}
 
               {activeTab === 'calls' && <AdminCallsView tenants={tenants} />}
-              {activeTab === 'billing' && <AdminBillingScene />}
-              {activeTab === 'plans' && <AdminPlansScene />}
+              {activeTab === 'billing' && <AdminBillingOrdersView tenants={tenants} />}
+              {activeTab === 'plans' && <AdminPlansView />}
               {activeTab === 'settings' && <AdminSettingsScene />}
             </motion.div>
           </AnimatePresence>

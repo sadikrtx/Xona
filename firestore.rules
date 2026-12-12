@@ -50,6 +50,16 @@ service cloud.firestore {
         get(/databases/$(database)/documents/tenants/$(tenantId)).data.ownerUid == request.auth.uid;
     }
 
+    function isActiveTenantStaff(tenantId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/tenants/$(tenantId)/staff/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/tenants/$(tenantId)/staff/$(request.auth.uid)).data.active == true;
+    }
+
+    function isActiveTenantMember(tenantId) {
+      return isTenantOwner(tenantId) || isActiveTenantStaff(tenantId);
+    }
+
     // Validation Blueprints
     function isValidSiteSettings(data) {
       return data.keys().hasAll(['siteName']) &&
@@ -287,6 +297,544 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidStaffMember(data, staffId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'name', 'extension', 'role', 'active', 'ringGroup', 'availability', 'lastSeenAt', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'name', 'extension', 'role', 'active', 'ringGroup', 'availability', 'lastSeenAt', 'createdAt', 'inviteToken'
+        ]) &&
+        data.uid is string &&
+        data.uid == staffId &&
+        isValidId(data.uid) &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 254 &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 100 &&
+        data.extension is number &&
+        data.extension >= 100 &&
+        data.extension <= 9999 &&
+        data.role is string &&
+        data.role in ['owner', 'staff'] &&
+        data.active is bool &&
+        data.ringGroup is bool &&
+        data.availability is string &&
+        data.availability in ['available', 'busy', 'away'] &&
+        data.lastSeenAt is timestamp &&
+        data.createdAt is timestamp &&
+        (!('inviteToken' in data) || (data.inviteToken is string && isValidId(data.inviteToken)));
+    }
+
+    function isValidStaffInvite(data) {
+      return data.keys().hasAll([
+          'email', 'name', 'extension', 'token', 'status', 'expiresAt', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'email', 'name', 'extension', 'token', 'status', 'expiresAt', 'createdAt', 'acceptedByUid', 'acceptedAt'
+        ]) &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 254 &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 100 &&
+        data.extension is number &&
+        data.extension >= 101 &&
+        data.extension <= 9999 &&
+        data.token is string &&
+        isValidId(data.token) &&
+        data.token.size() >= 16 &&
+        data.status is string &&
+        data.status in ['pending', 'accepted', 'revoked'] &&
+        data.expiresAt is timestamp &&
+        data.createdAt is timestamp &&
+        (!('acceptedByUid' in data) || data.acceptedByUid == null || (data.acceptedByUid is string && isValidId(data.acceptedByUid))) &&
+        (!('acceptedAt' in data) || data.acceptedAt == null || data.acceptedAt is timestamp);
+    }
+
+    function isValidPublicInvite(data, token) {
+      return data.keys().hasAll([
+          'token', 'tenantId', 'inviteId', 'businessName', 'inviteeName', 'inviteeEmail', 'extension', 'status', 'expiresAt', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'token', 'tenantId', 'inviteId', 'businessName', 'inviteeName', 'inviteeEmail', 'extension', 'status', 'expiresAt', 'createdAt'
+        ]) &&
+        data.token is string &&
+        data.token == token &&
+        isValidId(data.token) &&
+        data.token.size() >= 16 &&
+        data.tenantId is string &&
+        isValidId(data.tenantId) &&
+        data.inviteId is string &&
+        isValidId(data.inviteId) &&
+        data.businessName is string &&
+        data.businessName.size() >= 1 &&
+        data.businessName.size() <= 120 &&
+        data.inviteeName is string &&
+        data.inviteeName.size() >= 1 &&
+        data.inviteeName.size() <= 100 &&
+        data.inviteeEmail is string &&
+        data.inviteeEmail.size() >= 3 &&
+        data.inviteeEmail.size() <= 254 &&
+        data.extension is number &&
+        data.extension >= 101 &&
+        data.extension <= 9999 &&
+        data.status is string &&
+        data.status in ['pending', 'accepted', 'revoked'] &&
+        data.expiresAt is timestamp &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidIncomingCall(data) {
+      return data.keys().hasAll([
+          'status', 'source', 'customerName', 'summary', 'createdAt', 'declinedBy', 'isTest'
+        ]) &&
+        data.keys().hasOnly([
+          'status', 'source', 'customerName', 'customerPhone', 'summary', 'reason', 'officeClosed', 'orderId',
+          'createdAt', 'answeredBy', 'answeredByName', 'answeredAt', 'endedAt', 'durationSeconds',
+          'declinedBy', 'isTest', 'customerOffer', 'customerIce', 'staffAnswer', 'staffIce'
+        ]) &&
+        data.status is string &&
+        data.status in ['ringing', 'answered', 'missed', 'ended'] &&
+        data.source is string &&
+        data.source.size() >= 1 &&
+        data.source.size() <= 40 &&
+        data.customerName is string &&
+        data.customerName.size() >= 1 &&
+        data.customerName.size() <= 120 &&
+        (!('customerPhone' in data) || data.customerPhone == null || (data.customerPhone is string && data.customerPhone.size() <= 40)) &&
+        data.summary is string &&
+        data.summary.size() <= 2000 &&
+        (!('reason' in data) || data.reason == null || (data.reason is string && data.reason.size() <= 500)) &&
+        (!('officeClosed' in data) || data.officeClosed is bool) &&
+        (!('orderId' in data) || data.orderId == null || (data.orderId is string && data.orderId.size() <= 100)) &&
+        data.createdAt is timestamp &&
+        (!('answeredBy' in data) || data.answeredBy == null || (data.answeredBy is string && isValidId(data.answeredBy))) &&
+        (!('answeredByName' in data) || data.answeredByName == null || (data.answeredByName is string && data.answeredByName.size() <= 100)) &&
+        (!('answeredAt' in data) || data.answeredAt == null || data.answeredAt is timestamp) &&
+        (!('endedAt' in data) || data.endedAt == null || data.endedAt is timestamp) &&
+        (!('durationSeconds' in data) || data.durationSeconds == null || (data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 86400)) &&
+        data.declinedBy is list &&
+        data.declinedBy.size() <= 50 &&
+        data.isTest is bool &&
+        (!('customerOffer' in data) || data.customerOffer == null || (data.customerOffer is string && data.customerOffer.size() <= 20000)) &&
+        (!('customerIce' in data) || (data.customerIce is list && data.customerIce.size() <= 80)) &&
+        (!('staffAnswer' in data) || data.staffAnswer == null || (data.staffAnswer is string && data.staffAnswer.size() <= 20000)) &&
+        (!('staffIce' in data) || (data.staffIce is list && data.staffIce.size() <= 80));
+    }
+
+    function isValidSipSettings(data) {
+      return data.keys().hasAll([
+          'sipNumber', 'sipServer', 'wssUrl', 'sipUsername', 'sipPassword', 'channelCount', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sipNumber', 'sipServer', 'wssUrl', 'sipUsername', 'sipPassword', 'channelCount',
+          'callerIdName', 'lastTestAt', 'lastTestOk', 'updatedAt'
+        ]) &&
+        data.sipNumber is string &&
+        data.sipNumber.size() >= 3 &&
+        data.sipNumber.size() <= 30 &&
+        data.sipServer is string &&
+        data.sipServer.size() >= 1 &&
+        data.sipServer.size() <= 200 &&
+        data.wssUrl is string &&
+        data.wssUrl.size() <= 300 &&
+        data.sipUsername is string &&
+        data.sipUsername.size() >= 1 &&
+        data.sipUsername.size() <= 120 &&
+        data.sipPassword is string &&
+        data.sipPassword.size() >= 1 &&
+        data.sipPassword.size() <= 200 &&
+        data.channelCount is number &&
+        data.channelCount >= 1 &&
+        data.channelCount <= 100 &&
+        (!('callerIdName' in data) || (data.callerIdName is string && data.callerIdName.size() <= 80)) &&
+        (!('lastTestAt' in data) || data.lastTestAt == null || data.lastTestAt is timestamp) &&
+        (!('lastTestOk' in data) || data.lastTestOk == null || data.lastTestOk is bool) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOutboundLock(data, phone) {
+      return data.keys().hasAll(['phone', 'staffId', 'staffName', 'startedAt']) &&
+        data.keys().hasOnly(['phone', 'staffId', 'staffName', 'mode', 'startedAt']) &&
+        data.phone is string &&
+        data.phone == phone &&
+        data.phone.size() >= 6 &&
+        data.phone.size() <= 20 &&
+        data.staffId is string &&
+        isValidId(data.staffId) &&
+        data.staffName is string &&
+        data.staffName.size() >= 1 &&
+        data.staffName.size() <= 100 &&
+        (!('mode' in data) || (data.mode is string && data.mode in ['staff', 'ai'])) &&
+        data.startedAt is timestamp;
+    }
+
+    function isValidTenantOutboundCallCreate(data, tenantId) {
+      return data.keys().hasAll([
+          'tenantId', 'source', 'direction', 'status', 'durationSeconds', 'minutesUsed',
+          'customerPhone', 'staffName', 'staffExtension', 'staffUid', 'startedAt', 'endedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'tenantId', 'source', 'direction', 'status', 'durationSeconds', 'minutesUsed',
+          'customerPhone', 'customerName', 'staffName', 'staffExtension', 'staffUid',
+          'callPurpose', 'campaignId', 'campaignName', 'orderId', 'outcome',
+          'transcript', 'summary', 'unanswered', 'startedAt', 'endedAt'
+        ]) &&
+        data.tenantId is string &&
+        data.tenantId == tenantId &&
+        isValidId(data.tenantId) &&
+        data.source is string &&
+        data.source in ['sip-outbound', 'sip-ai-outbound', 'campaign'] &&
+        data.direction is string &&
+        data.direction == 'outbound' &&
+        data.status is string &&
+        data.status in ['completed', 'no-answer', 'busy', 'failed'] &&
+        data.durationSeconds is number &&
+        data.durationSeconds >= 0 &&
+        data.durationSeconds <= 86400 &&
+        data.minutesUsed is number &&
+        data.minutesUsed >= 0 &&
+        data.minutesUsed <= 1440 &&
+        (data.source in ['sip-ai-outbound', 'campaign'] || data.minutesUsed == 0) &&
+        data.customerPhone is string &&
+        data.customerPhone.size() >= 4 &&
+        data.customerPhone.size() <= 40 &&
+        (!('customerName' in data) || data.customerName == null || (data.customerName is string && data.customerName.size() <= 120)) &&
+        data.staffName is string &&
+        data.staffName.size() >= 1 &&
+        data.staffName.size() <= 100 &&
+        data.staffExtension is number &&
+        data.staffExtension >= 100 &&
+        data.staffExtension <= 9999 &&
+        data.staffUid is string &&
+        data.staffUid == request.auth.uid &&
+        (!('callPurpose' in data) || data.callPurpose == null || (data.callPurpose is string && data.callPurpose.size() <= 240)) &&
+        (!('campaignId' in data) || data.campaignId == null || (data.campaignId is string && isValidId(data.campaignId))) &&
+        (!('campaignName' in data) || data.campaignName == null || (data.campaignName is string && data.campaignName.size() <= 120)) &&
+        (!('orderId' in data) || data.orderId == null || (data.orderId is string && data.orderId.size() <= 100)) &&
+        (!('outcome' in data) || data.outcome == null || (data.outcome is string && data.outcome.size() <= 40)) &&
+        (!('transcript' in data) || (data.transcript is string && data.transcript.size() <= 50000)) &&
+        (!('summary' in data) || (data.summary is string && data.summary.size() <= 4000)) &&
+        (!('unanswered' in data) || (data.unanswered is list && data.unanswered.size() <= 50)) &&
+        data.startedAt is timestamp &&
+        data.startedAt <= request.time &&
+        data.endedAt == request.time;
+    }
+
+    function isValidOutboundAiCallMetadata(data) {
+      return data.source is string &&
+        data.source in ['sip-ai-outbound', 'campaign'] &&
+        data.direction is string &&
+        data.direction == 'outbound' &&
+        (!('customerPhone' in data) || data.customerPhone == null || (data.customerPhone is string && data.customerPhone.size() <= 40)) &&
+        (!('customerName' in data) || data.customerName == null || (data.customerName is string && data.customerName.size() <= 120)) &&
+        (!('staffName' in data) || data.staffName == null || (data.staffName is string && data.staffName.size() <= 100)) &&
+        (!('staffExtension' in data) || data.staffExtension == null || (data.staffExtension is number && data.staffExtension >= 100 && data.staffExtension <= 9999)) &&
+        data.staffUid is string &&
+        data.staffUid == request.auth.uid &&
+        (!('callPurpose' in data) || data.callPurpose == null || (data.callPurpose is string && data.callPurpose.size() <= 240)) &&
+        (!('campaignId' in data) || data.campaignId == null || (data.campaignId is string && isValidId(data.campaignId))) &&
+        (!('campaignName' in data) || data.campaignName == null || (data.campaignName is string && data.campaignName.size() <= 120)) &&
+        (!('orderId' in data) || data.orderId == null || (data.orderId is string && data.orderId.size() <= 100)) &&
+        (!('outcome' in data) || data.outcome == null || (data.outcome is string && data.outcome.size() <= 40)) &&
+        (!('status' in data) || (data.status is string && data.status in ['completed', 'no-answer', 'busy', 'failed']));
+    }
+
+    function isValidCampaign(data, tenantId) {
+      return data.keys().hasAll([
+          'tenantId', 'name', 'type', 'instruction', 'windowStart', 'windowEnd',
+          'maxAttempts', 'retryGapHours', 'dailyLimit', 'status', 'consentChecked',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'tenantId', 'name', 'type', 'instruction', 'windowStart', 'windowEnd',
+          'maxAttempts', 'retryGapHours', 'dailyLimit', 'status', 'consentChecked',
+          'consentByUid', 'consentByName', 'consentAt', 'callsAttemptedToday',
+          'lastRunDateKey', 'createdAt', 'updatedAt'
+        ]) &&
+        data.tenantId is string &&
+        data.tenantId == tenantId &&
+        isValidId(data.tenantId) &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 120 &&
+        data.type is string &&
+        data.type in ['order_confirmation', 'follow_up', 'reactivation'] &&
+        data.instruction is string &&
+        data.instruction.size() >= 1 &&
+        data.instruction.size() <= 3000 &&
+        data.windowStart is string &&
+        data.windowStart.size() >= 3 &&
+        data.windowStart.size() <= 10 &&
+        data.windowEnd is string &&
+        data.windowEnd.size() >= 3 &&
+        data.windowEnd.size() <= 10 &&
+        data.maxAttempts is number &&
+        data.maxAttempts >= 1 &&
+        data.maxAttempts <= 10 &&
+        data.retryGapHours is number &&
+        data.retryGapHours >= 0 &&
+        data.retryGapHours <= 72 &&
+        data.dailyLimit is number &&
+        data.dailyLimit >= 1 &&
+        data.dailyLimit <= 5000 &&
+        data.status is string &&
+        data.status in ['draft', 'running', 'paused', 'completed'] &&
+        data.consentChecked is bool &&
+        (!('consentByUid' in data) || data.consentByUid == null || (data.consentByUid is string && isValidId(data.consentByUid))) &&
+        (!('consentByName' in data) || data.consentByName == null || (data.consentByName is string && data.consentByName.size() <= 100)) &&
+        (!('consentAt' in data) || data.consentAt == null || data.consentAt is timestamp) &&
+        (!('callsAttemptedToday' in data) || (data.callsAttemptedToday is number && data.callsAttemptedToday >= 0 && data.callsAttemptedToday <= 10000)) &&
+        (!('lastRunDateKey' in data) || data.lastRunDateKey == null || (data.lastRunDateKey is string && data.lastRunDateKey.size() <= 20)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCampaignQueueItem(data, tenantId, campaignId) {
+      return data.keys().hasAll([
+          'campaignId', 'tenantId', 'name', 'phone', 'orderId', 'amount',
+          'status', 'attempts', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'campaignId', 'tenantId', 'name', 'phone', 'orderId', 'amount',
+          'status', 'attempts', 'lastAttemptAt', 'nextRetryAt', 'outcomeNote',
+          'callId', 'webhookStatus', 'webhookCode', 'webhookError', 'createdAt', 'updatedAt'
+        ]) &&
+        data.campaignId is string &&
+        data.campaignId == campaignId &&
+        isValidId(data.campaignId) &&
+        data.tenantId is string &&
+        data.tenantId == tenantId &&
+        isValidId(data.tenantId) &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 120 &&
+        data.phone is string &&
+        data.phone.size() >= 6 &&
+        data.phone.size() <= 25 &&
+        data.orderId is string &&
+        data.orderId.size() <= 100 &&
+        data.amount is number &&
+        data.amount >= 0 &&
+        data.amount <= 100000000 &&
+        data.status is string &&
+        data.status in ['pending', 'calling', 'confirmed', 'cancelled', 'no-answer', 'busy', 'failed', 'callback', 'done'] &&
+        data.attempts is number &&
+        data.attempts >= 0 &&
+        data.attempts <= 50 &&
+        (!('lastAttemptAt' in data) || data.lastAttemptAt == null || data.lastAttemptAt is timestamp) &&
+        (!('nextRetryAt' in data) || data.nextRetryAt == null || data.nextRetryAt is timestamp) &&
+        (!('outcomeNote' in data) || data.outcomeNote == null || (data.outcomeNote is string && data.outcomeNote.size() <= 500)) &&
+        (!('callId' in data) || data.callId == null || (data.callId is string && data.callId.size() <= 128)) &&
+        (!('webhookStatus' in data) || data.webhookStatus == null || (data.webhookStatus is string && data.webhookStatus in ['success', 'failed'])) &&
+        (!('webhookCode' in data) || data.webhookCode == null || (data.webhookCode is number && data.webhookCode >= 0 && data.webhookCode <= 999)) &&
+        (!('webhookError' in data) || data.webhookError == null || (data.webhookError is string && data.webhookError.size() <= 400)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCampaignWebhook(data) {
+      return data.keys().hasAll(['callbackUrl', 'secretValue', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'callbackUrl', 'secretValue', 'lastStatus', 'lastCode', 'lastError', 'lastTestedAt', 'updatedAt'
+        ]) &&
+        data.callbackUrl is string &&
+        data.callbackUrl.size() >= 8 &&
+        data.callbackUrl.size() <= 500 &&
+        data.secretValue is string &&
+        data.secretValue.size() <= 300 &&
+        (!('lastStatus' in data) || data.lastStatus == null || (data.lastStatus is string && data.lastStatus in ['success', 'failed'])) &&
+        (!('lastCode' in data) || data.lastCode == null || (data.lastCode is number && data.lastCode >= 0 && data.lastCode <= 999)) &&
+        (!('lastError' in data) || data.lastError == null || (data.lastError is string && data.lastError.size() <= 400)) &&
+        (!('lastTestedAt' in data) || data.lastTestedAt == null || data.lastTestedAt is timestamp) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCallbackTicket(data) {
+      return data.keys().hasAll(['customerPhone', 'status', 'createdAt']) &&
+        data.keys().hasOnly([
+          'customerName', 'customerPhone', 'reason', 'status', 'createdAt',
+          'calledBy', 'calledByName', 'calledAt'
+        ]) &&
+        (!('customerName' in data) || data.customerName == null || (data.customerName is string && data.customerName.size() <= 120)) &&
+        data.customerPhone is string &&
+        data.customerPhone.size() >= 4 &&
+        data.customerPhone.size() <= 30 &&
+        (!('reason' in data) || data.reason == null || (data.reason is string && data.reason.size() <= 500)) &&
+        data.status is string &&
+        data.status in ['pending', 'called', 'completed', 'cancelled'] &&
+        data.createdAt is timestamp &&
+        (!('calledBy' in data) || data.calledBy == null || (data.calledBy is string && isValidId(data.calledBy))) &&
+        (!('calledByName' in data) || data.calledByName == null || (data.calledByName is string && data.calledByName.size() <= 100)) &&
+        (!('calledAt' in data) || data.calledAt == null || data.calledAt is timestamp);
+    }
+
+    function isValidBillingPlan(data, planId) {
+      return data.keys().hasAll([
+          'planId', 'name', 'minutes', 'priceBdt', 'bonusMinutes',
+          'validityDays', 'isActive', 'sortOrder', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'planId', 'name', 'minutes', 'priceBdt', 'bonusMinutes',
+          'validityDays', 'isActive', 'sortOrder', 'badgeText', 'createdAt', 'updatedAt'
+        ]) &&
+        data.planId is string &&
+        data.planId == planId &&
+        isValidId(data.planId) &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 100 &&
+        data.minutes is number &&
+        data.minutes >= 1 &&
+        data.minutes <= 10000000 &&
+        data.priceBdt is number &&
+        data.priceBdt >= 1 &&
+        data.priceBdt <= 100000000 &&
+        data.bonusMinutes is number &&
+        data.bonusMinutes >= 0 &&
+        data.bonusMinutes <= 10000000 &&
+        data.validityDays is number &&
+        data.validityDays >= 0 &&
+        data.validityDays <= 3650 &&
+        data.isActive is bool &&
+        data.sortOrder is number &&
+        data.sortOrder >= 0 &&
+        data.sortOrder <= 100000 &&
+        (!('badgeText' in data) || data.badgeText == null || (data.badgeText is string && data.badgeText.size() <= 60)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentSettings(data) {
+      return data.keys().hasAll(['payVerifyEnabled', 'payBaseUrl', 'payWebUrl', 'updatedAt']) &&
+        data.keys().hasOnly(['payVerifyEnabled', 'payBaseUrl', 'payWebUrl', 'supportWhatsApp', 'updatedAt']) &&
+        data.payVerifyEnabled is bool &&
+        data.payBaseUrl is string &&
+        data.payBaseUrl.size() >= 8 &&
+        data.payBaseUrl.size() <= 300 &&
+        data.payWebUrl is string &&
+        data.payWebUrl.size() >= 8 &&
+        data.payWebUrl.size() <= 300 &&
+        (!('supportWhatsApp' in data) || data.supportWhatsApp == null || (data.supportWhatsApp is string && data.supportWhatsApp.size() <= 30)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPlanSnapshot(snap) {
+      return snap is map &&
+        snap.keys().hasAll(['name', 'minutes', 'bonusMinutes', 'priceBdt', 'validityDays', 'totalMinutes']) &&
+        snap.keys().hasOnly(['name', 'minutes', 'bonusMinutes', 'priceBdt', 'validityDays', 'totalMinutes']) &&
+        snap.name is string &&
+        snap.name.size() >= 1 &&
+        snap.name.size() <= 100 &&
+        snap.minutes is number &&
+        snap.minutes >= 1 &&
+        snap.minutes <= 10000000 &&
+        snap.bonusMinutes is number &&
+        snap.bonusMinutes >= 0 &&
+        snap.bonusMinutes <= 10000000 &&
+        snap.priceBdt is number &&
+        snap.priceBdt >= 1 &&
+        snap.priceBdt <= 100000000 &&
+        snap.validityDays is number &&
+        snap.validityDays >= 0 &&
+        snap.validityDays <= 3650 &&
+        snap.totalMinutes is number &&
+        snap.totalMinutes == snap.minutes + snap.bonusMinutes;
+    }
+
+    function isValidBillingOrder(data, tenantId, orderId) {
+      return data.keys().hasAll([
+          'orderId', 'tenantId', 'createdByUid', 'planId', 'planSnapshot',
+          'amountBdt', 'status', 'createdAt', 'creditedMinutes'
+        ]) &&
+        data.keys().hasOnly([
+          'orderId', 'tenantId', 'tenantName', 'createdByUid', 'createdByEmail',
+          'planId', 'planSnapshot', 'amountBdt', 'status', 'createdAt', 'paidAt', 'expiresAt',
+          'creditedMinutes', 'paymentRef', 'tenantTrxNote', 'paymentMethod', 'paymentWallet',
+          'paymentSessionId', 'paymentSessionExpiresAt', 'manualNote',
+          'reviewedByUid', 'reviewedByEmail', 'reviewedAt', 'isManual'
+        ]) &&
+        data.orderId is string &&
+        data.orderId == orderId &&
+        data.orderId.size() == 9 &&
+        data.orderId.matches('^XN-[0-9]{6}$') &&
+        data.tenantId is string &&
+        data.tenantId == tenantId &&
+        isValidId(data.tenantId) &&
+        (!('tenantName' in data) || data.tenantName == null || (data.tenantName is string && data.tenantName.size() <= 120)) &&
+        data.createdByUid is string &&
+        isValidId(data.createdByUid) &&
+        (!('createdByEmail' in data) || data.createdByEmail == null || (data.createdByEmail is string && data.createdByEmail.size() <= 254)) &&
+        data.planId is string &&
+        isValidId(data.planId) &&
+        isValidPlanSnapshot(data.planSnapshot) &&
+        data.amountBdt is number &&
+        data.amountBdt >= 1 &&
+        data.amountBdt <= 100000000 &&
+        data.status is string &&
+        data.status in ['pending', 'paid', 'failed', 'expired', 'manual-approved', 'rejected'] &&
+        data.createdAt is timestamp &&
+        (!('paidAt' in data) || data.paidAt == null || data.paidAt is timestamp) &&
+        (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp) &&
+        data.creditedMinutes is number &&
+        data.creditedMinutes >= 0 &&
+        data.creditedMinutes <= 20000000 &&
+        (!('paymentRef' in data) || data.paymentRef == null || (data.paymentRef is string && data.paymentRef.size() <= 200)) &&
+        (!('tenantTrxNote' in data) || data.tenantTrxNote == null || (data.tenantTrxNote is string && data.tenantTrxNote.size() <= 160)) &&
+        (!('paymentMethod' in data) || data.paymentMethod == null || (data.paymentMethod is string && data.paymentMethod.size() <= 80)) &&
+        (!('paymentWallet' in data) || data.paymentWallet == null || (data.paymentWallet is string && data.paymentWallet.size() <= 60)) &&
+        (!('paymentSessionId' in data) || data.paymentSessionId == null || (data.paymentSessionId is string && data.paymentSessionId.size() <= 160)) &&
+        (!('paymentSessionExpiresAt' in data) || data.paymentSessionExpiresAt == null || (data.paymentSessionExpiresAt is string && data.paymentSessionExpiresAt.size() <= 60)) &&
+        (!('manualNote' in data) || data.manualNote == null || (data.manualNote is string && data.manualNote.size() <= 500)) &&
+        (!('reviewedByUid' in data) || data.reviewedByUid == null || (data.reviewedByUid is string && isValidId(data.reviewedByUid))) &&
+        (!('reviewedByEmail' in data) || data.reviewedByEmail == null || (data.reviewedByEmail is string && data.reviewedByEmail.size() <= 254)) &&
+        (!('reviewedAt' in data) || data.reviewedAt == null || data.reviewedAt is timestamp) &&
+        (!('isManual' in data) || data.isManual is bool);
+    }
+
+    function isValidBillingAudit(data, auditId) {
+      return data.keys().hasAll([
+          'auditId', 'tenantId', 'tenantName', 'actionType', 'deltaMinutes',
+          'balanceBefore', 'balanceAfter', 'reason', 'actorUid', 'actorEmail', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'auditId', 'tenantId', 'tenantName', 'actionType', 'orderId', 'deltaMinutes',
+          'balanceBefore', 'balanceAfter', 'reason', 'actorUid', 'actorEmail', 'createdAt'
+        ]) &&
+        data.auditId is string &&
+        data.auditId == auditId &&
+        isValidId(data.auditId) &&
+        data.tenantId is string &&
+        isValidId(data.tenantId) &&
+        data.tenantName is string &&
+        data.tenantName.size() >= 1 &&
+        data.tenantName.size() <= 120 &&
+        data.actionType is string &&
+        data.actionType in ['manual_approve', 'manual_reject', 'manual_grant', 'manual_deduct'] &&
+        (!('orderId' in data) || data.orderId == null || (data.orderId is string && data.orderId.size() <= 32)) &&
+        data.deltaMinutes is number &&
+        data.deltaMinutes >= -10000000 &&
+        data.deltaMinutes <= 10000000 &&
+        data.balanceBefore is number &&
+        data.balanceBefore >= 0 &&
+        data.balanceBefore <= 10000000 &&
+        data.balanceAfter is number &&
+        data.balanceAfter >= 0 &&
+        data.balanceAfter <= 10000000 &&
+        data.reason is string &&
+        data.reason.size() >= 2 &&
+        data.reason.size() <= 500 &&
+        data.actorUid is string &&
+        isValidId(data.actorUid) &&
+        data.actorEmail is string &&
+        data.actorEmail.size() >= 3 &&
+        data.actorEmail.size() <= 254 &&
+        data.createdAt is timestamp;
+    }
+
     // Settings: Global site branding & Worker URL
     match /settings/site {
       allow get: if true;
@@ -328,11 +876,85 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Settings: PayVerify billing routing (zero secrets stored in Firestore)
+    match /settings/payment {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create, update: if isSignedIn() &&
+        isValidPaymentSettings(incoming()) &&
+        incoming().updatedAt == request.time &&
+        isSuperAdmin();
+      allow delete: if false;
+    }
+
+    // Billing Plans Catalog (Super Admin CRUD; deleting never affects past order snapshots)
+    match /plans/{planId} {
+      allow get: if isValidId(planId);
+      allow list: if resource.data.planId is string;
+
+      allow create: if isSignedIn() &&
+        isValidId(planId) &&
+        isValidBillingPlan(incoming(), planId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isSuperAdmin();
+
+      allow update: if isSignedIn() &&
+        isValidId(planId) &&
+        isValidBillingPlan(incoming(), planId) &&
+        incoming().planId == existing().planId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'minutes', 'priceBdt', 'bonusMinutes', 'validityDays',
+          'isActive', 'sortOrder', 'badgeText', 'updatedAt'
+        ]) &&
+        isSuperAdmin();
+
+      allow delete: if isSignedIn() &&
+        isValidId(planId) &&
+        isSuperAdmin();
+    }
+
+    // Immutable Billing Audit Ledger (Super Admin manual actions)
+    match /billingAudit/{auditId} {
+      allow get: if isSignedIn() &&
+        isValidId(auditId) &&
+        (
+          isSuperAdmin() ||
+          (
+            resource != null &&
+            hasUserTenantLink() &&
+            existing().tenantId == getUserTenantId() &&
+            isTenantOwner(getUserTenantId())
+          )
+        );
+
+      allow list: if isSignedIn() &&
+        (
+          isSuperAdmin() ||
+          (
+            hasUserTenantLink() &&
+            resource.data.tenantId == getUserTenantId() &&
+            isTenantOwner(getUserTenantId())
+          )
+        );
+
+      allow create: if isSignedIn() &&
+        isValidId(auditId) &&
+        isValidBillingAudit(incoming(), auditId) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        isSuperAdmin();
+
+      allow update, delete: if false;
+    }
+
     // Tenants: Multi-tenant isolated business documents
     match /tenants/{tenantId} {
       allow get: if isSignedIn() &&
         isValidId(tenantId) &&
-        (isSuperAdmin() || (resource != null && existing().ownerUid == request.auth.uid));
+        (isSuperAdmin() || (resource != null && (existing().ownerUid == request.auth.uid || isActiveTenantStaff(tenantId))));
 
       allow list: if isSignedIn() &&
         (resource.data.ownerUid == request.auth.uid || isSuperAdmin());
@@ -416,39 +1038,576 @@ service cloud.firestore {
           (isTenantOwner(tenantId) || isSuperAdmin());
       }
 
-      // Master Gate Subcollection: Tenant Call History (written by xona-brain Worker)
+      // Master Gate Subcollection: Tenant Call History (written by xona-brain Worker or outbound SIP client)
       match /calls/{sessionId} {
         allow get: if isSignedIn() &&
           isValidId(tenantId) &&
           isValidId(sessionId) &&
-          (isTenantOwner(tenantId) || isSuperAdmin());
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
 
         allow list: if isSignedIn() &&
           isValidId(tenantId) &&
-          (isTenantOwner(tenantId) || isSuperAdmin());
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
 
-        allow create: if isSuperAdmin();
+        allow create: if isSuperAdmin() || (
+          isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(sessionId) &&
+          isValidTenantOutboundCallCreate(incoming(), tenantId) &&
+          isActiveTenantMember(tenantId)
+        );
 
-        // Owner may only update the unanswered array (e.g. removing questions after teaching or dismissing)
+        // Owner may update unanswered array; active member may attach outbound SIP metadata onto Worker AI outbound record
         allow update: if isSignedIn() &&
           isValidId(tenantId) &&
           isValidId(sessionId) &&
-          isTenantOwner(tenantId) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['unanswered']) &&
-          incoming().unanswered is list &&
-          incoming().unanswered.size() <= 50 &&
-          (incoming().unanswered.size() == 0 || (incoming().unanswered[0] is string && incoming().unanswered[0].size() <= 500));
+          (
+            (
+              isTenantOwner(tenantId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['unanswered']) &&
+              incoming().unanswered is list &&
+              incoming().unanswered.size() <= 50 &&
+              (incoming().unanswered.size() == 0 || (incoming().unanswered[0] is string && incoming().unanswered[0].size() <= 500))
+            ) ||
+            (
+              isActiveTenantMember(tenantId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'source', 'direction', 'customerPhone', 'customerName',
+                'staffName', 'staffExtension', 'staffUid', 'callPurpose', 'status',
+                'campaignId', 'campaignName', 'orderId', 'outcome'
+              ]) &&
+              isValidOutboundAiCallMetadata(incoming())
+            )
+          );
 
-        // Owner-only delete (Super Admin is strictly read-only on calls)
+        // Owner-only delete (Super Admin & staff cannot delete calls)
         allow delete: if isSignedIn() &&
           isValidId(tenantId) &&
           isValidId(sessionId) &&
           isTenantOwner(tenantId);
       }
+
+      // Staff Accounts & Presence
+      match /staff/{staffId} {
+        allow get: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(staffId) &&
+          (isSuperAdmin() || request.auth.uid == staffId || isActiveTenantMember(tenantId));
+
+        allow list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (isSuperAdmin() || isActiveTenantMember(tenantId));
+
+        allow create: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(staffId) &&
+          isValidStaffMember(incoming(), staffId) &&
+          incoming().createdAt == request.time &&
+          incoming().lastSeenAt == request.time &&
+          (
+            (
+              isTenantOwner(tenantId) &&
+              (staffId != request.auth.uid || (incoming().role == 'owner' && incoming().active == true))
+            ) ||
+            (
+              staffId == request.auth.uid &&
+              incoming().role == 'staff' &&
+              incoming().active == true &&
+              request.auth.token.email != null &&
+              incoming().email.lower() == request.auth.token.email.lower() &&
+              'inviteToken' in incoming() &&
+              exists(/databases/$(database)/documents/publicInvites/$(incoming().inviteToken)) &&
+              get(/databases/$(database)/documents/publicInvites/$(incoming().inviteToken)).data.tenantId == tenantId &&
+              get(/databases/$(database)/documents/publicInvites/$(incoming().inviteToken)).data.status == 'pending' &&
+              get(/databases/$(database)/documents/publicInvites/$(incoming().inviteToken)).data.inviteeEmail.lower() == request.auth.token.email.lower() &&
+              get(/databases/$(database)/documents/publicInvites/$(incoming().inviteToken)).data.extension == incoming().extension &&
+              get(/databases/$(database)/documents/publicInvites/$(incoming().inviteToken)).data.expiresAt > request.time &&
+              getAfter(/databases/$(database)/documents/publicInvites/$(incoming().inviteToken)).data.status == 'accepted' &&
+              getAfter(/databases/$(database)/documents/tenants/$(tenantId)/staffInvites/$(get(/databases/$(database)/documents/publicInvites/$(incoming().inviteToken)).data.inviteId)).data.status == 'accepted'
+            )
+          );
+
+        allow update: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(staffId) &&
+          isValidStaffMember(incoming(), staffId) &&
+          incoming().uid == existing().uid &&
+          incoming().email == existing().email &&
+          incoming().role == existing().role &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            (
+              isTenantOwner(tenantId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'extension', 'ringGroup', 'active', 'availability', 'lastSeenAt'
+              ])
+            ) ||
+            (
+              isSuperAdmin() &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'extension', 'ringGroup', 'active', 'availability', 'lastSeenAt'
+              ])
+            ) ||
+            (
+              request.auth.uid == staffId &&
+              existing().active == true &&
+              incoming().lastSeenAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['availability', 'lastSeenAt'])
+            )
+          );
+
+        allow delete: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(staffId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+      }
+
+      // Staff Invitations (owner created, invitee atomic accept)
+      match /staffInvites/{inviteId} {
+        allow get, list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(inviteId) &&
+          isValidStaffInvite(incoming()) &&
+          incoming().status == 'pending' &&
+          incoming().createdAt == request.time &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+
+        allow update: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(inviteId) &&
+          isValidStaffInvite(incoming()) &&
+          incoming().email == existing().email &&
+          incoming().name == existing().name &&
+          incoming().extension == existing().extension &&
+          incoming().token == existing().token &&
+          incoming().expiresAt == existing().expiresAt &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            (
+              (isTenantOwner(tenantId) || isSuperAdmin()) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status']) &&
+              incoming().status in ['pending', 'revoked']
+            ) ||
+            (
+              request.auth.token.email != null &&
+              existing().email.lower() == request.auth.token.email.lower() &&
+              existing().status == 'pending' &&
+              existing().expiresAt > request.time &&
+              incoming().status == 'accepted' &&
+              incoming().acceptedByUid == request.auth.uid &&
+              incoming().acceptedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedByUid', 'acceptedAt']) &&
+              existsAfter(/databases/$(database)/documents/tenants/$(tenantId)/staff/$(request.auth.uid))
+            )
+          );
+
+        allow delete: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(inviteId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+      }
+
+      // Incoming Call Ring & Server-Side Transactional Call Lock
+      match /incomingCalls/{callId} {
+        allow get, list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(callId) &&
+          isValidIncomingCall(incoming()) &&
+          incoming().status == 'ringing' &&
+          incoming().createdAt == request.time &&
+          incoming().declinedBy.size() == 0 &&
+          (!('answeredBy' in incoming()) || incoming().answeredBy == null) &&
+          (!('answeredAt' in incoming()) || incoming().answeredAt == null) &&
+          (!('endedAt' in incoming()) || incoming().endedAt == null) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+
+        allow update: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(callId) &&
+          isValidIncomingCall(incoming()) &&
+          isActiveTenantMember(tenantId) &&
+          incoming().source == existing().source &&
+          incoming().customerName == existing().customerName &&
+          incoming().summary == existing().summary &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().isTest == existing().isTest &&
+          (
+            // 1) Server-side Call Lock: ringing -> answered
+            (
+              existing().status == 'ringing' &&
+              incoming().status == 'answered' &&
+              incoming().answeredBy == request.auth.uid &&
+              incoming().answeredAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'answeredBy', 'answeredByName', 'answeredAt'
+              ])
+            ) ||
+            // 2) Reject (keeps ringing for others)
+            (
+              existing().status == 'ringing' &&
+              incoming().status == 'ringing' &&
+              incoming().declinedBy.hasAll(existing().declinedBy) &&
+              request.auth.uid in incoming().declinedBy &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['declinedBy'])
+            ) ||
+            // 3) Reject as last member OR 45s timeout -> missed
+            (
+              existing().status == 'ringing' &&
+              incoming().status == 'missed' &&
+              incoming().endedAt == request.time &&
+              (
+                (
+                  incoming().declinedBy.hasAll(existing().declinedBy) &&
+                  request.auth.uid in incoming().declinedBy &&
+                  incoming().diff(existing()).affectedKeys().hasOnly(['status', 'declinedBy', 'endedAt'])
+                ) ||
+                (
+                  request.time >= existing().createdAt + duration.value(40, 's') &&
+                  incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt'])
+                )
+              )
+            ) ||
+            // 4) Winning staff WebRTC signaling (staffAnswer & staffIce only)
+            (
+              existing().status == 'answered' &&
+              existing().answeredBy == request.auth.uid &&
+              incoming().status == 'answered' &&
+              incoming().answeredBy == existing().answeredBy &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['staffAnswer', 'staffIce'])
+            ) ||
+            // 5) Winning staff mic-denied lock release (answered -> ringing or missed)
+            (
+              existing().status == 'answered' &&
+              existing().answeredBy == request.auth.uid &&
+              incoming().declinedBy.hasAll(existing().declinedBy) &&
+              request.auth.uid in incoming().declinedBy &&
+              (!('answeredBy' in incoming()) || incoming().answeredBy == null) &&
+              (!('answeredByName' in incoming()) || incoming().answeredByName == null) &&
+              (!('answeredAt' in incoming()) || incoming().answeredAt == null) &&
+              (!('staffAnswer' in incoming()) || incoming().staffAnswer == null) &&
+              (
+                (
+                  incoming().status == 'ringing' &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'answeredBy', 'answeredByName', 'answeredAt', 'staffAnswer', 'declinedBy'
+                  ])
+                ) ||
+                (
+                  incoming().status == 'missed' &&
+                  incoming().endedAt == request.time &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'answeredBy', 'answeredByName', 'answeredAt', 'staffAnswer', 'declinedBy', 'endedAt'
+                  ])
+                )
+              )
+            ) ||
+            // 6) End answered call (frees lock)
+            (
+              existing().status == 'answered' &&
+              (existing().answeredBy == request.auth.uid || isTenantOwner(tenantId)) &&
+              incoming().status == 'ended' &&
+              incoming().endedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt', 'durationSeconds'])
+            )
+          );
+
+        allow delete: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(callId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+      }
+
+      // Private 096 SIP/WSS settings & optional Campaign Webhook (never listable)
+      match /private/{docId} {
+        allow get: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (
+            (docId == 'sipSettings' && (isActiveTenantMember(tenantId) || isSuperAdmin())) ||
+            (docId == 'campaignWebhook' && (isTenantOwner(tenantId) || isSuperAdmin()))
+          );
+
+        allow list: if false;
+
+        allow create, update: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin()) &&
+          incoming().updatedAt == request.time &&
+          (
+            (docId == 'sipSettings' && isValidSipSettings(incoming())) ||
+            (docId == 'campaignWebhook' && isValidCampaignWebhook(incoming()))
+          );
+
+        allow delete: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (docId == 'sipSettings' || docId == 'campaignWebhook') &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+      }
+
+      // Outbound Phone Lock (prevents duplicate simultaneous outbound dialing; 30-min stale window)
+      match /outboundLocks/{phone} {
+        allow get: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(phone) &&
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
+
+        allow list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          resource.data.startedAt is timestamp &&
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(phone) &&
+          isValidOutboundLock(incoming(), phone) &&
+          incoming().staffId == request.auth.uid &&
+          incoming().startedAt == request.time &&
+          isActiveTenantMember(tenantId);
+
+        allow update: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(phone) &&
+          isValidOutboundLock(incoming(), phone) &&
+          incoming().phone == existing().phone &&
+          incoming().staffId == request.auth.uid &&
+          incoming().startedAt == request.time &&
+          isActiveTenantMember(tenantId) &&
+          (
+            existing().staffId == request.auth.uid ||
+            request.time >= existing().startedAt + duration.value(1800, 's')
+          );
+
+        allow delete: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(phone) &&
+          (
+            isTenantOwner(tenantId) ||
+            isSuperAdmin() ||
+            (isActiveTenantMember(tenantId) && existing().staffId == request.auth.uid)
+          );
+      }
+
+      // Callback Tickets (read & status updates by active tenant members)
+      match /callbacks/{callbackId} {
+        allow get: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(callbackId) &&
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
+
+        allow list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          resource.data.createdAt is timestamp &&
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
+
+        allow create: if isSuperAdmin() || (
+          isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(callbackId) &&
+          isValidCallbackTicket(incoming()) &&
+          incoming().status == 'pending' &&
+          incoming().createdAt == request.time &&
+          isActiveTenantMember(tenantId)
+        );
+
+        allow update: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(callbackId) &&
+          isActiveTenantMember(tenantId) &&
+          incoming().customerPhone == existing().customerPhone &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().status is string &&
+          incoming().status in ['pending', 'called', 'completed', 'cancelled'] &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'calledBy', 'calledByName', 'calledAt']);
+
+        allow delete: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(callbackId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+      }
+
+      // Prompt 10 Human Handoff Callback Tickets (Worker creates; owner + active staff read & toggle pending -> done)
+      match /callbackTickets/{ticketId} {
+        allow get, list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
+
+        allow create: if isSuperAdmin();
+
+        allow update: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(ticketId) &&
+          isActiveTenantMember(tenantId) &&
+          incoming().customerPhone == existing().customerPhone &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().status is string &&
+          incoming().status in ['pending', 'done'] &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'doneBy', 'doneAt']) &&
+          (!('doneBy' in incoming()) || incoming().doneBy == null || (incoming().doneBy is string && incoming().doneBy.size() <= 100)) &&
+          (!('doneAt' in incoming()) || incoming().doneAt == null || incoming().doneAt == request.time);
+
+        allow delete: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(ticketId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+      }
+
+      // AI Outbound Order-Confirmation & Batch Campaigns (owner CRUD)
+      match /campaigns/{campaignId} {
+        allow get, list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(campaignId) &&
+          isValidCampaign(incoming(), tenantId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isTenantOwner(tenantId);
+
+        allow update: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(campaignId) &&
+          isValidCampaign(incoming(), tenantId) &&
+          incoming().tenantId == existing().tenantId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isTenantOwner(tenantId);
+
+        allow delete: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(campaignId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+
+        // Campaign Customer Queue Items
+        match /queue/{itemId} {
+          allow get, list: if isSignedIn() &&
+            isValidId(tenantId) &&
+            isValidId(campaignId) &&
+            (isTenantOwner(tenantId) || isSuperAdmin());
+
+          allow create: if isSignedIn() &&
+            isValidId(tenantId) &&
+            isValidId(campaignId) &&
+            isValidId(itemId) &&
+            isValidCampaignQueueItem(incoming(), tenantId, campaignId) &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time &&
+            isTenantOwner(tenantId);
+
+          allow update: if isSignedIn() &&
+            isValidId(tenantId) &&
+            isValidId(campaignId) &&
+            isValidId(itemId) &&
+            isValidCampaignQueueItem(incoming(), tenantId, campaignId) &&
+            incoming().tenantId == existing().tenantId &&
+            incoming().campaignId == existing().campaignId &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            isTenantOwner(tenantId);
+
+          allow delete: if isSignedIn() &&
+            isValidId(tenantId) &&
+            isValidId(campaignId) &&
+            isValidId(itemId) &&
+            (isTenantOwner(tenantId) || isSuperAdmin());
+        }
+      }
+
+      // Minute Recharge Orders (created BEFORE PayVerify checkout; payment credit happens only server-side or Super Admin manual approve)
+      match /billingOrders/{orderId} {
+        allow get, list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+          isValidId(tenantId) &&
+          orderId.matches('^XN-[0-9]{6}$') &&
+          isValidBillingOrder(incoming(), tenantId, orderId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().status == 'pending' &&
+          incoming().creditedMinutes == 0 &&
+          (!('paidAt' in incoming()) || incoming().paidAt == null) &&
+          (!('expiresAt' in incoming()) || incoming().expiresAt == null) &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/plans/$(incoming().planId)) &&
+          get(/databases/$(database)/documents/plans/$(incoming().planId)).data.isActive == true &&
+          incoming().amountBdt == get(/databases/$(database)/documents/plans/$(incoming().planId)).data.priceBdt &&
+          incoming().planSnapshot.priceBdt == get(/databases/$(database)/documents/plans/$(incoming().planId)).data.priceBdt &&
+          incoming().planSnapshot.minutes == get(/databases/$(database)/documents/plans/$(incoming().planId)).data.minutes &&
+          incoming().planSnapshot.bonusMinutes == get(/databases/$(database)/documents/plans/$(incoming().planId)).data.bonusMinutes &&
+          incoming().planSnapshot.validityDays == get(/databases/$(database)/documents/plans/$(incoming().planId)).data.validityDays &&
+          isTenantOwner(tenantId);
+
+        allow update: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(orderId) &&
+          isValidBillingOrder(incoming(), tenantId, orderId) &&
+          incoming().orderId == existing().orderId &&
+          incoming().tenantId == existing().tenantId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().planId == existing().planId &&
+          incoming().planSnapshot == existing().planSnapshot &&
+          incoming().amountBdt == existing().amountBdt &&
+          incoming().createdAt == existing().createdAt &&
+          existing().status == 'pending' &&
+          (
+            (
+              isTenantOwner(tenantId) &&
+              incoming().creditedMinutes == 0 &&
+              incoming().status in ['pending', 'expired'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'tenantTrxNote', 'paymentSessionId',
+                'paymentWallet', 'paymentMethod', 'paymentSessionExpiresAt'
+              ])
+            ) ||
+            (
+              isSuperAdmin() &&
+              incoming().isManual == true &&
+              incoming().reviewedByUid == request.auth.uid &&
+              incoming().reviewedAt == request.time &&
+              incoming().manualNote is string &&
+              incoming().manualNote.size() >= 3 &&
+              (
+                (
+                  incoming().status == 'manual-approved' &&
+                  incoming().creditedMinutes == existing().planSnapshot.totalMinutes &&
+                  incoming().paidAt == request.time &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'creditedMinutes', 'paidAt', 'expiresAt',
+                    'manualNote', 'reviewedByUid', 'reviewedByEmail', 'reviewedAt', 'isManual'
+                  ])
+                ) ||
+                (
+                  incoming().status == 'rejected' &&
+                  incoming().creditedMinutes == 0 &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'creditedMinutes', 'manualNote',
+                    'reviewedByUid', 'reviewedByEmail', 'reviewedAt', 'isManual'
+                  ])
+                )
+              )
+            )
+          );
+
+        allow delete: if false;
+      }
     }
 
     // Super Admin read-only collectionGroup access across tenants/{tenantId}/calls
     match /{path=**}/calls/{sessionId} {
+      allow get, list: if isSuperAdmin();
+    }
+
+    // Super Admin read-only collectionGroup access across tenants/{tenantId}/billingOrders
+    match /{path=**}/billingOrders/{orderId} {
       allow get, list: if isSuperAdmin();
     }
 
@@ -479,6 +1638,52 @@ service cloud.firestore {
         (isTenantOwner(existing().tenantId) || isSuperAdmin());
     }
 
+    // Public Invite Lookup: Token-addressed only (never listable)
+    match /publicInvites/{token} {
+      allow get: if isValidId(token) && token.size() >= 16;
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidId(token) &&
+        token.size() >= 16 &&
+        isValidPublicInvite(incoming(), token) &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        (isTenantOwner(incoming().tenantId) || isSuperAdmin());
+
+      allow update: if isSignedIn() &&
+        isValidId(token) &&
+        isValidPublicInvite(incoming(), token) &&
+        incoming().token == existing().token &&
+        incoming().tenantId == existing().tenantId &&
+        incoming().inviteId == existing().inviteId &&
+        incoming().businessName == existing().businessName &&
+        incoming().inviteeName == existing().inviteeName &&
+        incoming().inviteeEmail == existing().inviteeEmail &&
+        incoming().extension == existing().extension &&
+        incoming().expiresAt == existing().expiresAt &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status']) &&
+        (
+          (
+            (isTenantOwner(existing().tenantId) || isSuperAdmin()) &&
+            incoming().status in ['pending', 'revoked']
+          ) ||
+          (
+            request.auth.token.email != null &&
+            existing().inviteeEmail.lower() == request.auth.token.email.lower() &&
+            existing().status == 'pending' &&
+            existing().expiresAt > request.time &&
+            incoming().status == 'accepted' &&
+            existsAfter(/databases/$(database)/documents/tenants/$(existing().tenantId)/staff/$(request.auth.uid))
+          )
+        );
+
+      allow delete: if isSignedIn() &&
+        isValidId(token) &&
+        (isTenantOwner(existing().tenantId) || isSuperAdmin());
+    }
+
     // Users: Links uid -> tenantId with role (PII isolated)
     match /users/{uid} {
       allow get: if isSignedIn() &&
@@ -491,13 +1696,25 @@ service cloud.firestore {
         isValidId(uid) &&
         request.auth.uid == uid &&
         isValidUser(incoming(), uid) &&
-        incoming().role == 'owner' &&
         incoming().createdAt == request.time &&
         (
-          exists(/databases/$(database)/documents/tenants/$(incoming().tenantId)) ||
-          existsAfter(/databases/$(database)/documents/tenants/$(incoming().tenantId))
-        ) &&
-        getAfter(/databases/$(database)/documents/tenants/$(incoming().tenantId)).data.ownerUid == request.auth.uid;
+          (
+            incoming().role == 'owner' &&
+            (
+              exists(/databases/$(database)/documents/tenants/$(incoming().tenantId)) ||
+              existsAfter(/databases/$(database)/documents/tenants/$(incoming().tenantId))
+            ) &&
+            getAfter(/databases/$(database)/documents/tenants/$(incoming().tenantId)).data.ownerUid == request.auth.uid
+          ) ||
+          (
+            incoming().role == 'staff' &&
+            request.auth.token.email != null &&
+            incoming().email.lower() == request.auth.token.email.lower() &&
+            existsAfter(/databases/$(database)/documents/tenants/$(incoming().tenantId)/staff/$(uid)) &&
+            getAfter(/databases/$(database)/documents/tenants/$(incoming().tenantId)/staff/$(uid)).data.role == 'staff' &&
+            getAfter(/databases/$(database)/documents/tenants/$(incoming().tenantId)/staff/$(uid)).data.email.lower() == request.auth.token.email.lower()
+          )
+        );
 
       allow update: if isSignedIn() &&
         isValidId(uid) &&
@@ -524,17 +1741,32 @@ service cloud.firestore {
     match /calls/{callId} {
       allow get: if isSignedIn() &&
         isValidId(callId) &&
-        (isSuperAdmin() || (resource != null && hasUserTenantLink() && existing().tenantId == getUserTenantId()));
+        (
+          isSuperAdmin() ||
+          (
+            resource != null &&
+            hasUserTenantLink() &&
+            existing().tenantId == getUserTenantId() &&
+            isActiveTenantMember(getUserTenantId())
+          )
+        );
 
       allow list: if isSignedIn() &&
-        (isSuperAdmin() || (hasUserTenantLink() && resource.data.tenantId == getUserTenantId()));
+        (
+          isSuperAdmin() ||
+          (
+            hasUserTenantLink() &&
+            resource.data.tenantId == getUserTenantId() &&
+            isActiveTenantMember(getUserTenantId())
+          )
+        );
 
       allow create: if isSignedIn() &&
         isValidId(callId) &&
         isValidCall(incoming(), callId) &&
         incoming().createdAt == request.time &&
         exists(/databases/$(database)/documents/tenants/$(incoming().tenantId)) &&
-        (isSuperAdmin() || (hasUserTenantLink() && incoming().tenantId == getUserTenantId()));
+        (isSuperAdmin() || (hasUserTenantLink() && incoming().tenantId == getUserTenantId() && isTenantOwner(getUserTenantId())));
 
       allow update: if isSignedIn() &&
         isValidId(callId) &&
@@ -543,7 +1775,7 @@ service cloud.firestore {
         incoming().tenantId == existing().tenantId &&
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'durationSeconds', 'summary', 'callerName']) &&
-        (isSuperAdmin() || (hasUserTenantLink() && existing().tenantId == getUserTenantId()));
+        (isSuperAdmin() || (hasUserTenantLink() && existing().tenantId == getUserTenantId() && isTenantOwner(getUserTenantId())));
 
       allow delete: if isValidId(callId) && isSuperAdmin();
     }

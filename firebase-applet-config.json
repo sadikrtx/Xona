@@ -1,12 +1,9 @@
 {
-  "projectId": "ai-studio-applet-webapp-bef6f",
-  "appId": "1:977825832413:web:7bbb9989fbe4765fffaa34",
-  "apiKey": "AIzaSyCoKqSQG1zeMWDTDwD-nRoqsHBGOYuFm5E",
-  "authDomain": "ai-studio-applet-webapp-bef6f.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-9c57f608-b97e-435e-be87-aa3e2956924e",
-  "storageBucket": "ai-studio-applet-webapp-bef6f.firebasestorage.app",
-  "messagingSenderId": "977825832413",
-  "measurementId": "",
-  "oAuthClientId": "977825832413-1ae25tng987vnq934sghms82142kmrcf.apps.googleusercontent.com",
-  "recaptchaSiteKey": ""
+  "apiKey": "AIzaSyBLPF9D4cI8Ay6tR2KLROjcJmlIMDV0cIg",
+  "authDomain": "xona-bd.firebaseapp.com",
+  "projectId": "xona-bd",
+  "storageBucket": "xona-bd.firebasestorage.app",
+  "messagingSenderId": "722214478922",
+  "appId": "1:722214478922:web:87d4cf49f081b199c432b3",
+  "measurementId": "G-5BZT7BQC6P"
 }

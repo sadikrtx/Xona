@@ -15,7 +15,8 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
-import type { TenantRecord, UserLinkRecord } from '../types/xona';
+import { ensureOwnerStaffRecord } from '../lib/staffUtils';
+import type { StaffMemberRecord, TenantRecord, UserLinkRecord } from '../types/xona';
 import { useSiteSettings } from './SiteSettingsContext';
 
 interface SignUpInput {
@@ -34,8 +35,10 @@ interface AuthContextValue {
   authReady: boolean;
   profileLoading: boolean;
   isSuperAdmin: boolean;
+  isStaff: boolean;
   userLink: UserLinkRecord | null;
   tenant: TenantRecord | null;
+  staffProfile: StaffMemberRecord | null;
   firestoreError: string | null;
   retryProfile: () => void;
   signUp: (input: SignUpInput) => Promise<AuthResult>;
@@ -78,6 +81,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [userLink, setUserLink] = useState<UserLinkRecord | null>(null);
   const [tenant, setTenant] = useState<TenantRecord | null>(null);
+  const [staffProfile, setStaffProfile] = useState<StaffMemberRecord | null>(null);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
 
@@ -89,8 +93,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let unsubscribeUserDoc: (() => void) | null = null;
     let unsubscribeTenant: (() => void) | null = null;
+    let unsubscribeStaffSelf: (() => void) | null = null;
     let currentTenantId: string | null = null;
     let setupCheckedForTenantId: string | null = null;
+    let ownerStaffEnsuredForTenantId: string | null = null;
     let active = true;
 
     const cleanupListeners = () => {
@@ -102,8 +108,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         unsubscribeTenant();
         unsubscribeTenant = null;
       }
+      if (unsubscribeStaffSelf) {
+        unsubscribeStaffSelf();
+        unsubscribeStaffSelf = null;
+      }
       currentTenantId = null;
       setupCheckedForTenantId = null;
+      ownerStaffEnsuredForTenantId = null;
     };
 
     const reportListenerError = (error: unknown, path: string) => {
@@ -139,6 +150,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setIsSuperAdmin(false);
         setUserLink(null);
         setTenant(null);
+        setStaffProfile(null);
         setProfileLoading(false);
         setAuthReady(true);
         return;
@@ -166,7 +178,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 unsubscribeTenant = null;
                 currentTenantId = null;
               }
+              if (unsubscribeStaffSelf) {
+                unsubscribeStaffSelf();
+                unsubscribeStaffSelf = null;
+              }
               setTenant(null);
+              setStaffProfile(null);
               setProfileLoading(false);
               setAuthReady(true);
               return;
@@ -180,13 +197,54 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 unsubscribeTenant();
                 unsubscribeTenant = null;
               }
+              if (unsubscribeStaffSelf) {
+                unsubscribeStaffSelf();
+                unsubscribeStaffSelf = null;
+              }
               currentTenantId = linkData.tenantId;
+
+              const staffPath = `tenants/${linkData.tenantId}/staff/${firebaseUser.uid}`;
+              unsubscribeStaffSelf = onSnapshot(
+                doc(db, 'tenants', linkData.tenantId, 'staff', firebaseUser.uid),
+                (staffSnap) => {
+                  if (!active) return;
+                  if (staffSnap.exists()) {
+                    const sData = staffSnap.data() as StaffMemberRecord;
+                    setStaffProfile(sData);
+                    if (linkData.role === 'staff' && sData.active === false) {
+                      setFirestoreError(
+                        'আপনার স্টাফ অ্যাকাউন্টটি ব্যবসার মালিক নিষ্ক্রিয় করেছেন। পুনরায় প্রবেশ করতে মালিকের সাথে যোগাযোগ করুন।',
+                      );
+                    }
+                  } else {
+                    setStaffProfile(null);
+                    if (
+                      linkData.role === 'owner' &&
+                      ownerStaffEnsuredForTenantId !== linkData.tenantId
+                    ) {
+                      ownerStaffEnsuredForTenantId = linkData.tenantId;
+                      void ensureOwnerStaffRecord(
+                        db,
+                        linkData.tenantId,
+                        firebaseUser.uid,
+                        linkData.name || 'মালিক',
+                        linkData.email || firebaseUser.email || '',
+                      ).catch((err) =>
+                        console.warn('Could not initialize owner extension 100 record:', err),
+                      );
+                    }
+                  }
+                },
+                (err) => {
+                  console.warn(`Staff self listener warning on ${staffPath}:`, err);
+                },
+              );
+
               const tenantPath = `tenants/${linkData.tenantId}`;
               unsubscribeTenant = onSnapshot(
                 doc(db, 'tenants', linkData.tenantId),
                 (tenantSnap) => {
                   if (!active) return;
-                  setFirestoreError(null);
                   if (tenantSnap.exists()) {
                     const data = tenantSnap.data() as TenantRecord;
                     setTenant(data);
@@ -225,6 +283,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               );
             } else if (!linkData.tenantId) {
               setTenant(null);
+              setStaffProfile(null);
               setProfileLoading(false);
               setAuthReady(true);
             }
@@ -323,8 +382,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setIsSuperAdmin(false);
     setUserLink(null);
     setTenant(null);
+    setStaffProfile(null);
     setFirestoreError(null);
   }, []);
+
+  const isStaff = userLink?.role === 'staff';
 
   return (
     <AuthContext.Provider
@@ -333,8 +395,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         authReady,
         profileLoading,
         isSuperAdmin,
+        isStaff,
         userLink,
         tenant,
+        staffProfile,
         firestoreError,
         retryProfile,
         signUp,

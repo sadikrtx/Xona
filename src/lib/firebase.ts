@@ -1,16 +1,7 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-
-const firebaseConfig = {
-  apiKey: 'AIzaSyBLPF9D4cI8Ay6tR2KLROjcJmlIMDV0cIg',
-  authDomain: 'xona-bd.firebaseapp.com',
-  projectId: 'xona-bd',
-  storageBucket: 'xona-bd.firebasestorage.app',
-  messagingSenderId: '722214478922',
-  appId: '1:722214478922:web:87d4cf49f081b199c432b3',
-  measurementId: 'G-5BZT7BQC6P',
-};
+import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app);

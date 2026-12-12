@@ -13,7 +13,9 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
-import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
+import { parseDateValue } from '../lib/callHistoryUtils';
+import { getLocalDateKey } from '../lib/campaignUtils';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   formatBanglaDate,
@@ -31,29 +33,53 @@ import { VoiceOrb } from './VoiceOrb';
 interface TenantDashboardBentoProps {
   tenant: TenantRecord | null;
   onNavigateTab: (tab: TenantTabId) => void;
+  isStaff?: boolean;
+  onlineStaffCount?: number;
+  totalStaffCount?: number;
+  pendingCallbackCount?: number;
 }
 
-function getHonestSetupStatus(tenant: TenantRecord | null): string {
+function getHonestSetupStatus(
+  tenant: TenantRecord | null,
+  onlineStaffCount = 0,
+  totalStaffCount = 0,
+  pendingCallbackCount = 0,
+): string {
   const setup = tenant?.setup;
   const websiteDone = setup?.websiteConnected === true;
   const knowledgeDone = setup?.knowledgeAdded === true;
   const numberDone = setup?.numberConfigured === true;
 
-  if (!websiteDone) return 'ওয়েবসাইট এখনো জোড়া হয়নি';
-  if (!knowledgeDone) return 'ব্যবসার জ্ঞান এখনো যোগ করা হয়নি';
-  if (!numberDone) return 'কল নাম্বার এখনো সেট করা হয়নি';
-  if ((tenant?.minutesBalance ?? 0) <= 0) {
-    return 'সেটআপ সম্পন্ন — মিনিট যোগ করলেই কল চালু হবে';
+  let base = 'আপনার AI কল সেন্টার কল নেওয়ার জন্য প্রস্তুত';
+  if (!websiteDone) base = 'ওয়েবসাইট এখনো জোড়া হয়নি';
+  else if (!knowledgeDone) base = 'ব্যবসার জ্ঞান এখনো যোগ করা হয়নি';
+  else if (!numberDone) base = 'কল নাম্বার এখনো সেট করা হয়নি';
+  else if ((tenant?.minutesBalance ?? 0) <= 0) {
+    base = 'সেটআপ সম্পন্ন — মিনিট যোগ করলেই কল চালু হবে';
   }
-  return 'আপনার AI কল সেন্টার কল নেওয়ার জন্য প্রস্তুত';
+
+  const extras: string[] = [];
+  if (totalStaffCount > 1 || onlineStaffCount > 0) {
+    extras.push(`${toBanglaNumber(onlineStaffCount)} জন স্টাফ অনলাইন`);
+  }
+  if (pendingCallbackCount > 0) {
+    extras.push(`${toBanglaNumber(pendingCallbackCount)}টি কলব্যাক বাকি`);
+  }
+
+  return extras.length > 0 ? `${base} · ${extras.join(' · ')}` : base;
 }
 
 export function TenantDashboardBento({
   tenant,
   onNavigateTab,
+  isStaff = false,
+  onlineStaffCount = 0,
+  totalStaffCount = 0,
+  pendingCallbackCount = 0,
 }: TenantDashboardBentoProps) {
   const [recentCalls, setRecentCalls] = useState<CallRecord[]>([]);
   const [callsLoading, setCallsLoading] = useState(true);
+  const [campaignConfirmedToday, setCampaignConfirmedToday] = useState(0);
 
   const tenantId = tenant?.tenantId;
 
@@ -94,6 +120,48 @@ export function TenantDashboardBento({
     return () => unsubscribe();
   }, [tenantId]);
 
+  useEffect(() => {
+    if (!tenantId) {
+      setCampaignConfirmedToday(0);
+      return;
+    }
+
+    const campaignCallsQuery = query(
+      collection(db, 'tenants', tenantId, 'calls'),
+      orderBy('startedAt', 'desc'),
+      limit(100),
+    );
+
+    const unsubscribe = onSnapshot(
+      campaignCallsQuery,
+      (snapshot) => {
+        const todayKey = getLocalDateKey(new Date());
+        let confirmedCount = 0;
+        for (const docSnap of snapshot.docs) {
+          const data = docSnap.data() as {
+            source?: unknown;
+            outcome?: unknown;
+            startedAt?: unknown;
+            endedAt?: unknown;
+          };
+          if (data.source !== 'campaign' || data.outcome !== 'confirmed') continue;
+          const d =
+            parseDateValue(data.startedAt as CallRecord['createdAt']) ??
+            parseDateValue(data.endedAt as CallRecord['createdAt']);
+          if (d && getLocalDateKey(d) === todayKey) {
+            confirmedCount += 1;
+          }
+        }
+        setCampaignConfirmedToday(confirmedCount);
+      },
+      () => {
+        setCampaignConfirmedToday(0);
+      },
+    );
+
+    return () => unsubscribe();
+  }, [tenantId]);
+
   const businessName = tenant?.businessName || 'আপনার ব্যবসা';
   const minutesBalance = tenant?.minutesBalance ?? 0;
   const todayCalls = tenant?.todayCalls ?? 0;
@@ -105,7 +173,12 @@ export function TenantDashboardBento({
   const completedSteps = [websiteDone, knowledgeDone, numberDone].filter(Boolean).length;
 
   const todayFormatted = formatTodayBanglaWithWeekday();
-  const statusLine = getHonestSetupStatus(tenant);
+  const statusLine = getHonestSetupStatus(
+    tenant,
+    onlineStaffCount,
+    totalStaffCount,
+    pendingCallbackCount,
+  );
 
   // Minute gauge circular ring math (r = 52 -> circumference ≈ 326.73)
   const minuteRadius = 52;
@@ -243,14 +316,20 @@ export function TenantDashboardBento({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onNavigateTab('billing')}
-            className="xona-btn-secondary w-full py-2 px-4 text-xs cursor-pointer"
-          >
-            <span>বিলিং ও প্যাক দেখুন</span>
-            <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
-          </button>
+          {isStaff ? (
+            <div className="w-full py-2 px-4 text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9]">
+              ব্যবসার অবশিষ্ট মিনিট ব্যালান্স
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onNavigateTab('billing')}
+              className="xona-btn-secondary w-full py-2 px-4 text-xs cursor-pointer"
+            >
+              <span>বিলিং ও প্যাক দেখুন</span>
+              <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
+            </button>
+          )}
         </section>
       </div>
 
@@ -292,10 +371,15 @@ export function TenantDashboardBento({
             </div>
           </div>
 
-          <div className="mt-5 pt-4 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-            {todayCalls === 0
-              ? 'আজ এখনো কোনো কল আসেনি'
-              : `আজ মোট ${toBanglaNumber(todayCalls)}টি কল সম্পন্ন হয়েছে`}
+          <div className="mt-5 pt-4 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 text-xs text-[#4C7169] dark:text-[#B9CFC9] space-y-1">
+            <p>
+              {todayCalls === 0
+                ? 'আজ এখনো কোনো কল আসেনি'
+                : `আজ মোট ${toBanglaNumber(todayCalls)}টি কল সম্পন্ন হয়েছে`}
+            </p>
+            <p className="text-[#0E6B5C] dark:text-[#E9A426] font-semibold tabular-nums">
+              আজ অর্ডার কনফার্ম (ক্যাম্পেইন): {toBanglaNumber(campaignConfirmedToday)}টি
+            </p>
           </div>
         </section>
 
@@ -346,6 +430,38 @@ export function TenantDashboardBento({
           <div className="mt-2 divide-y divide-[#0E6B5C]/10 dark:divide-[#FAF6F0]/8">
             {checklistRows.map((row) => {
               const Icon = row.icon;
+              if (isStaff) {
+                return (
+                  <div
+                    key={row.id}
+                    className="w-full py-3 flex items-center justify-between gap-3 text-left -mx-2 px-2 rounded-xl"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      {row.done ? (
+                        <CheckCircle2
+                          className="h-5 w-5 text-[#2FBF71] shrink-0"
+                          strokeWidth={2}
+                        />
+                      ) : (
+                        <Circle
+                          className="h-5 w-5 text-[#0E6B5C]/40 dark:text-[#B9CFC9]/45 shrink-0"
+                          strokeWidth={1.8}
+                        />
+                      )}
+                      <span
+                        className={`text-sm font-semibold truncate ${
+                          row.done
+                            ? 'text-[#4C7169] dark:text-[#B9CFC9] line-through'
+                            : 'text-[#06231E] dark:text-[#FAF6F0]'
+                        }`}
+                      >
+                        {row.label}
+                      </span>
+                    </div>
+                    <Icon className="h-4 w-4 text-[#0E6B5C]/65 dark:text-[#E9A426]/65 shrink-0" strokeWidth={1.8} />
+                  </div>
+                );
+              }
               return (
                 <button
                   key={row.id}
@@ -408,12 +524,12 @@ export function TenantDashboardBento({
             {/* Action 2: Deep teal rich surface button */}
             <button
               type="button"
-              onClick={() => onNavigateTab('knowledge')}
+              onClick={() => onNavigateTab(isStaff ? 'call-history' : 'knowledge')}
               className="w-full flex items-center justify-between gap-2 rounded-2xl bg-[#0E6B5C] text-[#FAF6F0] px-4 py-3 text-sm font-semibold shadow-[0_8px_20px_-8px_rgba(14,107,92,0.75)] transition-transform duration-150 hover:-translate-y-0.5 hover:brightness-110 cursor-pointer"
             >
               <span className="inline-flex items-center gap-2.5">
                 <BookOpen className="h-4 w-4 shrink-0 text-[#E9A426]" strokeWidth={1.9} />
-                <span>জ্ঞান যোগ করুন</span>
+                <span>{isStaff ? 'কল হিস্ট্রি দেখুন' : 'জ্ঞান যোগ করুন'}</span>
               </span>
               <ArrowUpRight className="h-4 w-4 shrink-0 opacity-80" strokeWidth={2} />
             </button>
@@ -426,7 +542,7 @@ export function TenantDashboardBento({
             >
               <span className="inline-flex items-center gap-2.5">
                 <Users className="h-4 w-4 shrink-0" strokeWidth={1.8} />
-                <span>স্টাফ যোগ করুন</span>
+                <span>{isStaff ? 'স্টাফ বোর্ড দেখুন' : 'স্টাফ যোগ করুন'}</span>
               </span>
               <ArrowUpRight className="h-4 w-4 shrink-0 opacity-70" strokeWidth={2} />
             </button>

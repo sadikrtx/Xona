@@ -225,3 +225,32 @@
   border-color: #E9A426;
   box-shadow: 0 0 0 3px rgba(233, 164, 38, 0.18);
 }
+
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+
+  .xona-print-receipt,
+  .xona-print-receipt * {
+    visibility: visible !important;
+  }
+
+  .xona-print-receipt {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    background: #ffffff !important;
+    color: #06231E !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 24px !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+}

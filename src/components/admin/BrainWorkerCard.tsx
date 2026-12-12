@@ -137,9 +137,13 @@ export function BrainWorkerCard() {
           timeLabel,
         });
       } else if (res.ok && payload && payload.ok === true) {
+        const version =
+          typeof payload.version === 'string' && payload.version.trim()
+            ? ` (v${payload.version.trim()})`
+            : '';
         setHealthResult({
           state: 'ok',
-          message: 'সংযোগ ঠিক আছে — Brain Worker সচল আছে',
+          message: `সংযোগ ঠিক আছে — Brain Worker সচল আছে${version}`,
           timeLabel,
         });
       } else if (res.ok && payload && payload.ok === false) {

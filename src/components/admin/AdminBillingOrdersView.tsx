@@ -1,0 +1,1031 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Check,
+  CheckCircle2,
+  Clock,
+  CreditCard,
+  History,
+  Loader2,
+  Minus,
+  Plus,
+  Search,
+  ShieldAlert,
+  SlidersHorizontal,
+  UserCheck,
+  Wallet,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {
+  collection,
+  collectionGroup,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+} from 'firebase/firestore';
+import { useAuth } from '../../contexts/AuthContext';
+import {
+  formatBdt,
+  formatEnDateTime,
+  formatEnNumber,
+  getAuditActionMeta,
+  getOrderStatusMeta,
+  manualAdjustTenantMinutesTx,
+  manualApproveOrderTx,
+  manualRejectOrderTx,
+} from '../../lib/billingUtils';
+import { parseDateValue } from '../../lib/callHistoryUtils';
+import { db } from '../../lib/firebase';
+import type {
+  BillingAuditRecord,
+  BillingOrderRecord,
+  BillingOrderStatus,
+  TenantRecord,
+} from '../../types/xona';
+
+interface AdminBillingOrdersViewProps {
+  tenants: TenantRecord[];
+}
+
+type StatusFilter = 'all' | BillingOrderStatus;
+
+const STATUS_FILTERS: { id: StatusFilter; label: string }[] = [
+  { id: 'all', label: 'সব' },
+  { id: 'pending', label: 'অপেক্ষমাণ' },
+  { id: 'paid', label: 'পরিশোধিত' },
+  { id: 'manual-approved', label: 'ম্যানুয়াল অনুমোদিত' },
+  { id: 'expired', label: 'মেয়াদ শেষ' },
+  { id: 'rejected', label: 'প্রত্যাখ্যাত' },
+  { id: 'failed', label: 'ব্যর্থ' },
+];
+
+function getOrderTimestampMs(ord: BillingOrderRecord): number {
+  return parseDateValue(ord.createdAt)?.getTime() ?? 0;
+}
+
+function getAuditTimestampMs(item: BillingAuditRecord): number {
+  return parseDateValue(item.createdAt)?.getTime() ?? 0;
+}
+
+function parseOrderDoc(
+  id: string,
+  data: Record<string, unknown>,
+  parentTenantId?: string,
+): BillingOrderRecord | null {
+  const tid =
+    (typeof data.tenantId === 'string' && data.tenantId) || parentTenantId || '';
+  if (!tid) return null;
+
+  const snapRaw = (data.planSnapshot || {}) as Record<string, unknown>;
+  const minutes = Number(snapRaw.minutes) || 0;
+  const bonusMinutes = Number(snapRaw.bonusMinutes) || 0;
+  const priceBdt = Number(snapRaw.priceBdt) || Number(data.amountBdt) || 0;
+  const validityDays = Number(snapRaw.validityDays) || 0;
+  const totalMinutes = Number(snapRaw.totalMinutes) || minutes + bonusMinutes;
+
+  return {
+    id,
+    orderId: typeof data.orderId === 'string' ? data.orderId : id,
+    tenantId: tid,
+    tenantName: typeof data.tenantName === 'string' ? data.tenantName : undefined,
+    createdByUid: typeof data.createdByUid === 'string' ? data.createdByUid : '',
+    createdByEmail: typeof data.createdByEmail === 'string' ? data.createdByEmail : undefined,
+    planId: typeof data.planId === 'string' ? data.planId : '',
+    planSnapshot: {
+      name: typeof snapRaw.name === 'string' ? snapRaw.name : 'মিনিট প্যাক',
+      minutes,
+      bonusMinutes,
+      priceBdt,
+      validityDays,
+      totalMinutes,
+    },
+    amountBdt: Number(data.amountBdt) || priceBdt,
+    status: (typeof data.status === 'string' ? data.status : 'pending') as BillingOrderStatus,
+    createdAt: (data.createdAt as BillingOrderRecord['createdAt']) ?? null,
+    paidAt: (data.paidAt as BillingOrderRecord['paidAt']) ?? null,
+    expiresAt: (data.expiresAt as BillingOrderRecord['expiresAt']) ?? null,
+    creditedMinutes: Number(data.creditedMinutes) || 0,
+    paymentRef: typeof data.paymentRef === 'string' ? data.paymentRef : null,
+    tenantTrxNote: typeof data.tenantTrxNote === 'string' ? data.tenantTrxNote : null,
+    paymentMethod: typeof data.paymentMethod === 'string' ? data.paymentMethod : null,
+    paymentWallet: typeof data.paymentWallet === 'string' ? data.paymentWallet : null,
+    paymentSessionId: typeof data.paymentSessionId === 'string' ? data.paymentSessionId : null,
+    paymentSessionExpiresAt:
+      typeof data.paymentSessionExpiresAt === 'string' ? data.paymentSessionExpiresAt : null,
+    manualNote: typeof data.manualNote === 'string' ? data.manualNote : null,
+    reviewedByUid: typeof data.reviewedByUid === 'string' ? data.reviewedByUid : null,
+    reviewedByEmail: typeof data.reviewedByEmail === 'string' ? data.reviewedByEmail : null,
+    reviewedAt: (data.reviewedAt as BillingOrderRecord['reviewedAt']) ?? null,
+    isManual: data.isManual === true,
+  };
+}
+
+export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps) {
+  const { user } = useAuth();
+
+  const [orders, setOrders] = useState<BillingOrderRecord[]>([]);
+  const [loadingOrders, setLoadingOrders] = useState(true);
+  const [ordersError, setOrdersError] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [searchTerm, setSearchTerm] = useState('');
+
+  const [audits, setAudits] = useState<BillingAuditRecord[]>([]);
+  const [loadingAudits, setLoadingAudits] = useState(true);
+
+  // Pending Order Manual Review Modal
+  const [reviewAction, setReviewAction] = useState<{
+    order: BillingOrderRecord;
+    mode: 'approve' | 'reject';
+  } | null>(null);
+  const [reviewNote, setReviewNote] = useState('');
+  const [submittingReview, setSubmittingReview] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+
+  // Manual Tenant Balance Adjustment Studio
+  const [adjustTenantId, setAdjustTenantId] = useState<string>('');
+  const [adjustMode, setAdjustMode] = useState<'grant' | 'deduct'>('grant');
+  const [adjustMinutes, setAdjustMinutes] = useState('');
+  const [adjustReason, setAdjustReason] = useState('');
+  const [adjustingBalance, setAdjustingBalance] = useState(false);
+  const [adjustError, setAdjustError] = useState<string | null>(null);
+  const [adjustSuccess, setAdjustSuccess] = useState<string | null>(null);
+
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  const tenantMap = useMemo(() => {
+    const map = new Map<string, TenantRecord>();
+    for (const t of tenants) {
+      map.set(t.tenantId, t);
+    }
+    return map;
+  }, [tenants]);
+
+  const tenantIdsKey = useMemo(
+    () => tenants.map((t) => t.tenantId).sort().join(','),
+    [tenants],
+  );
+
+  // Default selected tenant in Manual Adjustment Studio
+  useEffect(() => {
+    if (!adjustTenantId && tenants.length > 0) {
+      setAdjustTenantId(tenants[0].tenantId);
+    }
+  }, [adjustTenantId, tenants]);
+
+  // Subscribe to all billingOrders via collectionGroup (with per-tenant fallback)
+  useEffect(() => {
+    let active = true;
+    setLoadingOrders(true);
+    setOrdersError(null);
+
+    const cgQuery = query(collectionGroup(db, 'billingOrders'), limit(200));
+    const unsub = onSnapshot(
+      cgQuery,
+      (snap) => {
+        if (!active) return;
+        const parsedList: BillingOrderRecord[] = [];
+        for (const d of snap.docs) {
+          const parentCol = d.ref.parent.parent?.parent?.id;
+          const parentTid = parentCol === 'tenants' ? d.ref.parent.parent?.id : undefined;
+          if (!parentTid) continue;
+          const parsed = parseOrderDoc(d.id, d.data() as Record<string, unknown>, parentTid);
+          if (parsed) parsedList.push(parsed);
+        }
+        parsedList.sort((a, b) => getOrderTimestampMs(b) - getOrderTimestampMs(a));
+        setOrders(parsedList);
+        setLoadingOrders(false);
+      },
+      async () => {
+        try {
+          const ids = tenantIdsKey ? tenantIdsKey.split(',').filter(Boolean) : [];
+          const batches = await Promise.all(
+            ids.slice(0, 40).map(async (tid) => {
+              const snap = await getDocs(
+                query(collection(db, 'tenants', tid, 'billingOrders'), limit(40)),
+              );
+              return snap.docs
+                .map((d) => parseOrderDoc(d.id, d.data() as Record<string, unknown>, tid))
+                .filter((item): item is BillingOrderRecord => item !== null);
+            }),
+          );
+          if (!active) return;
+          const merged = batches
+            .flat()
+            .sort((a, b) => getOrderTimestampMs(b) - getOrderTimestampMs(a))
+            .slice(0, 200);
+          setOrders(merged);
+          setLoadingOrders(false);
+        } catch {
+          if (!active) return;
+          setOrdersError('রিচার্জ অর্ডার তালিকা লোড করা যায়নি। Firestore rules যাচাই করুন।');
+          setOrders([]);
+          setLoadingOrders(false);
+        }
+      },
+    );
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [tenantIdsKey, reloadNonce]);
+
+  // Subscribe to billingAudit ledger
+  useEffect(() => {
+    setLoadingAudits(true);
+    const auditQuery = query(
+      collection(db, 'billingAudit'),
+      orderBy('createdAt', 'desc'),
+      limit(60),
+    );
+    const unsub = onSnapshot(
+      auditQuery,
+      (snap) => {
+        const list: BillingAuditRecord[] = snap.docs
+          .map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<BillingAuditRecord, 'id'>),
+          }))
+          .sort((a, b) => getAuditTimestampMs(b) - getAuditTimestampMs(a));
+        setAudits(list);
+        setLoadingAudits(false);
+      },
+      () => {
+        setAudits([]);
+        setLoadingAudits(false);
+      },
+    );
+    return () => unsub();
+  }, []);
+
+  const statusCounts = useMemo(() => {
+    const counts: Record<StatusFilter, number> = {
+      all: orders.length,
+      pending: 0,
+      paid: 0,
+      'manual-approved': 0,
+      expired: 0,
+      rejected: 0,
+      failed: 0,
+    };
+    for (const o of orders) {
+      if (o.status in counts) {
+        counts[o.status as BillingOrderStatus] += 1;
+      }
+    }
+    return counts;
+  }, [orders]);
+
+  const filteredOrders = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return orders.filter((ord) => {
+      if (statusFilter !== 'all' && ord.status !== statusFilter) return false;
+      if (!q) return true;
+      const tenant = tenantMap.get(ord.tenantId);
+      const businessName = (ord.tenantName || tenant?.businessName || '').toLowerCase();
+      const email = (ord.createdByEmail || tenant?.ownerEmail || '').toLowerCase();
+      const trx = (ord.tenantTrxNote || '').toLowerCase();
+      const ref = (ord.paymentRef || '').toLowerCase();
+      return (
+        ord.orderId.toLowerCase().includes(q) ||
+        businessName.includes(q) ||
+        email.includes(q) ||
+        trx.includes(q) ||
+        ref.includes(q)
+      );
+    });
+  }, [orders, searchTerm, statusFilter, tenantMap]);
+
+  const selectedAdjustTenant = useMemo(
+    () => tenants.find((t) => t.tenantId === adjustTenantId) ?? null,
+    [tenants, adjustTenantId],
+  );
+
+  const parsedAdjustMinutes = Math.max(0, Math.round(Number(adjustMinutes) || 0));
+  const currentTenantBalance = Math.max(0, Number(selectedAdjustTenant?.minutesBalance) || 0);
+  const previewAfterBalance =
+    adjustMode === 'grant'
+      ? currentTenantBalance + parsedAdjustMinutes
+      : currentTenantBalance - parsedAdjustMinutes;
+
+  const openReviewModal = (order: BillingOrderRecord, mode: 'approve' | 'reject') => {
+    setReviewAction({ order, mode });
+    setReviewNote(
+      mode === 'approve' && order.tenantTrxNote
+        ? `ম্যানুয়াল ভেরিফাই (${order.tenantTrxNote})`
+        : '',
+    );
+    setReviewError(null);
+  };
+
+  const handleConfirmReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reviewAction || !user?.uid || !user?.email) return;
+
+    setReviewError(null);
+    const cleanNote = reviewNote.trim();
+    if (cleanNote.length < 3) {
+      setReviewError('কমপক্ষে ৩ অক্ষরের নোট বা কারণ লিখুন।');
+      return;
+    }
+
+    setSubmittingReview(true);
+    try {
+      if (reviewAction.mode === 'approve') {
+        await manualApproveOrderTx(db, {
+          tenantId: reviewAction.order.tenantId,
+          orderId: reviewAction.order.orderId,
+          manualNote: cleanNote,
+          actorUid: user.uid,
+          actorEmail: user.email,
+        });
+      } else {
+        await manualRejectOrderTx(db, {
+          tenantId: reviewAction.order.tenantId,
+          orderId: reviewAction.order.orderId,
+          manualNote: cleanNote,
+          actorUid: user.uid,
+          actorEmail: user.email,
+        });
+      }
+      setReviewAction(null);
+      setReviewNote('');
+      setReloadNonce((n) => n + 1);
+    } catch (err) {
+      setReviewError(
+        err instanceof Error ? err.message : 'অর্ডার আপডেট করা যায়নি। আবার চেষ্টা করুন।',
+      );
+    } finally {
+      setSubmittingReview(false);
+    }
+  };
+
+  const handleManualBalanceAdjust = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedAdjustTenant || !user?.uid || !user?.email) return;
+
+    setAdjustError(null);
+    setAdjustSuccess(null);
+
+    if (parsedAdjustMinutes <= 0) {
+      setAdjustError('সঠিক মিনিটের সংখ্যা (1 বা তার বেশি) লিখুন।');
+      return;
+    }
+    if (adjustMode === 'deduct' && parsedAdjustMinutes > currentTenantBalance) {
+      setAdjustError(
+        `বর্তমান ব্যালান্সের (${formatEnNumber(currentTenantBalance)} মিনিট) চেয়ে বেশি কর্তন করা যাবে না।`,
+      );
+      return;
+    }
+    if (adjustReason.trim().length < 3) {
+      setAdjustError('ব্যালান্স পরিবর্তনের কারণ (কমপক্ষে ৩ অক্ষর) লিখুন।');
+      return;
+    }
+
+    setAdjustingBalance(true);
+    try {
+      const res = await manualAdjustTenantMinutesTx(db, {
+        tenantId: selectedAdjustTenant.tenantId,
+        mode: adjustMode,
+        minutes: parsedAdjustMinutes,
+        reason: adjustReason,
+        actorUid: user.uid,
+        actorEmail: user.email,
+      });
+      setAdjustMinutes('');
+      setAdjustReason('');
+      setAdjustSuccess(
+        `ম্যানুয়াল আপডেট সম্পন্ন: ${selectedAdjustTenant.businessName} (${formatEnNumber(res.balanceBefore)} → ${formatEnNumber(res.balanceAfter)} মিনিট)`,
+      );
+    } catch (err) {
+      setAdjustError(
+        err instanceof Error ? err.message : 'ব্যালান্স পরিবর্তন করা যায়নি।',
+      );
+    } finally {
+      setAdjustingBalance(false);
+    }
+  };
+
+  return (
+    <div className="space-y-8">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] tabular-nums">
+            মোট অর্ডার: {formatEnNumber(orders.length)}টি · অপেক্ষমাণ: {formatEnNumber(statusCounts.pending)}টি
+          </p>
+          <h1 className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+            রিচার্জ অর্ডার ও মিনিট নিয়ন্ত্রণ
+          </h1>
+        </div>
+
+        <div className="relative w-full sm:w-80">
+          <Search
+            className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#4C7169] dark:text-[#B9CFC9]"
+            strokeWidth={1.8}
+          />
+          <input
+            type="search"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="XN-xxxxxx, ব্যবসা বা TrxID খুঁজুন..."
+            className="xona-input pl-10 py-2.5 text-sm"
+          />
+        </div>
+      </div>
+
+      {/* Top Layout: Orders Room (8 cols) + Manual Minute Adjustment Studio (4 cols) */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        {/* ORDERS ROOM */}
+        <section className="xl:col-span-8 space-y-4">
+          {/* Status Filter Ribbon */}
+          <div className="flex flex-wrap gap-2">
+            {STATUS_FILTERS.map((flt) => {
+              const active = statusFilter === flt.id;
+              return (
+                <button
+                  key={flt.id}
+                  type="button"
+                  onClick={() => setStatusFilter(flt.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold border transition-colors cursor-pointer ${
+                    active
+                      ? 'border-[#E9A426] bg-[#E9A426]/16 text-[#06231E] dark:text-[#FAF6F0]'
+                      : 'border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9] hover:border-[#0E6B5C]/40'
+                  }`}
+                >
+                  <span>{flt.label}</span>
+                  <span className="font-mono text-[11px] opacity-80 tabular-nums">
+                    ({formatEnNumber(statusCounts[flt.id])})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {ordersError && (
+            <div className="rounded-2xl border border-[#E4572E]/35 bg-[#E4572E]/10 px-4 py-3 text-sm text-[#E4572E]">
+              {ordersError}
+            </div>
+          )}
+
+          {loadingOrders ? (
+            <div className="space-y-3">
+              <div className="h-32 rounded-[20px] bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+              <div className="h-32 rounded-[20px] bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+              <div className="h-32 rounded-[20px] bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+            </div>
+          ) : filteredOrders.length === 0 ? (
+            <div className="xona-glass p-10 text-center space-y-2.5">
+              <CreditCard
+                className="mx-auto h-9 w-9 text-[#0E6B5C]/45 dark:text-[#E9A426]/60"
+                strokeWidth={1.6}
+              />
+              <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                {searchTerm || statusFilter !== 'all'
+                  ? 'এই ফিল্টারে কোনো অর্ডার পাওয়া যায়নি'
+                  : 'এখনো কোনো রিচার্জ অর্ডার তৈরি হয়নি'}
+              </h2>
+              <p className="text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+                কোনো ব্যবসা বিলিং ট্যাব থেকে মিনিট প্যাকেজ অর্ডার করলে এখানে সরাসরি দেখা যাবে।
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filteredOrders.map((ord) => {
+                const tenant = tenantMap.get(ord.tenantId);
+                const businessName = ord.tenantName || tenant?.businessName || 'ব্যবসা';
+                const ownerEmail = ord.createdByEmail || tenant?.ownerEmail || '';
+                const meta = getOrderStatusMeta(ord.status);
+                const statusDotClass =
+                  meta.tone === 'emerald'
+                    ? 'bg-[#2FBF71]'
+                    : meta.tone === 'amber'
+                      ? 'bg-[#E9A426]'
+                      : meta.tone === 'crimson'
+                        ? 'bg-[#E4572E]'
+                        : 'bg-[#6D8B84]';
+                const statusTextClass =
+                  meta.tone === 'emerald'
+                    ? 'text-[#2FBF71]'
+                    : meta.tone === 'amber'
+                      ? 'text-[#D99117] dark:text-[#E9A426]'
+                      : meta.tone === 'crimson'
+                        ? 'text-[#E4572E]'
+                        : 'text-[#5A7B74] dark:text-[#B9CFC9]';
+
+                return (
+                  <article
+                    key={`${ord.tenantId}_${ord.orderId}`}
+                    className="xona-glass p-5 space-y-3.5"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-mono font-bold text-[#0E6B5C] dark:text-[#E9A426] tracking-wide">
+                            {ord.orderId}
+                          </span>
+                          <span aria-hidden="true" className="text-[#4C7169]">·</span>
+                          <span className={`inline-flex items-center gap-1.5 font-semibold ${statusTextClass}`}>
+                            <span className={`h-2 w-2 rounded-full ${statusDotClass}`} />
+                            <span>{meta.label}</span>
+                          </span>
+                          {(ord.isManual || ord.status === 'manual-approved' || ord.status === 'rejected') && (
+                            <span className="font-mono text-[11px] font-semibold text-[#D99117] dark:text-[#E9A426] border border-[#E9A426]/40 rounded-md px-1.5 py-0.5">
+                              ম্যানুয়াল
+                            </span>
+                          )}
+                        </div>
+
+                        <h3 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0] truncate">
+                          {businessName}
+                        </h3>
+                        {ownerEmail && (
+                          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] truncate">
+                            {ownerEmail}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="sm:text-right shrink-0 space-y-0.5 tabular-nums">
+                        <p className="font-mono text-xl font-extrabold text-[#06231E] dark:text-[#FAF6F0]">
+                          {formatBdt(ord.amountBdt)}
+                        </p>
+                        <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] font-mono">
+                          {ord.planSnapshot.name} · {formatEnNumber(ord.planSnapshot.totalMinutes)} মিনিট
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Metadata line */}
+                    <div className="pt-3 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-[#355952] dark:text-[#B9CFC9]">
+                      <div className="space-y-1">
+                        <p>
+                          অর্ডার সময়: <span className="font-mono">{formatEnDateTime(ord.createdAt)}</span>
+                        </p>
+                        {ord.paidAt && (
+                          <p>
+                            পরিশোধের সময়: <span className="font-mono">{formatEnDateTime(ord.paidAt)}</span>
+                          </p>
+                        )}
+                        {ord.expiresAt && (
+                          <p>
+                            মেয়াদ শেষ: <span className="font-mono">{formatEnDateTime(ord.expiresAt)}</span>
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="space-y-1">
+                        {ord.tenantTrxNote && (
+                          <p className="text-[#06231E] dark:text-[#FAF6F0]">
+                            কাস্টমারের TrxID নোট:{' '}
+                            <strong className="font-mono">{ord.tenantTrxNote}</strong>
+                          </p>
+                        )}
+                        {ord.paymentRef && (
+                          <p>
+                            PayVerify Ref: <span className="font-mono">{ord.paymentRef}</span>
+                          </p>
+                        )}
+                        {ord.manualNote && (
+                          <p>
+                            ম্যানুয়াল নোট: <strong className="text-[#06231E] dark:text-[#FAF6F0]">{ord.manualNote}</strong>
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Pending Manual Actions */}
+                    {ord.status === 'pending' && (
+                      <div className="pt-2 flex flex-wrap items-center justify-end gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => openReviewModal(ord, 'reject')}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-[#E4572E]/40 px-3.5 py-2 text-xs font-semibold text-[#E4572E] hover:bg-[#E4572E]/10 transition-colors cursor-pointer"
+                        >
+                          <XCircle className="h-3.5 w-3.5" strokeWidth={2} />
+                          <span>প্রত্যাখ্যান</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openReviewModal(ord, 'approve')}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#0E6B5C] text-[#FAF6F0] px-4 py-2 text-xs font-semibold hover:brightness-110 transition-all cursor-pointer"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5 text-[#E9A426]" strokeWidth={2} />
+                          <span>ম্যানুয়াল অনুমোদন ({formatEnNumber(ord.planSnapshot.totalMinutes)} মিনিট)</span>
+                        </button>
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* MANUAL TENANT MINUTE GRANT / DEDUCT STUDIO */}
+        <aside className="xl:col-span-4 space-y-6">
+          <section className="xona-glass p-6 space-y-5">
+            <div className="flex items-center gap-2.5 pb-4 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E9A426]/16 text-[#A36D0A] dark:text-[#E9A426]">
+                <SlidersHorizontal className="h-4 w-4" strokeWidth={1.9} />
+              </div>
+              <div>
+                <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  ম্যানুয়াল মিনিট যোগ / কর্তন
+                </h2>
+                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                  প্রতিটি পরিবর্তনের অডিট লগ সংরক্ষিত হয়
+                </p>
+              </div>
+            </div>
+
+            {tenants.length === 0 ? (
+              <p className="text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+                এখনো কোনো নিবন্ধিত ব্যবসা নেই।
+              </p>
+            ) : (
+              <form onSubmit={handleManualBalanceAdjust} className="space-y-4">
+                <div>
+                  <label
+                    htmlFor="adjust-tenant-select"
+                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                  >
+                    ব্যবসা নির্বাচন করুন
+                  </label>
+                  <select
+                    id="adjust-tenant-select"
+                    value={adjustTenantId}
+                    onChange={(e) => {
+                      setAdjustTenantId(e.target.value);
+                      setAdjustError(null);
+                      setAdjustSuccess(null);
+                    }}
+                    className="xona-input text-sm"
+                  >
+                    {tenants.map((t) => (
+                      <option key={t.tenantId} value={t.tenantId}>
+                        {t.businessName} ({formatEnNumber(t.minutesBalance)} মিনিট)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {selectedAdjustTenant && (
+                  <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.05] dark:bg-[#06231E]/65 px-4 py-3 flex items-center justify-between text-xs">
+                    <span className="text-[#4C7169] dark:text-[#B9CFC9]">বর্তমান ব্যালান্স</span>
+                    <span className="font-mono text-base font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+                      {formatEnNumber(currentTenantBalance)} মিনিট
+                    </span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAdjustMode('grant')}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-semibold border transition-colors cursor-pointer ${
+                      adjustMode === 'grant'
+                        ? 'border-[#2FBF71] bg-[#2FBF71]/14 text-[#146C3B] dark:text-[#5BE096]'
+                        : 'border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 text-[#4C7169] dark:text-[#B9CFC9]'
+                    }`}
+                  >
+                    <Plus className="h-3.5 w-3.5" strokeWidth={2.2} />
+                    <span>মিনিট যোগ করুন</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAdjustMode('deduct')}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-semibold border transition-colors cursor-pointer ${
+                      adjustMode === 'deduct'
+                        ? 'border-[#E4572E] bg-[#E4572E]/14 text-[#B83914] dark:text-[#F48768]'
+                        : 'border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 text-[#4C7169] dark:text-[#B9CFC9]'
+                    }`}
+                  >
+                    <Minus className="h-3.5 w-3.5" strokeWidth={2.2} />
+                    <span>মিনিট কর্তন করুন</span>
+                  </button>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="adjust-minutes-input"
+                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                  >
+                    মিনিটের পরিমাণ *
+                  </label>
+                  <input
+                    id="adjust-minutes-input"
+                    type="number"
+                    min={1}
+                    max={1000000}
+                    value={adjustMinutes}
+                    onChange={(e) => setAdjustMinutes(e.target.value)}
+                    placeholder="100"
+                    className="xona-input font-mono tabular-nums text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="adjust-reason-input"
+                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                  >
+                    কারণ (বাধ্যতামূলক) *
+                  </label>
+                  <textarea
+                    id="adjust-reason-input"
+                    rows={2}
+                    maxLength={500}
+                    value={adjustReason}
+                    onChange={(e) => setAdjustReason(e.target.value)}
+                    placeholder="যেমন: ব্যাংক ট্রান্সফারে পেমেন্ট গৃহীত / ভুল ক্রেডিট সমন্বয়"
+                    className="xona-input text-sm resize-none"
+                  />
+                </div>
+
+                {parsedAdjustMinutes > 0 && selectedAdjustTenant && (
+                  <div className="rounded-xl border border-[#E9A426]/30 bg-[#E9A426]/[0.08] px-3.5 py-2.5 text-xs flex items-center justify-between">
+                    <span className="text-[#4C7169] dark:text-[#B9CFC9]">পরিবর্তন পর ব্যালান্স:</span>
+                    <span
+                      className={`font-mono font-bold tabular-nums ${
+                        previewAfterBalance < 0
+                          ? 'text-[#E4572E]'
+                          : 'text-[#06231E] dark:text-[#FAF6F0]'
+                      }`}
+                    >
+                      {formatEnNumber(currentTenantBalance)} → {formatEnNumber(previewAfterBalance)} মিনিট
+                    </span>
+                  </div>
+                )}
+
+                {adjustError && (
+                  <p className="text-xs text-[#E4572E]" role="alert">
+                    {adjustError}
+                  </p>
+                )}
+                {adjustSuccess && (
+                  <p className="inline-flex items-start gap-1.5 text-xs text-[#2FBF71]">
+                    <Check className="h-4 w-4 shrink-0 mt-0.5" strokeWidth={2.2} />
+                    <span>{adjustSuccess}</span>
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={adjustingBalance}
+                  className="xona-btn-primary w-full py-2.5 text-sm cursor-pointer"
+                >
+                  {adjustingBalance ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                      <span>আপডেট হচ্ছে...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Wallet className="h-4 w-4" strokeWidth={2} />
+                      <span>
+                        {adjustMode === 'grant' ? 'ম্যানুয়াল মিনিট যোগ করুন' : 'ম্যানুয়াল মিনিট কর্তন করুন'}
+                      </span>
+                    </>
+                  )}
+                </button>
+              </form>
+            )}
+          </section>
+        </aside>
+      </div>
+
+      {/* IMMUTABLE MANUAL BILLING AUDIT LEDGER */}
+      <section className="xona-glass p-6 sm:p-7 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
+          <div className="flex items-center gap-2.5">
+            <History className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={1.8} />
+            <div>
+              <h2 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                ম্যানুয়াল অডিট লগ
+              </h2>
+              <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                Super Admin-এর প্রতিটি ম্যানুয়াল অনুমোদন, প্রত্যাখ্যান ও মিনিট সমন্বয়ের স্থায়ী রেকর্ড
+              </p>
+            </div>
+          </div>
+          <span className="font-mono text-xs text-[#4C7169] dark:text-[#B9CFC9] tabular-nums">
+            সর্বশেষ {formatEnNumber(audits.length)}টি রেকর্ড
+          </span>
+        </div>
+
+        {loadingAudits ? (
+          <div className="space-y-2.5">
+            <div className="h-16 rounded-xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+            <div className="h-16 rounded-xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+          </div>
+        ) : audits.length === 0 ? (
+          <div className="py-8 text-center text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+            এখনো কোনো ম্যানুয়াল বিলিং অ্যাকশন নেওয়া হয়নি।
+          </div>
+        ) : (
+          <div className="divide-y divide-[#0E6B5C]/10 dark:divide-[#FAF6F0]/10">
+            {audits.map((item) => {
+              const actionMeta = getAuditActionMeta(item.actionType);
+              return (
+                <div
+                  key={item.auditId}
+                  className="py-4 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-mono text-[11px] font-semibold text-[#D99117] dark:text-[#E9A426] border border-[#E9A426]/40 rounded-md px-1.5 py-0.5">
+                        ম্যানুয়াল
+                      </span>
+                      <span className="font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                        {actionMeta.label}
+                      </span>
+                      {item.orderId && (
+                        <>
+                          <span aria-hidden="true" className="text-[#4C7169]">·</span>
+                          <span className="font-mono text-[#0E6B5C] dark:text-[#E9A426]">
+                            {item.orderId}
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    <p className="text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                      {item.tenantName}{' '}
+                      <span className="font-normal text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                        — {item.reason}
+                      </span>
+                    </p>
+
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                      <span className="inline-flex items-center gap-1">
+                        <UserCheck className="h-3.5 w-3.5" strokeWidth={1.8} />
+                        <span>{item.actorEmail}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-mono">
+                        <Clock className="h-3.5 w-3.5" strokeWidth={1.8} />
+                        <span>{formatEnDateTime(item.createdAt)}</span>
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="md:text-right shrink-0 font-mono tabular-nums space-y-0.5">
+                    <p
+                      className={`text-sm font-bold ${
+                        item.deltaMinutes > 0
+                          ? 'text-[#2FBF71]'
+                          : item.deltaMinutes < 0
+                            ? 'text-[#E4572E]'
+                            : 'text-[#5A7B74] dark:text-[#B9CFC9]'
+                      }`}
+                    >
+                      {item.deltaMinutes > 0
+                        ? `+${formatEnNumber(item.deltaMinutes)} মিনিট`
+                        : item.deltaMinutes < 0
+                          ? `${formatEnNumber(item.deltaMinutes)} মিনিট`
+                          : '0 মিনিট'}
+                    </p>
+                    <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                      {formatEnNumber(item.balanceBefore)} → {formatEnNumber(item.balanceAfter)} মিনিট
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Pending Order Manual Approve / Reject Modal */}
+      {reviewAction && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#06231E]/75 backdrop-blur-sm p-4"
+          onClick={() => !submittingReview && setReviewAction(null)}
+        >
+          <form
+            onSubmit={handleConfirmReview}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-[22px] border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/16 bg-[#FAF6F0] dark:bg-[#0A2E27] p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="font-mono text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+                  {reviewAction.order.orderId} · ম্যানুয়াল সিদ্ধান্ত
+                </span>
+                <h3 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  {reviewAction.mode === 'approve'
+                    ? 'অর্ডার ম্যানুয়াল অনুমোদন করুন'
+                    : 'অর্ডার প্রত্যাখ্যান করুন'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={submittingReview}
+                onClick={() => setReviewAction(null)}
+                aria-label="বন্ধ করুন"
+                className="rounded-full p-1.5 text-[#4C7169] hover:bg-[#0E6B5C]/10 dark:text-[#B9CFC9] cursor-pointer"
+              >
+                <X className="h-4 w-4" strokeWidth={2} />
+              </button>
+            </div>
+
+            <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.05] dark:bg-[#06231E]/65 p-3.5 text-xs space-y-1">
+              <p className="font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                {reviewAction.order.tenantName || tenantMap.get(reviewAction.order.tenantId)?.businessName || 'ব্যবসা'}
+              </p>
+              <p className="font-mono text-[#355952] dark:text-[#B9CFC9]">
+                {reviewAction.order.planSnapshot.name} · {formatBdt(reviewAction.order.amountBdt)} ·{' '}
+                {formatEnNumber(reviewAction.order.planSnapshot.totalMinutes)} মিনিট
+              </p>
+              {reviewAction.order.tenantTrxNote && (
+                <p className="font-mono text-[#0E6B5C] dark:text-[#E9A426]">
+                  কাস্টমারের TrxID নোট: {reviewAction.order.tenantTrxNote}
+                </p>
+              )}
+            </div>
+
+            {reviewAction.mode === 'approve' && (
+              <div className="flex items-start gap-2 rounded-xl border border-[#E9A426]/35 bg-[#E9A426]/10 px-3.5 py-2.5 text-xs text-[#6B4A08] dark:text-[#F6D383]">
+                <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" strokeWidth={1.9} />
+                <span>
+                  অনুমোদন করলে সাথে সাথে ব্যবসার ব্যালান্সে{' '}
+                  <strong className="font-mono">
+                    {formatEnNumber(reviewAction.order.planSnapshot.totalMinutes)} মিনিট
+                  </strong>{' '}
+                  যোগ হবে এবং অডিট লগ তৈরি হবে।
+                </span>
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor="manual-review-note"
+                className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+              >
+                কারণ / ভেরিফিকেশন নোট (বাধ্যতামূলক) *
+              </label>
+              <textarea
+                id="manual-review-note"
+                rows={3}
+                maxLength={500}
+                value={reviewNote}
+                onChange={(e) => setReviewNote(e.target.value)}
+                placeholder={
+                  reviewAction.mode === 'approve'
+                    ? 'যেমন: bKash TrxID যাচাই করে ম্যানুয়ালি অনুমোদন করা হলো'
+                    : 'যেমন: প্রদত্ত TrxID মেলেনি / পেমেন্ট পাওয়া যায়নি'
+                }
+                className="xona-input text-sm resize-none"
+              />
+            </div>
+
+            {reviewError && (
+              <p className="text-xs text-[#E4572E]" role="alert">
+                {reviewError}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={submittingReview}
+                onClick={() => setReviewAction(null)}
+                className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="submit"
+                disabled={submittingReview}
+                className={`inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-xs font-bold cursor-pointer disabled:opacity-60 ${
+                  reviewAction.mode === 'approve'
+                    ? 'bg-[#0E6B5C] text-[#FAF6F0] hover:brightness-110'
+                    : 'bg-[#E4572E] text-white hover:brightness-110'
+                }`}
+              >
+                {submittingReview ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
+                    <span>সংরক্ষণ হচ্ছে...</span>
+                  </>
+                ) : reviewAction.mode === 'approve' ? (
+                  <>
+                    <CheckCircle2 className="h-3.5 w-3.5 text-[#E9A426]" strokeWidth={2} />
+                    <span>নিশ্চিত অনুমোদন</span>
+                  </>
+                ) : (
+                  <>
+                    <XCircle className="h-3.5 w-3.5" strokeWidth={2} />
+                    <span>নিশ্চিত প্রত্যাখ্যান</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

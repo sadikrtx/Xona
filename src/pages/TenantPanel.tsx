@@ -1,67 +1,518 @@
-import { useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  AlertTriangle,
   ArrowUpRight,
   BarChart3,
   BookOpen,
+  Check,
+  ChevronDown,
   History,
   LayoutDashboard,
   LogOut,
+  Megaphone,
   MoreHorizontal,
   Phone,
   Radio,
   Settings,
+  ShieldAlert,
   Users,
   Wallet,
   X,
 } from 'lucide-react';
-import { BrandWordmark } from '../components/BrandWordmark';
 import {
-  BillingScene,
-  ReportsScene,
-  StaffScene,
-} from '../components/PanelEmptyScenes';
+  collection,
+  doc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { BrandWordmark } from '../components/BrandWordmark';
+import { ReportsScene } from '../components/PanelEmptyScenes';
+import { TenantBillingTab } from '../components/billing/TenantBillingTab';
 import { TenantLiveCallTab } from '../components/call/TenantLiveCallTab';
+import { CampaignControlRoomTab } from '../components/campaigns/CampaignControlRoomTab';
 import { CallHistoryTabView } from '../components/history/CallHistoryTabView';
 import { KnowledgeTabView } from '../components/knowledge/KnowledgeTabView';
+import { IncomingCallOverlay } from '../components/staff/IncomingCallOverlay';
+import { StaffBoardTabView } from '../components/staff/StaffBoardTabView';
 import { TenantDashboardBento } from '../components/TenantDashboardBento';
 import { TenantSettingsView } from '../components/TenantSettingsView';
 import { WidgetSetupStudio } from '../components/widget/WidgetSetupStudio';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { useAuth } from '../contexts/AuthContext';
-import { getPlanLabel, toBanglaNumber, type TenantTabId } from '../types/xona';
+import { formatEnNumber, LOW_BALANCE_THRESHOLD_MINUTES } from '../lib/billingUtils';
+import { db } from '../lib/firebase';
+import { isSipSoftphoneReady } from '../lib/sipUtils';
+import {
+  answerIncomingCallTx,
+  declineIncomingCallTx,
+  endAnsweredCallTx,
+  getEffectivePresence,
+  getTimestampMs,
+  INCOMING_RING_TIMEOUT_MS,
+  PRESENCE_HEARTBEAT_INTERVAL_MS,
+  releaseAnsweredCallLockTx,
+  shouldShowIncomingPopup,
+  timeoutIncomingCallTx,
+} from '../lib/staffUtils';
+import {
+  getPlanLabel,
+  toBanglaNumber,
+  type IncomingCallRecord,
+  type SipSettingsRecord,
+  type StaffAvailability,
+  type StaffMemberRecord,
+  type TenantTabId,
+} from '../types/xona';
 
 const TENANT_TABS: {
   id: TenantTabId;
   label: string;
   mobileLabel: string;
   icon: typeof LayoutDashboard;
+  ownerOnly?: boolean;
 }[] = [
   { id: 'dashboard', label: 'ড্যাশবোর্ড', mobileLabel: 'ড্যাশবোর্ড', icon: LayoutDashboard },
   { id: 'live-calls', label: 'লাইভ কল', mobileLabel: 'লাইভ কল', icon: Radio },
   { id: 'call-history', label: 'কল হিস্ট্রি', mobileLabel: 'হিস্ট্রি', icon: History },
-  { id: 'knowledge', label: 'জ্ঞান', mobileLabel: 'জ্ঞান', icon: BookOpen },
+  { id: 'campaigns', label: 'ক্যাম্পেইন', mobileLabel: 'ক্যাম্পেইন', icon: Megaphone, ownerOnly: true },
+  { id: 'knowledge', label: 'জ্ঞান', mobileLabel: 'জ্ঞান', icon: BookOpen, ownerOnly: true },
   { id: 'staff', label: 'স্টাফ', mobileLabel: 'স্টাফ', icon: Users },
-  { id: 'numbers', label: 'নাম্বার', mobileLabel: 'নাম্বার', icon: Phone },
-  { id: 'billing', label: 'বিলিং', mobileLabel: 'বিলিং', icon: Wallet },
-  { id: 'reports', label: 'রিপোর্ট', mobileLabel: 'রিপোর্ট', icon: BarChart3 },
-  { id: 'settings', label: 'সেটিংস', mobileLabel: 'সেটিংস', icon: Settings },
+  { id: 'numbers', label: 'নাম্বার', mobileLabel: 'নাম্বার', icon: Phone, ownerOnly: true },
+  { id: 'billing', label: 'বিলিং', mobileLabel: 'বিলিং', icon: Wallet, ownerOnly: true },
+  { id: 'reports', label: 'রিপোর্ট', mobileLabel: 'রিপোর্ট', icon: BarChart3, ownerOnly: true },
+  { id: 'settings', label: 'সেটিংস', mobileLabel: 'সেটিংস', icon: Settings, ownerOnly: true },
 ];
 
-const PRIMARY_MOBILE_IDS: TenantTabId[] = ['dashboard', 'live-calls', 'call-history', 'knowledge'];
+const OWNER_PRIMARY_MOBILE_IDS: TenantTabId[] = [
+  'dashboard',
+  'live-calls',
+  'call-history',
+  'knowledge',
+];
+
+const STAFF_ALLOWED_TABS: TenantTabId[] = [
+  'dashboard',
+  'live-calls',
+  'call-history',
+  'staff',
+];
+
+const AVAILABILITY_OPTIONS: {
+  value: StaffAvailability;
+  label: string;
+  dotClass: string;
+}[] = [
+  { value: 'available', label: 'উপলব্ধ', dotClass: 'bg-[#2FBF71]' },
+  { value: 'busy', label: 'ব্যস্ত', dotClass: 'bg-[#E4572E]' },
+  { value: 'away', label: 'দূরে', dotClass: 'bg-[#F59E0B]' },
+];
 
 export function TenantPanel() {
   const { tab } = useParams<{ tab?: string }>();
   const navigate = useNavigate();
-  const { tenant, isSuperAdmin, logOut } = useAuth();
-  const [moreDrawerOpen, setMoreDrawerOpen] = useState(false);
+  const { user, tenant, userLink, staffProfile, isStaff, isSuperAdmin, logOut } = useAuth();
 
-  const activeTab: TenantTabId = TENANT_TABS.some((t) => t.id === tab)
-    ? (tab as TenantTabId)
-    : 'dashboard';
+  const [moreDrawerOpen, setMoreDrawerOpen] = useState(false);
+  const [availMenuOpen, setAvailMenuOpen] = useState(false);
+  const [updatingAvail, setUpdatingAvail] = useState(false);
+
+  // Live Staff + Incoming Call Queue
+  const [staffList, setStaffList] = useState<StaffMemberRecord[]>([]);
+  const [loadingStaff, setLoadingStaff] = useState(true);
+  const [incomingCalls, setIncomingCalls] = useState<IncomingCallRecord[]>([]);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  // 096 SIP Settings (private per-tenant credential doc) + Dialer prefill trigger
+  const [sipSettings, setSipSettings] = useState<SipSettingsRecord | null>(null);
+  const [loadingSip, setLoadingSip] = useState(true);
+  const [prefillDial, setPrefillDial] = useState<{
+    phone: string;
+    name?: string | null;
+    nonce: number;
+  } | null>(null);
+
+  // Call lock action states
+  const [answeringCall, setAnsweringCall] = useState(false);
+  const [decliningCall, setDecliningCall] = useState(false);
+  const [endingCall, setEndingCall] = useState(false);
+  const [pendingCallbackCount, setPendingCallbackCount] = useState(0);
+  const [panelToast, setPanelToast] = useState<string | null>(null);
+
+  const lastPopupCallIdRef = useRef<string | null>(null);
+  const timeoutHandledIdsRef = useRef<Set<string>>(new Set());
+  const prevMyActiveCallRef = useRef<IncomingCallRecord | null>(null);
+  const endingLocallyRef = useRef(false);
+  const micReleasingRef = useRef(false);
+
+  const showToast = (msg: string) => {
+    setPanelToast(msg);
+    window.setTimeout(() => {
+      setPanelToast((prev) => (prev === msg ? null : prev));
+    }, 3800);
+  };
+
+  const tenantId = tenant?.tenantId ?? '';
+
+  // Clock tick every 5s to keep 60s presence & 45s ring expiration accurate
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 5000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Subscribe to tenants/{tenantId}/staff
+  useEffect(() => {
+    if (!tenantId) {
+      setStaffList([]);
+      setLoadingStaff(false);
+      return;
+    }
+
+    setLoadingStaff(true);
+    const unsubscribe = onSnapshot(
+      collection(db, 'tenants', tenantId, 'staff'),
+      (snapshot) => {
+        const list = snapshot.docs.map((d) => d.data() as StaffMemberRecord);
+        setStaffList(list);
+        setLoadingStaff(false);
+      },
+      (err) => {
+        console.warn('Staff listener warning:', err);
+        setLoadingStaff(false);
+      },
+    );
+
+    return () => unsubscribe();
+  }, [tenantId]);
+
+  // Subscribe to tenants/{tenantId}/incomingCalls
+  useEffect(() => {
+    if (!tenantId) {
+      setIncomingCalls([]);
+      return;
+    }
+
+    const callsQuery = query(
+      collection(db, 'tenants', tenantId, 'incomingCalls'),
+      orderBy('createdAt', 'desc'),
+      limit(25),
+    );
+
+    const unsubscribe = onSnapshot(
+      callsQuery,
+      (snapshot) => {
+        const list = snapshot.docs.map((d) => ({
+          id: d.id,
+          tenantId,
+          ...(d.data() as Omit<IncomingCallRecord, 'id' | 'tenantId'>),
+        }));
+        setIncomingCalls(list);
+      },
+      (err) => {
+        console.warn('Incoming calls listener warning:', err);
+      },
+    );
+
+    return () => unsubscribe();
+  }, [tenantId]);
+
+  // Subscribe to tenants/{tenantId}/private/sipSettings (owner & active staff only; never logged)
+  useEffect(() => {
+    if (!tenantId) {
+      setSipSettings(null);
+      setLoadingSip(false);
+      return;
+    }
+
+    setLoadingSip(true);
+    const unsubSip = onSnapshot(
+      doc(db, 'tenants', tenantId, 'private', 'sipSettings'),
+      (snap) => {
+        if (snap.exists()) {
+          setSipSettings(snap.data() as SipSettingsRecord);
+        } else {
+          setSipSettings(null);
+        }
+        setLoadingSip(false);
+      },
+      () => {
+        setSipSettings(null);
+        setLoadingSip(false);
+      },
+    );
+
+    return () => unsubSip();
+  }, [tenantId]);
+
+  // Subscribe to pending callbackTickets count for Dashboard hero status line
+  useEffect(() => {
+    if (!tenantId) {
+      setPendingCallbackCount(0);
+      return;
+    }
+
+    const q = query(
+      collection(db, 'tenants', tenantId, 'callbackTickets'),
+      where('status', '==', 'pending'),
+      limit(50),
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => setPendingCallbackCount(snap.size),
+      () => setPendingCallbackCount(0),
+    );
+
+    return () => unsub();
+  }, [tenantId]);
+
+  // 20-second presence heartbeat while panel is open & active
+  useEffect(() => {
+    if (!tenantId || !user?.uid || !staffProfile || !staffProfile.active) return;
+
+    const myStaffRef = doc(db, 'tenants', tenantId, 'staff', user.uid);
+    const sendHeartbeat = () => {
+      void updateDoc(myStaffRef, {
+        lastSeenAt: serverTimestamp(),
+      }).catch((err) => {
+        console.warn('Presence heartbeat warning:', err);
+      });
+    };
+
+    sendHeartbeat();
+    const id = window.setInterval(sendHeartbeat, PRESENCE_HEARTBEAT_INTERVAL_MS);
+    return () => window.clearInterval(id);
+  }, [staffProfile?.active, tenantId, user?.uid]);
+
+  // Active answered call currently held by me
+  const myActiveCall = useMemo(() => {
+    if (!user?.uid) return null;
+    return (
+      incomingCalls.find(
+        (c) => c.status === 'answered' && c.answeredBy === user.uid,
+      ) ?? null
+    );
+  }, [incomingCalls, user?.uid]);
+
+  // Ringing call eligible to pop up for me
+  const activeRingingCall = useMemo(() => {
+    if (!staffProfile) return null;
+    return (
+      incomingCalls.find((call) =>
+        shouldShowIncomingPopup(call, staffProfile, myActiveCall !== null, nowTick),
+      ) ?? null
+    );
+  }, [incomingCalls, myActiveCall, nowTick, staffProfile]);
+
+  // Handle customer ending call first: free staff busy status cleanly + toast
+  useEffect(() => {
+    const prev = prevMyActiveCallRef.current;
+    prevMyActiveCallRef.current = myActiveCall;
+
+    if (!prev || myActiveCall) return;
+    if (endingLocallyRef.current || micReleasingRef.current) return;
+    if (!tenantId || !user?.uid) return;
+
+    const latestDoc = incomingCalls.find((c) => c.id === prev.id);
+    if (latestDoc && (latestDoc.status === 'ended' || latestDoc.status === 'missed')) {
+      showToast('কাস্টমার কলটি কেটেছেন');
+      if (staffProfile?.active) {
+        void updateDoc(doc(db, 'tenants', tenantId, 'staff', user.uid), {
+          availability: 'available',
+          lastSeenAt: serverTimestamp(),
+        }).catch(() => undefined);
+      }
+    }
+  }, [incomingCalls, myActiveCall, staffProfile?.active, tenantId, user?.uid]);
+
+  // Notify loser immediately with "কলটি {name} ধরেছেন" when a ringing call is won by someone else
+  useEffect(() => {
+    if (activeRingingCall) {
+      lastPopupCallIdRef.current = activeRingingCall.id;
+      return;
+    }
+
+    const prevId = lastPopupCallIdRef.current;
+    if (!prevId || !user?.uid) return;
+
+    const prevCall = incomingCalls.find((c) => c.id === prevId);
+    if (!prevCall) {
+      lastPopupCallIdRef.current = null;
+      return;
+    }
+
+    if (prevCall.status !== 'ringing') {
+      lastPopupCallIdRef.current = null;
+      if (prevCall.status === 'answered' && prevCall.answeredBy && prevCall.answeredBy !== user.uid) {
+        const winnerName = prevCall.answeredByName?.trim() || 'অন্য স্টাফ';
+        showToast(`কলটি ${winnerName} ধরেছেন`);
+      }
+    }
+  }, [activeRingingCall, incomingCalls, user?.uid]);
+
+  // 45-second timeout -> auto mark unanswered ringing call as missed
+  useEffect(() => {
+    if (!tenantId) return;
+
+    const timers: number[] = [];
+    for (const call of incomingCalls) {
+      if (call.status !== 'ringing') continue;
+      if (timeoutHandledIdsRef.current.has(call.id)) continue;
+
+      const createdMs = getTimestampMs(call.createdAt);
+      if (createdMs <= 0) continue;
+
+      const msLeft = Math.max(0, createdMs + INCOMING_RING_TIMEOUT_MS - Date.now());
+      const timerId = window.setTimeout(() => {
+        if (timeoutHandledIdsRef.current.has(call.id)) return;
+        timeoutHandledIdsRef.current.add(call.id);
+        void timeoutIncomingCallTx(db, tenantId, call.id).catch((err) => {
+          console.warn('Could not mark timed-out call as missed:', err);
+          timeoutHandledIdsRef.current.delete(call.id);
+        });
+      }, msLeft);
+      timers.push(timerId);
+    }
+
+    return () => {
+      for (const id of timers) window.clearTimeout(id);
+    };
+  }, [incomingCalls, tenantId]);
+
+  const handleSetAvailability = async (nextAvail: StaffAvailability) => {
+    if (!tenantId || !user?.uid || !staffProfile || !staffProfile.active || updatingAvail) {
+      return;
+    }
+    if (myActiveCall) {
+      setAvailMenuOpen(false);
+      return;
+    }
+    setAvailMenuOpen(false);
+    setUpdatingAvail(true);
+    try {
+      await updateDoc(doc(db, 'tenants', tenantId, 'staff', user.uid), {
+        availability: nextAvail,
+        lastSeenAt: serverTimestamp(),
+      });
+    } catch (err) {
+      console.warn('Could not update availability:', err);
+      showToast('উপস্থিতি আপডেট করা যায়নি');
+    } finally {
+      setUpdatingAvail(false);
+    }
+  };
+
+  const handleAnswerIncoming = async (call: IncomingCallRecord) => {
+    if (!tenantId || !user?.uid || answeringCall) return;
+    setAnsweringCall(true);
+    try {
+      const myName =
+        staffProfile?.name || userLink?.name || tenant?.ownerName || user.email || 'স্টাফ';
+      const result = await answerIncomingCallTx(db, tenantId, call.id, user.uid, myName);
+      if (!result.won) {
+        if (result.status === 'answered') {
+          showToast(`কলটি ${result.answeredByName || 'অন্য স্টাফ'} ধরেছেন`);
+        } else if (result.status === 'missed') {
+          showToast('কলটি মিস হয়েছে');
+        }
+      }
+    } catch (err) {
+      console.error('Answer call lock transaction error:', err);
+      showToast('কলটি ধরা যায়নি। আবার চেষ্টা করুন।');
+    } finally {
+      setAnsweringCall(false);
+    }
+  };
+
+  const handleDeclineIncoming = async (call: IncomingCallRecord) => {
+    if (!tenantId || !user?.uid || decliningCall) return;
+    setDecliningCall(true);
+    lastPopupCallIdRef.current = null;
+    try {
+      await declineIncomingCallTx(db, tenantId, call.id, user.uid, staffList, Date.now());
+    } catch (err) {
+      console.error('Decline call transaction error:', err);
+      showToast('কল কাটতে সমস্যা হয়েছে');
+    } finally {
+      setDecliningCall(false);
+    }
+  };
+
+  const handleEndAnsweredCall = async (call: IncomingCallRecord, durationSeconds: number) => {
+    if (!tenantId || !user?.uid || endingCall) return;
+    setEndingCall(true);
+    endingLocallyRef.current = true;
+    try {
+      await endAnsweredCallTx(db, tenantId, call.id, user.uid, durationSeconds);
+      showToast('কল শেষ হয়েছে — আপনি এখন উপলব্ধ');
+    } catch (err) {
+      console.error('End call transaction error:', err);
+      showToast('কল শেষ করতে সমস্যা হয়েছে');
+    } finally {
+      setEndingCall(false);
+      window.setTimeout(() => {
+        endingLocallyRef.current = false;
+      }, 600);
+    }
+  };
+
+  const handleMicDeniedReleaseLock = async (call: IncomingCallRecord) => {
+    if (!tenantId || !user?.uid || micReleasingRef.current) return;
+    micReleasingRef.current = true;
+    try {
+      const res = await releaseAnsweredCallLockTx(
+        db,
+        tenantId,
+        call.id,
+        user.uid,
+        staffList,
+        Date.now(),
+      );
+      showToast(
+        res.markedMissed
+          ? 'মাইক্রোফোনের অনুমতি না পাওয়ায় কলটি মিসড হয়েছে'
+          : 'মাইক্রোফোন অনুমতি না পাওয়ায় কলটি রিং গ্রুপে ছেড়ে দেওয়া হয়েছে',
+      );
+    } catch (err) {
+      console.warn('Could not release call lock after mic denied:', err);
+      showToast('মাইক্রোফোনের অনুমতি মেলেনি');
+    } finally {
+      window.setTimeout(() => {
+        micReleasingRef.current = false;
+      }, 600);
+    }
+  };
+
+  // Strict role filtering for tabs and URL routes
+  const visibleTabs = useMemo(() => {
+    if (isStaff) {
+      return TENANT_TABS.filter((t) => STAFF_ALLOWED_TABS.includes(t.id));
+    }
+    return TENANT_TABS;
+  }, [isStaff]);
+
+  const requestedTabValid = TENANT_TABS.some((t) => t.id === tab);
+  const isStaffRestrictedRoute =
+    isStaff && Boolean(tab) && !STAFF_ALLOWED_TABS.includes(tab as TenantTabId);
+
+  if (isStaffRestrictedRoute) {
+    return <Navigate to="/app" replace />;
+  }
+
+  const activeTab: TenantTabId =
+    requestedTabValid && visibleTabs.some((t) => t.id === tab)
+      ? (tab as TenantTabId)
+      : 'dashboard';
 
   const selectTab = (next: TenantTabId) => {
+    if (isStaff && !STAFF_ALLOWED_TABS.includes(next)) {
+      return;
+    }
     setMoreDrawerOpen(false);
     navigate(next === 'dashboard' ? '/app' : `/app/${next}`);
   };
@@ -75,10 +526,14 @@ export function TenantPanel() {
   const businessName = tenant?.businessName || 'আপনার ব্যবসা';
   const businessInitial = Array.from(businessName.trim())[0] || 'X';
   const minutesBalance = tenant?.minutesBalance ?? 0;
-  const activeTabObj = TENANT_TABS.find((t) => t.id === activeTab) ?? TENANT_TABS[0];
+  const activeTabObj = visibleTabs.find((t) => t.id === activeTab) ?? visibleTabs[0];
 
-  const primaryMobileTabs = TENANT_TABS.filter((t) => PRIMARY_MOBILE_IDS.includes(t.id));
-  const secondaryMobileTabs = TENANT_TABS.filter((t) => !PRIMARY_MOBILE_IDS.includes(t.id));
+  const primaryMobileTabs = isStaff
+    ? visibleTabs
+    : visibleTabs.filter((t) => OWNER_PRIMARY_MOBILE_IDS.includes(t.id));
+  const secondaryMobileTabs = isStaff
+    ? []
+    : visibleTabs.filter((t) => !OWNER_PRIMARY_MOBILE_IDS.includes(t.id));
   const isSecondaryActive = secondaryMobileTabs.some((t) => t.id === activeTab);
 
   // Mini circular gauge math for sidebar bottom (r = 16 -> circ ≈ 100.53)
@@ -87,6 +542,27 @@ export function TenantPanel() {
   const miniCap = tenant?.plan === 'business' ? 5000 : tenant?.plan === 'growth' ? 1500 : 500;
   const miniRatio = Math.min(Math.max(minutesBalance / miniCap, 0), 1);
   const miniOffset = miniCirc * (1 - miniRatio);
+
+  // Live staff presence counts for dashboard hero
+  const { onlineStaffCount, totalStaffCount } = useMemo(() => {
+    let online = 0;
+    for (const s of staffList) {
+      if (getEffectivePresence(s, nowTick).isOnline) {
+        online += 1;
+      }
+    }
+    return {
+      onlineStaffCount: online,
+      totalStaffCount: staffList.length,
+    };
+  }, [nowTick, staffList]);
+
+  const effectiveAvailability: StaffAvailability = myActiveCall
+    ? 'busy'
+    : staffProfile?.availability || 'available';
+  const currentAvailMeta =
+    AVAILABILITY_OPTIONS.find((opt) => opt.value === effectiveAvailability) ??
+    AVAILABILITY_OPTIONS[0];
 
   return (
     <div className="min-h-screen bg-[#FAF6F0] text-[#06231E] dark:bg-[#06231E] dark:text-[#FAF6F0] flex">
@@ -102,7 +578,7 @@ export function TenantPanel() {
           </Link>
         </div>
 
-        {/* Business Identity with Avatar Initial in Marigold Ring */}
+        {/* Business / Staff Identity with Avatar Initial in Marigold Ring */}
         <div className="px-4 pt-4 pb-2 shrink-0">
           <div className="flex items-center gap-3 rounded-2xl bg-[#0E6B5C]/[0.06] dark:bg-[#06231E]/65 border border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 px-3.5 py-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-2 border-[#E9A426] bg-[#0E6B5C]/15 dark:bg-[#0E6B5C]/45 font-serif-bn text-base font-bold text-[#06231E] dark:text-[#FAF6F0] shadow-[0_0_16px_-4px_rgba(233,164,38,0.55)]">
@@ -113,7 +589,11 @@ export function TenantPanel() {
                 {businessName}
               </p>
               <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] truncate">
-                {tenant ? `${getPlanLabel(tenant.plan)} প্ল্যান` : 'টেন্যান্ট প্যানেল'}
+                {isStaff
+                  ? `স্টাফ · Ext ${staffProfile?.extension ?? '—'}`
+                  : tenant
+                    ? `${getPlanLabel(tenant.plan)} প্ল্যান`
+                    : 'টেন্যান্ট প্যানেল'}
               </p>
             </div>
           </div>
@@ -124,7 +604,7 @@ export function TenantPanel() {
           className="flex-1 overflow-y-auto px-3 py-3 space-y-1"
           aria-label="টেন্যান্ট নেভিগেশন"
         >
-          {TENANT_TABS.map((item) => {
+          {visibleTabs.map((item) => {
             const Icon = item.icon;
             const isActive = item.id === activeTab;
             return (
@@ -156,9 +636,9 @@ export function TenantPanel() {
           })}
         </nav>
 
-        {/* Pinned Bottom Area: Minute Balance Mini-Gauge + Super Admin switch + Sign Out */}
+        {/* Pinned Bottom Area: Owner Minute Balance Mini-Gauge + Super Admin switch + Sign Out */}
         <div className="p-3.5 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 space-y-2.5 shrink-0">
-          {isSuperAdmin && (
+          {isSuperAdmin && !isStaff && (
             <Link
               to="/admin"
               className="flex items-center justify-between rounded-xl px-3 py-2 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/10 dark:hover:bg-[#FAF6F0]/5 transition-colors"
@@ -168,54 +648,58 @@ export function TenantPanel() {
             </Link>
           )}
 
-          {/* Minute Balance Mini-Gauge */}
-          <button
-            type="button"
-            onClick={() => selectTab('billing')}
-            className="w-full flex items-center justify-between gap-3 rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/75 dark:bg-[#06231E]/75 px-3.5 py-2.5 text-left transition-colors hover:border-[#E9A426]/55 cursor-pointer"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="relative h-10 w-10 flex items-center justify-center shrink-0">
-                <svg viewBox="0 0 40 40" className="h-10 w-10 -rotate-90" aria-hidden="true">
-                  <circle
-                    cx="20"
-                    cy="20"
-                    r={miniRadius}
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="3.5"
-                    className="text-[#0E6B5C]/15 dark:text-[#FAF6F0]/14"
-                  />
-                  {minutesBalance > 0 && (
+          {!isStaff && (
+            <button
+              type="button"
+              onClick={() => selectTab('billing')}
+              className="w-full flex items-center justify-between gap-3 rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/75 dark:bg-[#06231E]/75 px-3.5 py-2.5 text-left transition-colors hover:border-[#E9A426]/55 cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="relative h-10 w-10 flex items-center justify-center shrink-0">
+                  <svg viewBox="0 0 40 40" className="h-10 w-10 -rotate-90" aria-hidden="true">
                     <circle
                       cx="20"
                       cy="20"
                       r={miniRadius}
                       fill="none"
-                      stroke="#E9A426"
+                      stroke="currentColor"
                       strokeWidth="3.5"
-                      strokeLinecap="round"
-                      strokeDasharray={miniCirc}
-                      strokeDashoffset={miniOffset}
+                      className="text-[#0E6B5C]/15 dark:text-[#FAF6F0]/14"
                     />
-                  )}
-                </svg>
-                <Wallet
-                  className="absolute h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]"
-                  strokeWidth={1.9}
-                />
+                    {minutesBalance > 0 && (
+                      <circle
+                        cx="20"
+                        cy="20"
+                        r={miniRadius}
+                        fill="none"
+                        stroke="#E9A426"
+                        strokeWidth="3.5"
+                        strokeLinecap="round"
+                        strokeDasharray={miniCirc}
+                        strokeDashoffset={miniOffset}
+                      />
+                    )}
+                  </svg>
+                  <Wallet
+                    className="absolute h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]"
+                    strokeWidth={1.9}
+                  />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums leading-tight">
+                    {toBanglaNumber(minutesBalance)} মিনিট
+                  </p>
+                  <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] truncate">
+                    ব্যালান্স বাকি
+                  </p>
+                </div>
               </div>
-              <div className="min-w-0">
-                <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums leading-tight">
-                  {toBanglaNumber(minutesBalance)} মিনিট
-                </p>
-                <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] truncate">
-                  ব্যালান্স বাকি
-                </p>
-              </div>
-            </div>
-            <ArrowUpRight className="h-3.5 w-3.5 text-[#4C7169] dark:text-[#B9CFC9] shrink-0" strokeWidth={2} />
-          </button>
+              <ArrowUpRight
+                className="h-3.5 w-3.5 text-[#4C7169] dark:text-[#B9CFC9] shrink-0"
+                strokeWidth={2}
+              />
+            </button>
+          )}
 
           {/* Sign-out at the very bottom */}
           <button
@@ -231,8 +715,8 @@ export function TenantPanel() {
 
       {/* MAIN COLUMN */}
       <div className="flex-1 flex flex-col min-w-0 lg:pl-[264px]">
-        {/* Top Bar (Mobile: Wordmark + Business Name + ThemeToggle; Desktop: Tab Title + ThemeToggle) */}
-        <header className="sticky top-0 z-20 h-16 sm:h-[72px] border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#FAF6F0]/88 dark:bg-[#06231E]/86 backdrop-blur-xl px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3">
+        {/* Top Bar */}
+        <header className="sticky top-0 z-20 h-16 sm:h-[72px] border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#FAF6F0]/88 dark:bg-[#06231E]/86 backdrop-blur-xl px-3.5 sm:px-6 lg:px-8 flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="lg:hidden shrink-0">
               <BrandWordmark className="text-xl" />
@@ -251,13 +735,128 @@ export function TenantPanel() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            {/* Live Staff Availability Header Toggle */}
+            {staffProfile && staffProfile.active && (
+              <div className="relative">
+                <button
+                  type="button"
+                  disabled={Boolean(myActiveCall) || updatingAvail}
+                  onClick={() => setAvailMenuOpen((prev) => !prev)}
+                  aria-expanded={availMenuOpen}
+                  aria-label="উপস্থিতি পরিবর্তন করুন"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/16 bg-[#FAF6F0]/80 dark:bg-[#0A2E27]/85 px-3 py-1.5 text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0] hover:border-[#E9A426] transition-colors cursor-pointer disabled:opacity-80"
+                >
+                  <span className={`h-2 w-2 rounded-full ${currentAvailMeta.dotClass}`} />
+                  <span>{currentAvailMeta.label}</span>
+                  {!myActiveCall && (
+                    <ChevronDown className="h-3.5 w-3.5 opacity-65" strokeWidth={2} />
+                  )}
+                </button>
+
+                <AnimatePresence>
+                  {availMenuOpen && !myActiveCall && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-30"
+                        onClick={() => setAvailMenuOpen(false)}
+                      />
+                      <motion.div
+                        initial={{ opacity: 0, y: 6, scale: 0.96 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: 4, scale: 0.96 }}
+                        transition={{ duration: 0.14 }}
+                        className="absolute right-0 mt-2 w-40 z-40 rounded-2xl border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 bg-[#FAF6F0] dark:bg-[#0A2E27] p-1.5 shadow-xl"
+                      >
+                        {AVAILABILITY_OPTIONS.map((opt) => {
+                          const selected = effectiveAvailability === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => void handleSetAvailability(opt.value)}
+                              className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                                selected
+                                  ? 'bg-[#E9A426]/16 text-[#06231E] dark:text-[#FAF6F0]'
+                                  : 'text-[#355952] dark:text-[#B9CFC9] hover:bg-[#0E6B5C]/[0.06] dark:hover:bg-[#FAF6F0]/[0.06]'
+                              }`}
+                            >
+                              <span className="inline-flex items-center gap-2">
+                                <span className={`h-2 w-2 rounded-full ${opt.dotClass}`} />
+                                <span>{opt.label}</span>
+                              </span>
+                              {selected && (
+                                <Check className="h-3.5 w-3.5 text-[#E9A426]" strokeWidth={2.4} />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </motion.div>
+                    </>
+                  )}
+                </AnimatePresence>
+              </div>
+            )}
+
             <ThemeToggle />
           </div>
         </header>
 
         {/* Main Viewport with Gentle Fade/Slide Page Transition */}
         <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 sm:py-8 pb-24 lg:pb-12 max-w-7xl w-full mx-auto">
+          {!isStaff && tenant && activeTab !== 'billing' && minutesBalance <= 0 && (
+            <div className="mb-5 rounded-2xl border border-[#E4572E]/45 bg-[#E4572E]/12 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-[#8F2407] dark:text-[#FCA58B]">
+              <div className="flex items-start gap-2.5">
+                <ShieldAlert className="h-5 w-5 shrink-0 text-[#E4572E] mt-0.5" strokeWidth={2} />
+                <div>
+                  <p className="font-bold">মিনিট শেষ — AI কল বন্ধ আছে</p>
+                  <p className="opacity-90">
+                    পুনরায় AI কল চালু করতে দ্রুত মিনিট রিচার্জ করুন।
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => selectTab('billing')}
+                className="inline-flex items-center justify-center gap-1.5 rounded-full bg-[#E4572E] text-white px-4 py-2 text-xs font-bold hover:brightness-110 cursor-pointer shrink-0"
+              >
+                <Wallet className="h-3.5 w-3.5" strokeWidth={2} />
+                <span>রিচার্জ করুন</span>
+              </button>
+            </div>
+          )}
+
+          {!isStaff &&
+            tenant &&
+            activeTab !== 'billing' &&
+            minutesBalance > 0 &&
+            minutesBalance < LOW_BALANCE_THRESHOLD_MINUTES && (
+              <div className="mb-5 rounded-2xl border border-[#E9A426]/50 bg-[#E9A426]/14 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-[#704A03] dark:text-[#FBE2A8]">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle
+                    className="h-5 w-5 shrink-0 text-[#D99117] dark:text-[#E9A426] mt-0.5"
+                    strokeWidth={2}
+                  />
+                  <div>
+                    <p className="font-bold">
+                      মিনিট ব্যালান্স কম ({formatEnNumber(minutesBalance)} মিনিট বাকি)
+                    </p>
+                    <p className="opacity-90">
+                      কল নিরবচ্ছিন্ন রাখতে ব্যালান্স শেষ হওয়ার আগেই রিচার্জ করুন।
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => selectTab('billing')}
+                  className="xona-btn-primary px-4 py-2 text-xs cursor-pointer shrink-0"
+                >
+                  <Wallet className="h-3.5 w-3.5" strokeWidth={2} />
+                  <span>রিচার্জ করুন</span>
+                </button>
+              </div>
+            )}
+
           <AnimatePresence mode="wait">
             <motion.div
               key={activeTab}
@@ -267,31 +866,77 @@ export function TenantPanel() {
               transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
             >
               {activeTab === 'dashboard' && (
-                <TenantDashboardBento tenant={tenant} onNavigateTab={selectTab} />
+                <TenantDashboardBento
+                  tenant={tenant}
+                  onNavigateTab={selectTab}
+                  isStaff={isStaff}
+                  onlineStaffCount={onlineStaffCount}
+                  totalStaffCount={totalStaffCount}
+                  pendingCallbackCount={pendingCallbackCount}
+                />
               )}
               {activeTab === 'live-calls' && (
-                <TenantLiveCallTab tenant={tenant} onNavigateTab={selectTab} />
+                <TenantLiveCallTab
+                  tenant={tenant}
+                  sipSettings={sipSettings}
+                  incomingCalls={incomingCalls}
+                  prefillDial={prefillDial}
+                  onClearPrefillDial={() => setPrefillDial(null)}
+                  onNavigateTab={selectTab}
+                  isStaff={isStaff}
+                />
               )}
               {activeTab === 'call-history' && (
-                <CallHistoryTabView tenant={tenant} onNavigateTab={selectTab} />
+                <CallHistoryTabView
+                  tenant={tenant}
+                  onNavigateTab={selectTab}
+                  isStaff={isStaff}
+                  canDialInApp={isSipSoftphoneReady(sipSettings).ready}
+                  onDialInApp={(phone, name) => {
+                    setPrefillDial({ phone, name, nonce: Date.now() });
+                    selectTab('live-calls');
+                  }}
+                />
               )}
-              {activeTab === 'knowledge' && <KnowledgeTabView tenant={tenant} />}
-              {activeTab === 'staff' && <StaffScene />}
-              {activeTab === 'numbers' && <WidgetSetupStudio tenant={tenant} />}
-              {activeTab === 'billing' && <BillingScene minutesBalance={minutesBalance} />}
-              {activeTab === 'reports' && <ReportsScene />}
-              {activeTab === 'settings' && <TenantSettingsView tenant={tenant} />}
+              {!isStaff && activeTab === 'campaigns' && (
+                <CampaignControlRoomTab
+                  tenant={tenant}
+                  sipSettings={sipSettings}
+                  onNavigateTab={selectTab}
+                />
+              )}
+              {!isStaff && activeTab === 'knowledge' && <KnowledgeTabView tenant={tenant} />}
+              {activeTab === 'staff' && (
+                <StaffBoardTabView
+                  tenant={tenant}
+                  staffList={staffList}
+                  loadingStaff={loadingStaff}
+                  isStaff={isStaff}
+                />
+              )}
+              {!isStaff && activeTab === 'numbers' && (
+                <WidgetSetupStudio
+                  tenant={tenant}
+                  sipSettings={sipSettings}
+                  loadingSip={loadingSip}
+                />
+              )}
+              {!isStaff && activeTab === 'billing' && (
+                <TenantBillingTab tenant={tenant} onNavigateTab={selectTab} />
+              )}
+              {!isStaff && activeTab === 'reports' && <ReportsScene />}
+              {!isStaff && activeTab === 'settings' && <TenantSettingsView tenant={tenant} />}
             </motion.div>
           </AnimatePresence>
         </main>
       </div>
 
-      {/* MOBILE BOTTOM BAR: ৫টা প্রধান ট্যাব (ড্যাশবোর্ড, লাইভ কল, হিস্ট্রি, জ্ঞান, আরও) */}
+      {/* MOBILE BOTTOM BAR */}
       <nav
         aria-label="মোবাইল নেভিগেশন"
         className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/96 dark:bg-[#0A2E27]/96 backdrop-blur-xl px-1 pt-1.5 pb-2"
       >
-        <div className="grid grid-cols-5 gap-0.5">
+        <div className={`grid ${isStaff ? 'grid-cols-4' : 'grid-cols-5'} gap-0.5`}>
           {primaryMobileTabs.map((item) => {
             const Icon = item.icon;
             const isActive = item.id === activeTab;
@@ -323,35 +968,37 @@ export function TenantPanel() {
             );
           })}
 
-          <button
-            type="button"
-            onClick={() => setMoreDrawerOpen(true)}
-            className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 px-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
-              isSecondaryActive || moreDrawerOpen
-                ? 'text-[#0E6B5C] dark:text-[#E9A426] font-semibold'
-                : 'text-[#4C7169] dark:text-[#B9CFC9]'
-            }`}
-          >
-            <MoreHorizontal
-              className={`h-5 w-5 shrink-0 ${
-                isSecondaryActive || moreDrawerOpen ? 'text-[#E9A426]' : ''
+          {!isStaff && (
+            <button
+              type="button"
+              onClick={() => setMoreDrawerOpen(true)}
+              className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 px-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                isSecondaryActive || moreDrawerOpen
+                  ? 'text-[#0E6B5C] dark:text-[#E9A426] font-semibold'
+                  : 'text-[#4C7169] dark:text-[#B9CFC9]'
               }`}
-              strokeWidth={1.9}
-            />
-            <span className="leading-tight">আরও</span>
-            <span
-              aria-hidden="true"
-              className={`h-1 w-1 rounded-full transition-opacity ${
-                isSecondaryActive ? 'bg-[#E9A426] opacity-100' : 'opacity-0'
-              }`}
-            />
-          </button>
+            >
+              <MoreHorizontal
+                className={`h-5 w-5 shrink-0 ${
+                  isSecondaryActive || moreDrawerOpen ? 'text-[#E9A426]' : ''
+                }`}
+                strokeWidth={1.9}
+              />
+              <span className="leading-tight">আরও</span>
+              <span
+                aria-hidden="true"
+                className={`h-1 w-1 rounded-full transition-opacity ${
+                  isSecondaryActive ? 'bg-[#E9A426] opacity-100' : 'opacity-0'
+                }`}
+              />
+            </button>
+          )}
         </div>
       </nav>
 
-      {/* ANIMATED MOBILE "আরও" SHEET */}
+      {/* ANIMATED MOBILE "আরও" SHEET (Owner only) */}
       <AnimatePresence>
-        {moreDrawerOpen && (
+        {moreDrawerOpen && !isStaff && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -408,9 +1055,7 @@ export function TenantPanel() {
                       }`}
                     >
                       <Icon
-                        className={`h-4 w-4 shrink-0 ${
-                          isActive ? 'text-[#E9A426]' : ''
-                        }`}
+                        className={`h-4 w-4 shrink-0 ${isActive ? 'text-[#E9A426]' : ''}`}
                         strokeWidth={1.8}
                       />
                       <span>{item.label}</span>
@@ -445,6 +1090,37 @@ export function TenantPanel() {
                 </button>
               </div>
             </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* GLOBAL INCOMING RING & CONNECTED CALL LOCK STAGE */}
+      <IncomingCallOverlay
+        tenantId={tenantId}
+        ringingCall={activeRingingCall}
+        answeredCall={myActiveCall}
+        answering={answeringCall}
+        declining={decliningCall}
+        ending={endingCall}
+        onAnswer={handleAnswerIncoming}
+        onDecline={handleDeclineIncoming}
+        onEndCall={handleEndAnsweredCall}
+        onMicDeniedReleaseLock={handleMicDeniedReleaseLock}
+      />
+
+      {/* GLOBAL PANEL TOAST (e.g. "কলটি {name} ধরেছেন") */}
+      <AnimatePresence>
+        {panelToast && (
+          <motion.div
+            initial={{ opacity: 0, y: 16, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 12, scale: 0.96 }}
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-20 lg:bottom-6 left-4 right-4 sm:left-auto sm:right-6 z-[80] flex items-center justify-center sm:justify-start gap-2.5 rounded-full border border-[#E9A426]/50 bg-[#06231E] text-[#FAF6F0] px-5 py-3 text-sm font-semibold shadow-[0_18px_40px_-10px_rgba(6,35,30,0.8)]"
+          >
+            <span className="h-2.5 w-2.5 rounded-full bg-[#E9A426] shrink-0" />
+            <span>{panelToast}</span>
           </motion.div>
         )}
       </AnimatePresence>

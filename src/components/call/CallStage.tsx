@@ -6,21 +6,39 @@ import {
   Clock,
   FileText,
   Headphones,
+  Loader2,
   Mic,
   MicOff,
   Phone,
+  PhoneCall,
   PhoneOff,
   RefreshCw,
+  UserCheck,
   X,
 } from 'lucide-react';
 import {
   CallStartError,
   GeminiLiveCallController,
   type AudioLevels,
+  type HandoffToolCallPayload,
   type TranscriptEntry,
   type WorkerEndResponse,
   type WorkerSessionSuccess,
 } from '../../lib/geminiLiveSession';
+import {
+  buildSummaryFromTranscript,
+  createWorkerCallbackTicket,
+  extractPhoneFromTranscript,
+  HANDOFF_POLL_INTERVAL_MS,
+  pollWorkerHandoffStatus,
+  requestWorkerHandoff,
+  RTC_CONFIGURATION,
+  safeParseRtcJson,
+  sendWorkerHandoffSignal,
+  WEBRTC_CONNECT_TIMEOUT_MS,
+} from '../../lib/handoffUtils';
+import { normalizeBdPhone } from '../../lib/sipUtils';
+import { getStaffInitials } from '../../lib/staffUtils';
 import { formatCallDuration, toBanglaNumber } from '../../types/xona';
 
 export interface CallStageProps {
@@ -30,6 +48,7 @@ export interface CallStageProps {
   botName: string;
   welcomeText?: string;
   mode: 'customer-widget' | 'tenant-test';
+  inOfficeHours?: boolean;
   fullScreen?: boolean;
   reserveCloseSpace?: boolean;
   onClose?: () => void;
@@ -41,9 +60,15 @@ type StagePhase =
   | 'connecting'
   | 'listening'
   | 'speaking'
+  | 'handoff_connecting'
+  | 'handoff_staff'
   | 'ending'
   | 'ended'
   | 'error';
+
+type CallbackFlowStatus = 'none' | 'collecting' | 'saved';
+
+type HandoffFailureKind = 'office_closed' | 'missed' | 'no_staff' | 'webrtc_failed';
 
 const WAVE_BAR_WEIGHTS = [
   0.22, 0.36, 0.5, 0.68, 0.82, 0.6, 0.94, 0.78, 1, 0.88, 0.96, 0.84, 0.98, 0.72, 0.86, 0.64,
@@ -57,6 +82,7 @@ export function CallStage({
   botName,
   welcomeText,
   mode,
+  inOfficeHours,
   fullScreen = false,
   reserveCloseSpace = false,
   onClose,
@@ -74,15 +100,59 @@ export function CallStage({
   const [endDuration, setEndDuration] = useState(0);
   const [endResult, setEndResult] = useState<WorkerEndResponse | null>(null);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
-  const [showHandoffTip, setShowHandoffTip] = useState(false);
+
+  // Handoff + WebRTC + Callback state
+  const [sessionOfficeHours, setSessionOfficeHours] = useState<boolean | undefined>(
+    inOfficeHours,
+  );
+  const [connectedStaffName, setConnectedStaffName] = useState<string | null>(null);
+  const [handoffNotice, setHandoffNotice] = useState<string | null>(null);
+  const [callbackStatus, setCallbackStatus] = useState<CallbackFlowStatus>('none');
+  const [callbackName, setCallbackName] = useState('');
+  const [callbackPhone, setCallbackPhone] = useState('');
+  const [callbackReason, setCallbackReason] = useState('');
+  const [callbackSummary, setCallbackSummary] = useState('');
+  const [callbackSaving, setCallbackSaving] = useState(false);
+  const [callbackError, setCallbackError] = useState<string | null>(null);
 
   const controllerRef = useRef<GeminiLiveCallController | null>(null);
   const endingRef = useRef(false);
   const phaseRef = useRef<StagePhase>('idle');
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+  const webrtcTimeoutRef = useRef<number | null>(null);
+  const ringTimerRef = useRef<number | null>(null);
+  const ringAudioCtxRef = useRef<AudioContext | null>(null);
+  const handoffInProgressRef = useRef(false);
+  const handoffCallIdRef = useRef<string | null>(null);
+  const handoffConnectedRef = useRef(false);
+  const staffNameRef = useRef<string>('স্টাফ');
+  const appliedStaffAnswerRef = useRef(false);
+  const appliedStaffIceRef = useRef<Set<string>>(new Set());
+  const pendingStaffIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const callbackStatusRef = useRef<CallbackFlowStatus>('none');
+  const sessionOfficeHoursRef = useRef<boolean | undefined>(inOfficeHours);
+  const mutedRef = useRef(false);
 
   useEffect(() => {
     phaseRef.current = phase;
   }, [phase]);
+
+  useEffect(() => {
+    callbackStatusRef.current = callbackStatus;
+  }, [callbackStatus]);
+
+  useEffect(() => {
+    mutedRef.current = muted;
+  }, [muted]);
+
+  useEffect(() => {
+    if (typeof inOfficeHours === 'boolean') {
+      setSessionOfficeHours(inOfficeHours);
+      sessionOfficeHoursRef.current = inOfficeHours;
+    }
+  }, [inOfficeHours]);
 
   useEffect(() => {
     if (phase === 'idle') {
@@ -91,6 +161,163 @@ export function CallStage({
     }
   }, [businessName, botName, phase]);
 
+  // Auto-detect spoken mobile number in customer transcript while collecting callback info
+  useEffect(() => {
+    if (callbackStatus !== 'collecting') return;
+    if (callbackPhone.trim()) return;
+    const detected = extractPhoneFromTranscript(transcript);
+    if (detected) {
+      setCallbackPhone(detected);
+    }
+  }, [callbackPhone, callbackStatus, transcript]);
+
+  const stopRingTone = useCallback(() => {
+    if (ringTimerRef.current !== null) {
+      window.clearInterval(ringTimerRef.current);
+      ringTimerRef.current = null;
+    }
+    if (ringAudioCtxRef.current) {
+      void ringAudioCtxRef.current.close().catch(() => undefined);
+      ringAudioCtxRef.current = null;
+    }
+  }, []);
+
+  const startHoldRingTone = useCallback(() => {
+    stopRingTone();
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    const playPulse = () => {
+      try {
+        if (!ringAudioCtxRef.current) {
+          ringAudioCtxRef.current = new AudioCtx();
+        }
+        const ctx = ringAudioCtxRef.current;
+        if (ctx.state === 'suspended') {
+          void ctx.resume().catch(() => undefined);
+        }
+        const now = ctx.currentTime;
+        const oscA = ctx.createOscillator();
+        const oscB = ctx.createOscillator();
+        const gain = ctx.createGain();
+        oscA.type = 'sine';
+        oscB.type = 'sine';
+        oscA.frequency.setValueAtTime(440, now);
+        oscB.frequency.setValueAtTime(480, now);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.exponentialRampToValueAtTime(0.035, now + 0.05);
+        gain.gain.setValueAtTime(0.035, now + 0.45);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.55);
+        oscA.connect(gain);
+        oscB.connect(gain);
+        gain.connect(ctx.destination);
+        oscA.start(now);
+        oscB.start(now);
+        oscA.stop(now + 0.58);
+        oscB.stop(now + 0.58);
+      } catch {
+        // Ignore audio blocked error
+      }
+    };
+
+    playPulse();
+    ringTimerRef.current = window.setInterval(playPulse, 2600);
+  }, [stopRingTone]);
+
+  const cleanupHandoffRtcAndTimers = useCallback(() => {
+    stopRingTone();
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    if (webrtcTimeoutRef.current !== null) {
+      window.clearTimeout(webrtcTimeoutRef.current);
+      webrtcTimeoutRef.current = null;
+    }
+    if (pcRef.current) {
+      try {
+        pcRef.current.onicecandidate = null;
+        pcRef.current.ontrack = null;
+        pcRef.current.oniceconnectionstatechange = null;
+        pcRef.current.onconnectionstatechange = null;
+        pcRef.current.close();
+      } catch {
+        // ignore
+      }
+      pcRef.current = null;
+    }
+    if (remoteAudioRef.current) {
+      try {
+        remoteAudioRef.current.srcObject = null;
+      } catch {
+        // ignore
+      }
+    }
+  }, [stopRingTone]);
+
+  const submitCallbackTicket = useCallback(
+    async (override?: {
+      name?: string;
+      phone?: string;
+      reason?: string;
+      summary?: string;
+    }): Promise<boolean> => {
+      const ctrl = controllerRef.current;
+      const receipt = ctrl?.getSession()?.sessionReceipt ?? '';
+      if (!receipt || !workerUrl.trim() || callbackSaving) return false;
+      if (callbackStatusRef.current === 'saved') return true;
+
+      const rawPhone = (override?.phone ?? callbackPhone).trim();
+      const norm = normalizeBdPhone(rawPhone);
+      if (!norm.valid) {
+        setCallbackError('সঠিক ১১ সংখ্যার বাংলাদেশি মোবাইল নাম্বার লিখুন (01...)');
+        return false;
+      }
+
+      setCallbackSaving(true);
+      setCallbackError(null);
+
+      const finalName = (override?.name ?? callbackName).trim();
+      const finalReason =
+        (override?.reason ?? callbackReason).trim() || 'স্টাফ কলব্যাক অনুরোধ';
+      const finalSummary =
+        (override?.summary ?? callbackSummary).trim() ||
+        buildSummaryFromTranscript(ctrl?.getTranscript() ?? transcript, activeBusinessName);
+
+      const res = await createWorkerCallbackTicket(workerUrl, {
+        sessionReceipt: receipt,
+        customerName: finalName || undefined,
+        customerPhone: norm.normalized,
+        reason: finalReason,
+        summary: finalSummary,
+      });
+
+      setCallbackSaving(false);
+
+      if (!res.ok) {
+        setCallbackError(res.message || 'কলব্যাক তথ্য রাখা যায়নি, আবার চেষ্টা করুন।');
+        return false;
+      }
+
+      setCallbackPhone(norm.normalized);
+      setCallbackStatus('saved');
+      setHandoffNotice('কলব্যাকের জন্য তথ্য রাখা হয়েছে');
+      return true;
+    },
+    [
+      activeBusinessName,
+      callbackName,
+      callbackPhone,
+      callbackReason,
+      callbackSaving,
+      callbackSummary,
+      transcript,
+      workerUrl,
+    ],
+  );
+
   const finishCall = useCallback(async () => {
     if (endingRef.current) return;
     endingRef.current = true;
@@ -98,6 +325,37 @@ export function CallStage({
     setLevels({ customer: 0, ai: 0 });
 
     const ctrl = controllerRef.current;
+    const sessionReceipt = ctrl?.getSession()?.sessionReceipt ?? '';
+
+    // If customer left a valid callback phone during fallback and hadn't saved yet, save before closing session
+    if (
+      callbackStatusRef.current === 'collecting' &&
+      sessionReceipt &&
+      workerUrl.trim()
+    ) {
+      const detected = callbackPhone.trim() || extractPhoneFromTranscript(ctrl?.getTranscript() ?? []);
+      const norm = detected ? normalizeBdPhone(detected) : null;
+      if (norm?.valid) {
+        await submitCallbackTicket({ phone: norm.normalized });
+      }
+    }
+
+    if (handoffCallIdRef.current && sessionReceipt && workerUrl.trim()) {
+      await sendWorkerHandoffSignal(
+        workerUrl,
+        {
+          sessionReceipt,
+          type: 'end',
+        },
+        true,
+      );
+    }
+
+    cleanupHandoffRtcAndTimers();
+    handoffInProgressRef.current = false;
+    handoffCallIdRef.current = null;
+    handoffConnectedRef.current = false;
+
     controllerRef.current = null;
 
     if (ctrl) {
@@ -112,11 +370,420 @@ export function CallStage({
     setMuted(false);
     setPhase('ended');
     endingRef.current = false;
-  }, [elapsedSeconds]);
+  }, [
+    callbackPhone,
+    cleanupHandoffRtcAndTimers,
+    elapsedSeconds,
+    submitCallbackTicket,
+    workerUrl,
+  ]);
 
-  // Call timer + auto-end at maxDurationSeconds
+  const enterCallbackFallback = useCallback(
+    (
+      failureKind: HandoffFailureKind,
+      meta: {
+        summary: string;
+        reason: string;
+        customerName?: string;
+        customerPhone?: string;
+      },
+    ) => {
+      cleanupHandoffRtcAndTimers();
+      handoffInProgressRef.current = false;
+      handoffConnectedRef.current = false;
+      handoffCallIdRef.current = null;
+
+      const ctrl = controllerRef.current;
+      if (ctrl) {
+        ctrl.setHandoffMicPaused(false);
+      }
+
+      if (phaseRef.current !== 'ending' && phaseRef.current !== 'ended') {
+        setPhase('listening');
+      }
+
+      const honestBanner =
+        failureKind === 'office_closed'
+          ? 'অফিস এখন বন্ধ আছে — কলব্যাকের তথ্য নেওয়া হচ্ছে'
+          : failureKind === 'webrtc_failed'
+            ? 'সংযোগ হয়নি — কলব্যাকের তথ্য নেওয়া হচ্ছে'
+            : 'কোনো স্টাফ ধরতে পারেননি — কলব্যাকের তথ্য নেওয়া হচ্ছে';
+
+      setHandoffNotice(honestBanner);
+      setCallbackStatus('collecting');
+      setCallbackError(null);
+      if (meta.customerName?.trim()) setCallbackName(meta.customerName.trim());
+      const fallbackPhone =
+        meta.customerPhone?.trim() ||
+        extractPhoneFromTranscript(ctrl?.getTranscript() ?? []) ||
+        '';
+      if (fallbackPhone) setCallbackPhone(fallbackPhone);
+      setCallbackReason(meta.reason);
+      setCallbackSummary(meta.summary);
+
+      if (ctrl) {
+        const aiInstruction =
+          failureKind === 'office_closed'
+            ? 'অফিস সময় এখন বন্ধ আছে। কাস্টমারকে বিনয়ের সাথে বলুন অফিস এখন বন্ধ থাকায় সরাসরি স্টাফ সংযুক্ত করা সম্ভব নয়। দ্রুত কলব্যাক দেওয়ার জন্য কাস্টমারের নাম ও মোবাইল নাম্বার জিজ্ঞাসা করুন।'
+            : failureKind === 'webrtc_failed'
+              ? 'স্টাফের সাথে নেটওয়ার্ক ভয়েস সংযোগ হয়নি। কাস্টমারকে দুঃখ প্রকাশ করে বলুন এই মুহূর্তে ভয়েস সংযোগ করা যায়নি এবং দ্রুত কলব্যাকের জন্য তার নাম ও মোবাইল নাম্বার নিশ্চিত করুন।'
+              : 'এই মুহূর্তে কোনো স্টাফ কলটি ধরতে পারেননি। কাস্টমারকে দুঃখ প্রকাশ করে বলুন স্টাফ এখন ব্যস্ত আছেন এবং দ্রুত কলব্যাক করার জন্য তার নাম ও মোবাইল নাম্বার জেনে নিন।';
+        ctrl.sendClientInstruction(aiInstruction);
+      }
+    },
+    [cleanupHandoffRtcAndTimers],
+  );
+
+  const startHumanHandoff = useCallback(
+    async (opts: {
+      toolCall?: HandoffToolCallPayload;
+      manual?: boolean;
+    }) => {
+      const ctrl = controllerRef.current;
+      const session = ctrl?.getSession();
+      if (!ctrl || !session || !workerUrl.trim()) return;
+      if (handoffInProgressRef.current || handoffConnectedRef.current) return;
+
+      handoffInProgressRef.current = true;
+      appliedStaffAnswerRef.current = false;
+      appliedStaffIceRef.current = new Set();
+      pendingStaffIceRef.current = [];
+      handoffCallIdRef.current = null;
+      staffNameRef.current = 'স্টাফ';
+
+      const currentTranscript = ctrl.getTranscript();
+      const summary =
+        opts.toolCall?.args.summary?.trim() ||
+        buildSummaryFromTranscript(currentTranscript, activeBusinessName);
+      const reason =
+        opts.toolCall?.args.reason?.trim() ||
+        (opts.manual ? 'কাস্টমার স্টাফের সাথে কথা বলতে চেয়েছেন' : 'AI হ্যান্ডঅফ অনুরোধ');
+      const customerName = opts.toolCall?.args.customerName?.trim() || '';
+      const customerPhone =
+        opts.toolCall?.args.customerPhone?.trim() ||
+        extractPhoneFromTranscript(currentTranscript) ||
+        '';
+      const orderId = opts.toolCall?.args.orderId?.trim() || undefined;
+
+      // 1. Check Office Hours upfront if known (outside office hours goes straight to callback without ringing staff)
+      if (sessionOfficeHoursRef.current === false || session.officeClosed === true) {
+        if (opts.toolCall) {
+          ctrl.sendToolResponse(opts.toolCall.id, opts.toolCall.name, {
+            result: 'office_closed',
+          });
+        }
+        enterCallbackFallback('office_closed', {
+          summary,
+          reason,
+          customerName,
+          customerPhone,
+        });
+        return;
+      }
+
+      // 2. If triggered by AI tool call, acknowledge immediately so AI speaks its waiting line
+      if (opts.toolCall) {
+        ctrl.sendToolResponse(opts.toolCall.id, opts.toolCall.name, {
+          result: 'connecting',
+        });
+      }
+
+      // Pause customer mic PCM sent to Gemini (keep WS open in case nobody answers!)
+      ctrl.setHandoffMicPaused(true);
+      setHandoffNotice(null);
+      setCallbackError(null);
+      setPhase('handoff_connecting');
+      startHoldRingTone();
+
+      // 3. Create ring in Worker v1.2
+      const handoffRes = await requestWorkerHandoff(workerUrl, {
+        sessionReceipt: session.sessionReceipt,
+        summary,
+        reason,
+        customerName: customerName || undefined,
+        customerPhone: customerPhone || undefined,
+        orderId,
+      });
+
+      if (endingRef.current || phaseRef.current === 'ended' || phaseRef.current === 'idle') {
+        cleanupHandoffRtcAndTimers();
+        handoffInProgressRef.current = false;
+        return;
+      }
+
+      if (handoffRes.officeClosed || handoffRes.code === 'OUTSIDE_OFFICE_HOURS') {
+        enterCallbackFallback('office_closed', {
+          summary,
+          reason,
+          customerName,
+          customerPhone,
+        });
+        return;
+      }
+
+      if (!handoffRes.ok || !handoffRes.callId || handoffRes.status === 'missed') {
+        enterCallbackFallback('no_staff', {
+          summary,
+          reason,
+          customerName,
+          customerPhone,
+        });
+        return;
+      }
+
+      handoffCallIdRef.current = handoffRes.callId;
+
+      // 4. Create WebRTC PeerConnection with existing customer mic stream
+      const micStream = ctrl.getMicStream();
+      if (!micStream || typeof RTCPeerConnection === 'undefined') {
+        await sendWorkerHandoffSignal(workerUrl, {
+          sessionReceipt: session.sessionReceipt,
+          type: 'end',
+        });
+        enterCallbackFallback('webrtc_failed', {
+          summary,
+          reason,
+          customerName,
+          customerPhone,
+        });
+        return;
+      }
+
+      const pc = new RTCPeerConnection(RTC_CONFIGURATION);
+      pcRef.current = pc;
+
+      for (const track of micStream.getAudioTracks()) {
+        track.enabled = !mutedRef.current;
+        pc.addTrack(track, micStream);
+      }
+
+      let remoteStreamReady = false;
+
+      const tryCompleteStaffConnection = () => {
+        if (handoffConnectedRef.current || endingRef.current) return;
+        const iceConnected =
+          pc.iceConnectionState === 'connected' ||
+          pc.iceConnectionState === 'completed' ||
+          pc.connectionState === 'connected';
+        if (!remoteStreamReady || !iceConnected) return;
+
+        handoffConnectedRef.current = true;
+        handoffInProgressRef.current = false;
+
+        if (pollTimerRef.current !== null) {
+          window.clearInterval(pollTimerRef.current);
+          pollTimerRef.current = null;
+        }
+        if (webrtcTimeoutRef.current !== null) {
+          window.clearTimeout(webrtcTimeoutRef.current);
+          webrtcTimeoutRef.current = null;
+        }
+        stopRingTone();
+
+        const staffLabel = staffNameRef.current || 'স্টাফ';
+        setConnectedStaffName(staffLabel);
+        setHandoffNotice(null);
+        setCallbackStatus('none');
+        setPhase('handoff_staff');
+        ctrl.detachGeminiKeepCallForStaff(staffLabel);
+      };
+
+      pc.ontrack = (evt) => {
+        const stream = evt.streams?.[0] || new MediaStream([evt.track]);
+        if (remoteAudioRef.current) {
+          remoteAudioRef.current.srcObject = stream;
+          void remoteAudioRef.current.play().catch(() => undefined);
+        }
+        remoteStreamReady = true;
+        tryCompleteStaffConnection();
+      };
+
+      pc.onicecandidate = (evt) => {
+        if (!evt.candidate || endingRef.current || !handoffCallIdRef.current) return;
+        void sendWorkerHandoffSignal(workerUrl, {
+          sessionReceipt: session.sessionReceipt,
+          type: 'ice',
+          data: JSON.stringify(evt.candidate.toJSON()),
+        });
+      };
+
+      const handleRtcFailure = () => {
+        if (handoffConnectedRef.current) {
+          // Staff call was active and connection dropped
+          void finishCall();
+          return;
+        }
+        void sendWorkerHandoffSignal(workerUrl, {
+          sessionReceipt: session.sessionReceipt,
+          type: 'end',
+        });
+        enterCallbackFallback('webrtc_failed', {
+          summary,
+          reason,
+          customerName,
+          customerPhone,
+        });
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        tryCompleteStaffConnection();
+        if (pc.iceConnectionState === 'failed') {
+          handleRtcFailure();
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        tryCompleteStaffConnection();
+        if (pc.connectionState === 'failed') {
+          handleRtcFailure();
+        }
+      };
+
+      try {
+        const offer = await pc.createOffer({ offerToReceiveAudio: true });
+        await pc.setLocalDescription(offer);
+        const offerSignal = await sendWorkerHandoffSignal(workerUrl, {
+          sessionReceipt: session.sessionReceipt,
+          type: 'offer',
+          data: JSON.stringify(offer),
+        });
+        if (!offerSignal.ok) {
+          throw new Error('offer-signal-failed');
+        }
+      } catch {
+        enterCallbackFallback('webrtc_failed', {
+          summary,
+          reason,
+          customerName,
+          customerPhone,
+        });
+        return;
+      }
+
+      // 5. Poll Worker /v1/handoff/status every 1s for staff answer, ICE, missed, or ended
+      const pollOnce = async () => {
+        if (endingRef.current || !handoffCallIdRef.current) return;
+        const st = await pollWorkerHandoffStatus(workerUrl, session.sessionReceipt);
+        if (endingRef.current || !handoffCallIdRef.current) return;
+        if (!st.ok) return;
+
+        if (st.answeredByName?.trim()) {
+          staffNameRef.current = st.answeredByName.trim();
+          setConnectedStaffName(st.answeredByName.trim());
+        }
+
+        if (st.status === 'missed') {
+          enterCallbackFallback('missed', {
+            summary,
+            reason,
+            customerName,
+            customerPhone,
+          });
+          return;
+        }
+
+        if (st.status === 'ended') {
+          void finishCall();
+          return;
+        }
+
+        if (st.staffAnswer && !appliedStaffAnswerRef.current && pcRef.current) {
+          const parsedAnswer = safeParseRtcJson<RTCSessionDescriptionInit>(st.staffAnswer);
+          if (parsedAnswer && parsedAnswer.sdp) {
+            try {
+              appliedStaffAnswerRef.current = true;
+              await pcRef.current.setRemoteDescription(new RTCSessionDescription(parsedAnswer));
+
+              for (const queued of pendingStaffIceRef.current) {
+                await pcRef.current.addIceCandidate(new RTCIceCandidate(queued)).catch(() => undefined);
+              }
+              pendingStaffIceRef.current = [];
+
+              // Start strict 15s timeout to establish WebRTC media
+              if (webrtcTimeoutRef.current === null) {
+                webrtcTimeoutRef.current = window.setTimeout(() => {
+                  if (!handoffConnectedRef.current && !endingRef.current) {
+                    void sendWorkerHandoffSignal(workerUrl, {
+                      sessionReceipt: session.sessionReceipt,
+                      type: 'end',
+                    });
+                    enterCallbackFallback('webrtc_failed', {
+                      summary,
+                      reason,
+                      customerName,
+                      customerPhone,
+                    });
+                  }
+                }, WEBRTC_CONNECT_TIMEOUT_MS);
+              }
+            } catch {
+              appliedStaffAnswerRef.current = false;
+            }
+          }
+        }
+
+        if (Array.isArray(st.staffIce) && pcRef.current) {
+          for (const rawCandidate of st.staffIce) {
+            const key = typeof rawCandidate === 'string' ? rawCandidate : JSON.stringify(rawCandidate);
+            if (!key || appliedStaffIceRef.current.has(key)) continue;
+            appliedStaffIceRef.current.add(key);
+
+            const parsedCandidate = safeParseRtcJson<RTCIceCandidateInit>(rawCandidate);
+            if (!parsedCandidate) continue;
+
+            if (pcRef.current.remoteDescription) {
+              await pcRef.current
+                .addIceCandidate(new RTCIceCandidate(parsedCandidate))
+                .catch(() => undefined);
+            } else {
+              pendingStaffIceRef.current.push(parsedCandidate);
+            }
+          }
+        }
+      };
+
+      void pollOnce();
+      pollTimerRef.current = window.setInterval(() => {
+        void pollOnce();
+      }, HANDOFF_POLL_INTERVAL_MS);
+    },
+    [
+      activeBusinessName,
+      cleanupHandoffRtcAndTimers,
+      enterCallbackFallback,
+      finishCall,
+      startHoldRingTone,
+      stopRingTone,
+      workerUrl,
+    ],
+  );
+
+  // Poll /v1/handoff/status even while staff connected (so if staff ends call first, customer cleanly ends!)
   useEffect(() => {
-    if (phase !== 'listening' && phase !== 'speaking') return;
+    if (phase !== 'handoff_staff' || !workerUrl.trim()) return;
+
+    const id = window.setInterval(async () => {
+      const receipt = controllerRef.current?.getSession()?.sessionReceipt;
+      if (!receipt || endingRef.current) return;
+      const st = await pollWorkerHandoffStatus(workerUrl, receipt);
+      if (st.ok && st.status === 'ended' && !endingRef.current) {
+        void finishCall();
+      }
+    }, 2000);
+
+    return () => window.clearInterval(id);
+  }, [finishCall, phase, workerUrl]);
+
+  // Call timer + auto-end at maxDurationSeconds (continues counting through AI + Handoff + Staff)
+  useEffect(() => {
+    if (
+      phase !== 'listening' &&
+      phase !== 'speaking' &&
+      phase !== 'handoff_connecting' &&
+      phase !== 'handoff_staff'
+    ) {
+      return;
+    }
 
     const interval = window.setInterval(() => {
       setElapsedSeconds((prev) => {
@@ -134,6 +801,14 @@ export function CallStage({
   // Send end beacon exactly once if user closes tab / navigates away mid-call
   useEffect(() => {
     const handlePageHide = () => {
+      const receipt = controllerRef.current?.getSession()?.sessionReceipt;
+      if (handoffCallIdRef.current && receipt && workerUrl.trim()) {
+        void sendWorkerHandoffSignal(
+          workerUrl,
+          { sessionReceipt: receipt, type: 'end' },
+          true,
+        );
+      }
       controllerRef.current?.sendEndBeaconIfActive();
     };
     window.addEventListener('pagehide', handlePageHide);
@@ -141,9 +816,10 @@ export function CallStage({
     return () => {
       window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('beforeunload', handlePageHide);
+      cleanupHandoffRtcAndTimers();
       controllerRef.current?.sendEndBeaconIfActive();
     };
-  }, []);
+  }, [cleanupHandoffRtcAndTimers, workerUrl]);
 
   const handleStartCall = async () => {
     if (!workerUrl.trim()) {
@@ -154,6 +830,12 @@ export function CallStage({
     }
 
     endingRef.current = false;
+    handoffInProgressRef.current = false;
+    handoffConnectedRef.current = false;
+    handoffCallIdRef.current = null;
+    appliedStaffAnswerRef.current = false;
+    appliedStaffIceRef.current = new Set();
+    pendingStaffIceRef.current = [];
     setErrorMessage(null);
     setIsMicError(false);
     setTranscript([]);
@@ -162,18 +844,38 @@ export function CallStage({
     setEndDuration(0);
     setEndResult(null);
     setMuted(false);
+    setConnectedStaffName(null);
+    setHandoffNotice(null);
+    setCallbackStatus('none');
+    setCallbackName('');
+    setCallbackPhone('');
+    setCallbackReason('');
+    setCallbackSummary('');
+    setCallbackError(null);
     setLevels({ customer: 0, ai: 0 });
     setPhase('requesting_mic');
 
     const ctrl = new GeminiLiveCallController(workerUrl, widgetKey, {
       onStatusChange: (next) => {
-        if (!endingRef.current) {
-          setPhase(next);
+        if (endingRef.current) return;
+        if (
+          phaseRef.current === 'handoff_connecting' ||
+          phaseRef.current === 'handoff_staff'
+        ) {
+          return;
         }
+        setPhase(next);
       },
       onConnected: (session: WorkerSessionSuccess) => {
         if (session.businessName) setActiveBusinessName(session.businessName);
         if (session.botName) setActiveBotName(session.botName);
+        if (typeof session.inOfficeHours === 'boolean') {
+          setSessionOfficeHours(session.inOfficeHours);
+          sessionOfficeHoursRef.current = session.inOfficeHours;
+        } else if (session.officeClosed === true) {
+          setSessionOfficeHours(false);
+          sessionOfficeHoursRef.current = false;
+        }
         setMaxDurationSeconds(
           typeof session.maxDurationSeconds === 'number' && session.maxDurationSeconds > 0
             ? session.maxDurationSeconds
@@ -186,8 +888,17 @@ export function CallStage({
       onAudioLevels: (nextLevels) => {
         setLevels(nextLevels);
       },
+      onToolCall: (toolCall) => {
+        if (toolCall.name === 'request_human_handoff') {
+          void startHumanHandoff({ toolCall, manual: false });
+        }
+      },
       onRemoteClose: () => {
-        if (phaseRef.current === 'listening' || phaseRef.current === 'speaking') {
+        if (
+          phaseRef.current === 'listening' ||
+          phaseRef.current === 'speaking' ||
+          phaseRef.current === 'handoff_connecting'
+        ) {
           void finishCall();
         }
       },
@@ -217,12 +928,17 @@ export function CallStage({
   };
 
   const handleResetToIdle = () => {
+    cleanupHandoffRtcAndTimers();
     setErrorMessage(null);
     setIsMicError(false);
     setTranscript([]);
     setElapsedSeconds(0);
     setEndDuration(0);
     setEndResult(null);
+    setConnectedStaffName(null);
+    setHandoffNotice(null);
+    setCallbackStatus('none');
+    setCallbackError(null);
     setPhase('idle');
   };
 
@@ -240,14 +956,16 @@ export function CallStage({
     return null;
   }, [transcript]);
 
-  const isActiveCall = phase === 'listening' || phase === 'speaking';
+  const isAiActiveCall = phase === 'listening' || phase === 'speaking';
+  const isHandoffConnecting = phase === 'handoff_connecting';
+  const isStaffConnected = phase === 'handoff_staff';
+  const isLiveOrHandoff = isAiActiveCall || isHandoffConnecting || isStaffConnected;
   const isConnecting = phase === 'requesting_mic' || phase === 'connecting';
   const remainingSeconds =
     maxDurationSeconds > 0 ? Math.max(0, maxDurationSeconds - elapsedSeconds) : null;
-  const showRemainingHint = isActiveCall && remainingSeconds !== null && remainingSeconds <= 60;
+  const showRemainingHint = isLiveOrHandoff && remainingSeconds !== null && remainingSeconds <= 60;
 
-  // Determine who is dominating the live waveform
-  const aiSpeakingNow = phase === 'speaking' || levels.ai > 0.06;
+  const aiSpeakingNow = phase === 'speaking' || (isAiActiveCall && levels.ai > 0.06);
   const customerSpeakingNow = !muted && !aiSpeakingNow && levels.customer > 0.05;
   const activeEnergy = aiSpeakingNow
     ? Math.max(0.24, levels.ai)
@@ -255,7 +973,7 @@ export function CallStage({
       ? Math.max(0.22, levels.customer)
       : 0;
 
-  const orbScale = isActiveCall ? 1 + activeEnergy * 0.14 : 1;
+  const orbScale = isAiActiveCall ? 1 + activeEnergy * 0.14 : 1;
 
   const statusText = (() => {
     switch (phase) {
@@ -267,6 +985,10 @@ export function CallStage({
         return 'AI বলছে';
       case 'listening':
         return muted ? 'মিউট করা আছে' : 'শুনছি';
+      case 'handoff_connecting':
+        return 'স্টাফের সাথে যোগ করা হচ্ছে';
+      case 'handoff_staff':
+        return `${connectedStaffName || 'স্টাফ'} কথা বলছেন`;
       case 'ending':
         return 'কল শেষ হচ্ছে…';
       case 'ended':
@@ -282,48 +1004,68 @@ export function CallStage({
     ? 'min-h-[100dvh] rounded-none border-0'
     : 'min-h-[600px] sm:min-h-[640px] rounded-[24px] border border-[#FAF6F0]/12 shadow-[0_32px_90px_-24px_rgba(6,35,30,0.85)]';
 
+  const orbCoreBackground = isHandoffConnecting
+    ? 'radial-gradient(circle at 34% 30%, #DFFCF0 0%, #5BE096 34%, #0E6B5C 72%, #E9A426 100%)'
+    : 'radial-gradient(circle at 34% 30%, #FFF3CE 0%, #F4BC4D 32%, #E9A426 62%, #0E6B5C 100%)';
+
   return (
     <section
       className={`relative overflow-hidden bg-[#06231E] text-[#FAF6F0] flex flex-col justify-between select-none ${containerHeightClass}`}
     >
-      {/* Theatrical Deep Teal + Soft Marigold Stage Backdrop */}
+      {/* Hidden WebRTC remote staff audio element */}
+      <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
+
+      {/* Theatrical Deep Teal + Shifted Handoff Backdrop */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0"
         style={{
-          background:
-            'radial-gradient(ellipse 75% 58% at 50% 38%, rgba(14, 107, 92, 0.52) 0%, rgba(10, 46, 39, 0.88) 48%, #06231E 86%)',
+          background: isStaffConnected
+            ? 'radial-gradient(ellipse 75% 58% at 50% 34%, rgba(47, 191, 113, 0.24) 0%, rgba(10, 46, 39, 0.92) 52%, #06231E 88%)'
+            : isHandoffConnecting
+              ? 'radial-gradient(ellipse 75% 58% at 50% 38%, rgba(47, 191, 113, 0.34) 0%, rgba(14, 107, 92, 0.65) 45%, #06231E 86%)'
+              : 'radial-gradient(ellipse 75% 58% at 50% 38%, rgba(14, 107, 92, 0.52) 0%, rgba(10, 46, 39, 0.88) 48%, #06231E 86%)',
         }}
       />
       <div
         aria-hidden="true"
         className="pointer-events-none absolute left-1/2 top-[38%] -translate-x-1/2 -translate-y-1/2 h-80 w-80 rounded-full blur-3xl transition-opacity duration-500"
         style={{
-          opacity: isActiveCall ? 0.42 + activeEnergy * 0.35 : isConnecting ? 0.32 : 0.2,
-          background: aiSpeakingNow
-            ? 'radial-gradient(circle, rgba(233, 164, 38, 0.7) 0%, rgba(14, 107, 92, 0.22) 60%, transparent 75%)'
-            : customerSpeakingNow
-              ? 'radial-gradient(circle, rgba(47, 191, 113, 0.6) 0%, rgba(14, 107, 92, 0.25) 60%, transparent 75%)'
-              : 'radial-gradient(circle, rgba(233, 164, 38, 0.48) 0%, rgba(14, 107, 92, 0.24) 60%, transparent 75%)',
+          opacity: isLiveOrHandoff ? 0.42 + activeEnergy * 0.35 : isConnecting ? 0.32 : 0.2,
+          background: isHandoffConnecting || isStaffConnected
+            ? 'radial-gradient(circle, rgba(91, 224, 150, 0.58) 0%, rgba(14, 107, 92, 0.28) 60%, transparent 75%)'
+            : aiSpeakingNow
+              ? 'radial-gradient(circle, rgba(233, 164, 38, 0.7) 0%, rgba(14, 107, 92, 0.22) 60%, transparent 75%)'
+              : customerSpeakingNow
+                ? 'radial-gradient(circle, rgba(47, 191, 113, 0.6) 0%, rgba(14, 107, 92, 0.25) 60%, transparent 75%)'
+                : 'radial-gradient(circle, rgba(233, 164, 38, 0.48) 0%, rgba(14, 107, 92, 0.24) 60%, transparent 75%)',
         }}
       />
 
-      {/* TOP STAGE HEADER: Business name, Bot name, Timer & Close */}
+      {/* TOP STAGE HEADER: Business name, Bot/Staff name, Timer & Close */}
       <header className="relative z-10 px-5 pt-5 pb-3 sm:px-7 sm:pt-6 flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h1 className="font-serif-bn text-lg sm:text-xl font-bold text-[#FAF6F0] truncate">
             {activeBusinessName || 'Xona AI'}
           </h1>
           <p className="mt-0.5 text-xs sm:text-sm text-[#B9CFC9] truncate">
-            {activeBotName || 'AI সহকারী'}
+            {isStaffConnected
+              ? `${connectedStaffName || 'স্টাফ'} · সরাসরি ভয়েস কল`
+              : isHandoffConnecting
+                ? 'স্টাফকে রিং করা হচ্ছে…'
+                : activeBotName || 'AI সহকারী'}
           </p>
         </div>
 
         <div className={`flex items-center gap-2.5 shrink-0 ${reserveCloseSpace ? 'pr-11' : ''}`}>
-          {(isActiveCall || phase === 'ending') && (
+          {(isLiveOrHandoff || phase === 'ending') && (
             <div className="flex flex-col items-end">
               <div className="inline-flex items-center gap-1.5 rounded-full border border-[#FAF6F0]/15 bg-[#0A2E27]/75 px-3 py-1 text-xs font-semibold tabular-nums text-[#FAF6F0]">
-                <span className="h-2 w-2 rounded-full bg-[#2FBF71] animate-pulse" />
+                <span
+                  className={`h-2 w-2 rounded-full animate-pulse ${
+                    isHandoffConnecting ? 'bg-[#E9A426]' : 'bg-[#2FBF71]'
+                  }`}
+                />
                 <span>{formatCallDuration(elapsedSeconds)}</span>
               </div>
               {showRemainingHint && remainingSeconds !== null && (
@@ -339,7 +1081,7 @@ export function CallStage({
             <button
               type="button"
               onClick={() => {
-                if (isActiveCall || isConnecting) {
+                if (isLiveOrHandoff || isConnecting) {
                   void finishCall().then(() => onClose());
                 } else {
                   onClose();
@@ -354,10 +1096,9 @@ export function CallStage({
         </div>
       </header>
 
-      {/* CENTRE STAGE: Glowing Orb, Waveform, Status, or End/Error Scene */}
-      <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-5 py-4 text-center">
+      {/* CENTRE STAGE */}
+      <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-5 py-4 text-center overflow-y-auto">
         {phase === 'error' ? (
-          /* HONEST ERROR SCENE */
           <div className="max-w-sm w-full space-y-5">
             <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-full border border-[#E4572E]/45 bg-[#E4572E]/14 text-[#FF9D82] shadow-[0_0_40px_-8px_rgba(228,87,46,0.5)]">
               {isMicError ? (
@@ -386,7 +1127,6 @@ export function CallStage({
             </div>
           </div>
         ) : phase === 'ended' ? (
-          /* CALL ENDED SCENE */
           <div className="max-w-sm w-full space-y-5">
             <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-full border border-[#2FBF71]/40 bg-[#2FBF71]/14 text-[#2FBF71] shadow-[0_0_40px_-10px_rgba(47,191,113,0.45)]">
               <CheckCircle2 className="h-9 w-9" strokeWidth={1.7} />
@@ -403,6 +1143,12 @@ export function CallStage({
               )}
             </div>
 
+            {callbackStatus === 'saved' && (
+              <div className="rounded-2xl border border-[#2FBF71]/40 bg-[#2FBF71]/14 px-4 py-2.5 text-xs sm:text-sm font-semibold text-[#7CE8AB]">
+                কলব্যাকের জন্য তথ্য রাখা হয়েছে
+              </div>
+            )}
+
             <div className="rounded-[20px] border border-[#FAF6F0]/12 bg-[#0A2E27]/72 backdrop-blur-md px-5 py-4 space-y-2.5 text-sm">
               <div className="flex items-center justify-between gap-3">
                 <span className="text-[#B9CFC9]">কলের সময়কাল</span>
@@ -410,6 +1156,13 @@ export function CallStage({
                   {formatCallDuration(endDuration)}
                 </span>
               </div>
+
+              {connectedStaffName && (
+                <div className="flex items-center justify-between gap-3 pt-2 border-t border-[#FAF6F0]/10">
+                  <span className="text-[#B9CFC9]">স্টাফ সংযোগ</span>
+                  <span className="font-semibold text-[#7CE8AB]">{connectedStaffName}</span>
+                </div>
+              )}
 
               {mode === 'tenant-test' && typeof endResult?.minutesUsed === 'number' && (
                 <div className="flex items-center justify-between gap-3 pt-2 border-t border-[#FAF6F0]/10">
@@ -452,100 +1205,159 @@ export function CallStage({
               )}
             </div>
           </div>
+        ) : isStaffConnected ? (
+          /* LIVE HUMAN STAFF CONNECTED STAGE */
+          <div className="w-full max-w-md flex flex-col items-center space-y-5">
+            <div className="relative flex h-40 w-40 items-center justify-center">
+              <span
+                aria-hidden="true"
+                className="absolute inset-0 rounded-full border-2 border-[#2FBF71]/40 animate-xona-ring-1"
+              />
+              <span
+                aria-hidden="true"
+                className="absolute inset-3 rounded-full border border-[#E9A426]/35"
+              />
+              <div className="relative flex h-28 w-28 items-center justify-center rounded-full border-2 border-[#E9A426] bg-[#0E6B5C] font-serif-bn text-3xl font-bold text-[#FAF6F0] shadow-[0_0_45px_-6px_rgba(47,191,113,0.65)]">
+                {getStaffInitials(connectedStaffName, '')}
+              </div>
+              <span className="absolute bottom-3 right-3 flex h-8 w-8 items-center justify-center rounded-full border-2 border-[#06231E] bg-[#2FBF71] text-[#06231E] shadow-md">
+                <Headphones className="h-4 w-4" strokeWidth={2.2} />
+              </span>
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#2FBF71]/45 bg-[#2FBF71]/16 px-3.5 py-1 text-xs font-bold text-[#7CE8AB]">
+                <span className="h-2 w-2 rounded-full bg-[#2FBF71] animate-pulse" />
+                <span>সরাসরি কথা বলছেন</span>
+              </span>
+              <h2 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#FAF6F0]">
+                {connectedStaffName || 'স্টাফ'}
+              </h2>
+              <p className="text-xs sm:text-sm text-[#B9CFC9]">
+                {muted
+                  ? 'আপনার মাইক্রোফোন মিউট করা আছে'
+                  : 'WebRTC ভয়েস সংযুক্ত — নির্দ্বিধায় কথা বলুন'}
+              </p>
+            </div>
+          </div>
         ) : (
-          /* ACTIVE / IDLE / CONNECTING THEATRICAL ORB STAGE */
+          /* ACTIVE AI / HANDOFF RINGING / IDLE / CONNECTING THEATRICAL ORB STAGE */
           <div className="w-full max-w-md flex flex-col items-center">
-            {/* Glowing Marigold + Teal Orb */}
+            {handoffNotice && (
+              <div
+                role="status"
+                className={`mb-4 w-full rounded-2xl border px-3.5 py-2.5 text-xs sm:text-sm font-semibold ${
+                  callbackStatus === 'saved'
+                    ? 'border-[#2FBF71]/45 bg-[#2FBF71]/16 text-[#7CE8AB]'
+                    : 'border-[#E9A426]/45 bg-[#E9A426]/14 text-[#FFE094]'
+                }`}
+              >
+                {handoffNotice}
+              </div>
+            )}
+
             <div className="relative flex h-44 w-44 sm:h-52 sm:w-52 items-center justify-center">
-              {/* Animated Pulse Rings */}
-              {(isConnecting || isActiveCall) && (
+              {(isConnecting || isAiActiveCall || isHandoffConnecting) && (
                 <>
                   <span
                     aria-hidden="true"
                     className={`absolute inset-2 rounded-full border animate-xona-ring-1 ${
-                      customerSpeakingNow
-                        ? 'border-[#2FBF71]/55'
-                        : 'border-[#E9A426]/50'
+                      isHandoffConnecting
+                        ? 'border-[#5BE096]/65'
+                        : customerSpeakingNow
+                          ? 'border-[#2FBF71]/55'
+                          : 'border-[#E9A426]/50'
                     }`}
                   />
                   <span
                     aria-hidden="true"
                     className={`absolute inset-2 rounded-full border animate-xona-ring-2 ${
-                      customerSpeakingNow
-                        ? 'border-[#6EE7C8]/40'
-                        : 'border-[#0E6B5C]/65'
+                      isHandoffConnecting
+                        ? 'border-[#E9A426]/65'
+                        : customerSpeakingNow
+                          ? 'border-[#6EE7C8]/40'
+                          : 'border-[#0E6B5C]/65'
                     }`}
                   />
                 </>
               )}
 
-              {/* Outer Teal Halo */}
+              {/* Outer Halo */}
               <div
                 aria-hidden="true"
                 className="absolute inset-4 rounded-full transition-transform duration-150"
                 style={{
                   transform: `scale(${orbScale})`,
-                  background:
-                    'radial-gradient(circle at 42% 38%, rgba(233, 164, 38, 0.35) 0%, rgba(14, 107, 92, 0.65) 55%, rgba(6, 35, 30, 0.15) 100%)',
-                  boxShadow: aiSpeakingNow
-                    ? '0 0 65px -6px rgba(233, 164, 38, 0.62), inset 0 0 28px rgba(250, 246, 240, 0.18)'
-                    : customerSpeakingNow
-                      ? '0 0 60px -6px rgba(47, 191, 113, 0.55), inset 0 0 28px rgba(110, 231, 200, 0.2)'
-                      : '0 0 50px -10px rgba(233, 164, 38, 0.42), inset 0 0 24px rgba(250, 246, 240, 0.12)',
+                  background: isHandoffConnecting
+                    ? 'radial-gradient(circle at 42% 38%, rgba(91, 224, 150, 0.42) 0%, rgba(14, 107, 92, 0.72) 55%, rgba(6, 35, 30, 0.15) 100%)'
+                    : 'radial-gradient(circle at 42% 38%, rgba(233, 164, 38, 0.35) 0%, rgba(14, 107, 92, 0.65) 55%, rgba(6, 35, 30, 0.15) 100%)',
+                  boxShadow: isHandoffConnecting
+                    ? '0 0 68px -6px rgba(91, 224, 150, 0.6), inset 0 0 28px rgba(250, 246, 240, 0.18)'
+                    : aiSpeakingNow
+                      ? '0 0 65px -6px rgba(233, 164, 38, 0.62), inset 0 0 28px rgba(250, 246, 240, 0.18)'
+                      : customerSpeakingNow
+                        ? '0 0 60px -6px rgba(47, 191, 113, 0.55), inset 0 0 28px rgba(110, 231, 200, 0.2)'
+                        : '0 0 50px -10px rgba(233, 164, 38, 0.42), inset 0 0 24px rgba(250, 246, 240, 0.12)',
                 }}
               />
 
-              {/* Marigold Glowing Core */}
+              {/* Core Orb */}
               <div
                 aria-hidden="true"
-                className={`relative h-24 w-24 sm:h-28 sm:w-28 rounded-full transition-transform duration-150 ${
-                  !isActiveCall ? 'animate-xona-breathe' : ''
+                className={`relative h-24 w-24 sm:h-28 sm:w-28 rounded-full flex items-center justify-center transition-transform duration-150 ${
+                  !isAiActiveCall ? 'animate-xona-breathe' : ''
                 }`}
                 style={{
-                  transform: isActiveCall ? `scale(${0.96 + activeEnergy * 0.22})` : undefined,
-                  background:
-                    'radial-gradient(circle at 34% 30%, #FFF3CE 0%, #F4BC4D 32%, #E9A426 62%, #0E6B5C 100%)',
+                  transform: isAiActiveCall ? `scale(${0.96 + activeEnergy * 0.22})` : undefined,
+                  background: orbCoreBackground,
                   boxShadow:
                     '0 0 38px rgba(233, 164, 38, 0.58), inset 0 -10px 24px rgba(6, 35, 30, 0.45)',
                 }}
-              />
+              >
+                {isHandoffConnecting && (
+                  <PhoneCall className="h-9 w-9 text-[#06231E] animate-pulse" strokeWidth={2.2} />
+                )}
+              </div>
             </div>
 
-            {/* Live Reactive Waveform (Marigold for AI, Mint-Teal for Customer) */}
+            {/* Waveform */}
             <div
               aria-hidden="true"
-              className="mt-6 h-12 w-full max-w-[280px] flex items-center justify-center gap-1.5"
+              className="mt-5 h-11 w-full max-w-[280px] flex items-center justify-center gap-1.5"
             >
               {WAVE_BAR_WEIGHTS.map((weight, idx) => {
                 let heightPx = 4;
-                if (isActiveCall) {
+                if (isAiActiveCall) {
                   if (activeEnergy > 0.04) {
                     const wavePhase = Math.sin(idx * 0.85 + Date.now() / 160) * 0.22 + 0.78;
-                    heightPx = Math.max(6, Math.round(weight * activeEnergy * wavePhase * 46));
+                    heightPx = Math.max(6, Math.round(weight * activeEnergy * wavePhase * 44));
                   } else {
                     heightPx = Math.round(5 + weight * 6);
                   }
-                } else if (isConnecting) {
-                  heightPx = Math.round(6 + weight * 14);
+                } else if (isConnecting || isHandoffConnecting) {
+                  heightPx = Math.round(7 + weight * 16);
                 } else {
                   heightPx = Math.round(4 + weight * 5);
                 }
 
-                const barColor = aiSpeakingNow
-                  ? 'bg-gradient-to-t from-[#D99117] to-[#F9D67A]'
-                  : customerSpeakingNow
-                    ? 'bg-gradient-to-t from-[#0E6B5C] to-[#5BE096]'
-                    : 'bg-[#FAF6F0]/28';
+                const barColor = isHandoffConnecting
+                  ? 'bg-gradient-to-t from-[#0E6B5C] to-[#5BE096]'
+                  : aiSpeakingNow
+                    ? 'bg-gradient-to-t from-[#D99117] to-[#F9D67A]'
+                    : customerSpeakingNow
+                      ? 'bg-gradient-to-t from-[#0E6B5C] to-[#5BE096]'
+                      : 'bg-[#FAF6F0]/28';
 
                 return (
                   <span
                     key={idx}
                     className={`w-1 rounded-full transition-all duration-100 ${barColor} ${
-                      isConnecting ? 'animate-xona-wave' : ''
+                      isConnecting || isHandoffConnecting ? 'animate-xona-wave' : ''
                     }`}
                     style={{
                       height: `${heightPx}px`,
-                      animationDelay: isConnecting ? `${idx * 55}ms` : undefined,
+                      animationDelay:
+                        isConnecting || isHandoffConnecting ? `${idx * 55}ms` : undefined,
                     }}
                   />
                 );
@@ -553,13 +1365,69 @@ export function CallStage({
             </div>
 
             {/* Honest Bangla Status Line */}
-            <p className="mt-4 text-sm sm:text-base font-semibold tracking-wide text-[#FAF6F0]/92">
+            <p className="mt-3.5 text-sm sm:text-base font-semibold tracking-wide text-[#FAF6F0]/92">
               {statusText}
             </p>
 
-            {/* Live Glass Caption Bubbles (Last Customer + Last AI line) */}
-            {(lastCustomerLine || lastAiLine) && (
-              <div className="mt-5 w-full space-y-2 text-left">
+            {/* Callback Capture Form Card (shown cleanly when fallback is active & not yet saved) */}
+            {callbackStatus === 'collecting' && !isHandoffConnecting && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void submitCallbackTicket();
+                }}
+                className="mt-4 w-full rounded-[20px] border border-[#E9A426]/40 bg-[#0A2E27]/88 backdrop-blur-xl p-4 text-left space-y-2.5 shadow-xl"
+              >
+                <p className="text-xs font-bold text-[#E9A426]">
+                  কলব্যাকের জন্য আপনার নাম ও মোবাইল নাম্বার দিন
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={callbackName}
+                    onChange={(e) => setCallbackName(e.target.value)}
+                    placeholder="আপনার নাম"
+                    maxLength={80}
+                    className="w-full rounded-xl border border-[#FAF6F0]/18 bg-[#06231E]/85 px-3 py-2 text-xs sm:text-sm text-[#FAF6F0] placeholder:text-[#B9CFC9]/55 focus:border-[#E9A426] focus:outline-none"
+                  />
+                  <input
+                    type="tel"
+                    value={callbackPhone}
+                    onChange={(e) => setCallbackPhone(e.target.value)}
+                    placeholder="01XXXXXXXXX"
+                    maxLength={20}
+                    className="w-full rounded-xl border border-[#FAF6F0]/18 bg-[#06231E]/85 px-3 py-2 text-xs sm:text-sm font-mono text-[#FAF6F0] placeholder:text-[#B9CFC9]/55 focus:border-[#E9A426] focus:outline-none"
+                  />
+                </div>
+
+                {callbackError && (
+                  <p className="text-xs font-medium text-[#FF9D82]">{callbackError}</p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={callbackSaving}
+                  className="w-full xona-btn-primary py-2.5 text-xs sm:text-sm justify-center cursor-pointer disabled:opacity-60"
+                >
+                  {callbackSaving ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                      <span>সংরক্ষণ হচ্ছে...</span>
+                    </>
+                  ) : (
+                    <>
+                      <UserCheck className="h-4 w-4" strokeWidth={2} />
+                      <span>কলব্যাক নিশ্চিত করুন</span>
+                    </>
+                  )}
+                </button>
+              </form>
+            )}
+
+            {/* Live Glass Caption Bubbles */}
+            {!isHandoffConnecting && (lastCustomerLine || lastAiLine) && (
+              <div className="mt-4 w-full space-y-2 text-left">
                 {lastCustomerLine && (
                   <div className="ml-auto max-w-[88%] rounded-2xl rounded-br-sm border border-[#2FBF71]/30 bg-[#0E6B5C]/40 backdrop-blur-md px-3.5 py-2 text-xs sm:text-sm text-[#FAF6F0]">
                     <span className="block text-[10px] font-semibold text-[#7CE8AB] mb-0.5">
@@ -580,7 +1448,7 @@ export function CallStage({
               </div>
             )}
 
-            {transcript.length > 0 && (
+            {transcript.length > 0 && !isHandoffConnecting && (
               <button
                 type="button"
                 onClick={() => setTranscriptOpen(true)}
@@ -595,7 +1463,7 @@ export function CallStage({
       </div>
 
       {/* BOTTOM STAGE CONTROLS */}
-      <footer className="relative z-10 px-5 pb-6 pt-3 sm:px-7 sm:pb-8">
+      <footer className="relative z-10 px-4 pb-6 pt-3 sm:px-7 sm:pb-8">
         {phase === 'idle' ? (
           <div className="flex flex-col items-center gap-3">
             <button
@@ -607,13 +1475,13 @@ export function CallStage({
               <span>কল শুরু করুন</span>
             </button>
           </div>
-        ) : isActiveCall || isConnecting || phase === 'ending' ? (
-          <div className="flex items-start justify-center gap-6 sm:gap-9">
+        ) : isLiveOrHandoff || isConnecting || phase === 'ending' ? (
+          <div className="flex items-start justify-center gap-5 sm:gap-9">
             {/* Button 1: মিউট */}
             <div className="flex flex-col items-center gap-1.5 w-20">
               <button
                 type="button"
-                disabled={!isActiveCall}
+                disabled={!isLiveOrHandoff}
                 onClick={handleToggleMute}
                 aria-pressed={muted}
                 aria-label={muted ? 'আনমিউট করুন' : 'মিউট করুন'}
@@ -634,7 +1502,7 @@ export function CallStage({
               </span>
             </div>
 
-            {/* Button 2: কল শেষ (Red) */}
+            {/* Button 2: কল শেষ */}
             <div className="flex flex-col items-center gap-1.5 w-20">
               <button
                 type="button"
@@ -648,34 +1516,29 @@ export function CallStage({
               <span className="text-xs font-semibold text-[#FAF6F0]">কল শেষ</span>
             </div>
 
-            {/* Button 3: স্টাফের কাছে পাঠান (Disabled with "শীঘ্রই আসছে" tooltip) */}
-            <div className="relative flex flex-col items-center gap-1.5 w-20">
-              {showHandoffTip && (
-                <div
-                  role="tooltip"
-                  className="absolute -top-10 whitespace-nowrap rounded-full border border-[#E9A426]/45 bg-[#06231E]/95 px-3 py-1 text-[11px] font-semibold text-[#E9A426] shadow-lg"
-                >
-                  শীঘ্রই আসছে
-                </div>
-              )}
+            {/* Button 3: স্টাফের কাছে পাঠান (Active Handoff Trigger) */}
+            <div className="flex flex-col items-center gap-1.5 w-24">
               <button
                 type="button"
-                aria-disabled="true"
-                title="শীঘ্রই আসছে"
-                onMouseEnter={() => setShowHandoffTip(true)}
-                onMouseLeave={() => setShowHandoffTip(false)}
-                onFocus={() => setShowHandoffTip(true)}
-                onBlur={() => setShowHandoffTip(false)}
-                onClick={() => {
-                  setShowHandoffTip(true);
-                  window.setTimeout(() => setShowHandoffTip(false), 2000);
-                }}
-                className="flex h-14 w-14 sm:h-16 sm:w-16 items-center justify-center rounded-full border border-[#FAF6F0]/14 bg-[#0A2E27]/45 text-[#B9CFC9]/45 cursor-not-allowed"
+                disabled={!isAiActiveCall || callbackStatus === 'saved'}
+                onClick={() => void startHumanHandoff({ manual: true })}
+                aria-label="স্টাফের কাছে পাঠান"
+                className={`flex h-14 w-14 sm:h-16 sm:w-16 items-center justify-center rounded-full border transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                  isHandoffConnecting
+                    ? 'border-[#5BE096] bg-[#2FBF71]/25 text-[#5BE096] animate-pulse'
+                    : isStaffConnected
+                      ? 'border-[#2FBF71] bg-[#2FBF71] text-[#06231E]'
+                      : 'border-[#E9A426]/55 bg-[#E9A426]/16 text-[#E9A426] hover:bg-[#E9A426]/28'
+                }`}
               >
-                <Headphones className="h-6 w-6" strokeWidth={1.8} />
+                <Headphones className="h-6 w-6" strokeWidth={1.9} />
               </button>
-              <span className="text-[11px] font-medium text-[#B9CFC9]/55 text-center leading-tight">
-                স্টাফের কাছে পাঠান
+              <span className="text-[11px] font-medium text-[#FAF6F0]/88 text-center leading-tight">
+                {isStaffConnected
+                  ? 'স্টাফ সংযুক্ত'
+                  : isHandoffConnecting
+                    ? 'যোগ হচ্ছে…'
+                    : 'স্টাফের কাছে পাঠান'}
               </span>
             </div>
           </div>
@@ -721,25 +1584,34 @@ export function CallStage({
                     এখনো কোনো কথোপকথন নথিভুক্ত হয়নি।
                   </p>
                 ) : (
-                  transcript.map((item) => (
-                    <div
-                      key={item.id}
-                      className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
-                        item.speaker === 'customer'
-                          ? 'ml-auto rounded-br-sm border border-[#2FBF71]/35 bg-[#0E6B5C]/45 text-[#FAF6F0]'
-                          : 'mr-auto rounded-bl-sm border border-[#E9A426]/28 bg-[#06231E]/75 text-[#FAF6F0]'
-                      }`}
-                    >
-                      <span
-                        className={`block text-[11px] font-semibold mb-0.5 ${
-                          item.speaker === 'customer' ? 'text-[#7CE8AB]' : 'text-[#E9A426]'
+                  transcript.map((item) =>
+                    item.speaker === 'system' ? (
+                      <div
+                        key={item.id}
+                        className="rounded-xl border border-[#2FBF71]/30 bg-[#2FBF71]/12 px-3.5 py-2 text-center text-xs font-semibold text-[#7CE8AB]"
+                      >
+                        {item.text}
+                      </div>
+                    ) : (
+                      <div
+                        key={item.id}
+                        className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
+                          item.speaker === 'customer'
+                            ? 'ml-auto rounded-br-sm border border-[#2FBF71]/35 bg-[#0E6B5C]/45 text-[#FAF6F0]'
+                            : 'mr-auto rounded-bl-sm border border-[#E9A426]/28 bg-[#06231E]/75 text-[#FAF6F0]'
                         }`}
                       >
-                        {item.speaker === 'customer' ? 'কাস্টমার' : activeBotName || 'AI'}
-                      </span>
-                      <p>{item.text}</p>
-                    </div>
-                  ))
+                        <span
+                          className={`block text-[11px] font-semibold mb-0.5 ${
+                            item.speaker === 'customer' ? 'text-[#7CE8AB]' : 'text-[#E9A426]'
+                          }`}
+                        >
+                          {item.speaker === 'customer' ? 'কাস্টমার' : activeBotName || 'AI'}
+                        </span>
+                        <p>{item.text}</p>
+                      </div>
+                    ),
+                  )
                 )}
               </div>
             </motion.div>

@@ -11,6 +11,7 @@ import {
   History,
   Loader2,
   Phone,
+  PhoneCall,
   Radio,
   RotateCcw,
   Search,
@@ -38,8 +39,14 @@ import {
   getDecorativeWaveformBars,
   getSummaryFirstLine,
   groupCallsByDay,
+  mergeCallTimelines,
 } from '../../lib/callHistoryUtils';
-import type { TenantCallRecord, TenantRecord, TenantTabId } from '../../types/xona';
+import type {
+  IncomingCallRecord,
+  TenantCallRecord,
+  TenantRecord,
+  TenantTabId,
+} from '../../types/xona';
 import { CountUpNumber } from '../CountUpNumber';
 import { CallDetailPanel } from './CallDetailPanel';
 import { TeachAnswerModal } from './TeachAnswerModal';
@@ -48,6 +55,9 @@ import { UnansweredTeachBoard } from './UnansweredTeachBoard';
 interface CallHistoryTabViewProps {
   tenant: TenantRecord | null;
   onNavigateTab: (tab: TenantTabId) => void;
+  isStaff?: boolean;
+  canDialInApp?: boolean;
+  onDialInApp?: (phone: string, customerName?: string | null) => void;
 }
 
 type DateFilterId = 'today' | '7d' | '30d' | 'all';
@@ -65,11 +75,16 @@ const PAGE_SIZE = 50;
 export function CallHistoryTabView({
   tenant,
   onNavigateTab,
+  isStaff = false,
+  canDialInApp = false,
+  onDialInApp,
 }: CallHistoryTabViewProps) {
   const tenantId = tenant?.tenantId ?? '';
 
   const [subView, setSubView] = useState<HistorySubView>('timeline');
-  const [calls, setCalls] = useState<TenantCallRecord[]>([]);
+  const [workerCalls, setWorkerCalls] = useState<TenantCallRecord[]>([]);
+  const [incomingCalls, setIncomingCalls] = useState<IncomingCallRecord[]>([]);
+  const [callbackCallIds, setCallbackCallIds] = useState<Set<string>>(() => new Set());
   const [loading, setLoading] = useState(true);
   const [pageLimit, setPageLimit] = useState(PAGE_SIZE);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -100,7 +115,8 @@ export function CallHistoryTabView({
   // Real-time listener on tenants/{tenantId}/calls ordered newest first
   useEffect(() => {
     if (!tenantId) {
-      setCalls([]);
+      setWorkerCalls([]);
+      setIncomingCalls([]);
       setLoading(false);
       return;
     }
@@ -117,42 +133,65 @@ export function CallHistoryTabView({
       limit(pageLimit),
     );
 
-    const unsubscribe = onSnapshot(
+    const incomingQuery = query(
+      collection(db, 'tenants', tenantId, 'incomingCalls'),
+      orderBy('createdAt', 'desc'),
+      limit(pageLimit),
+    );
+
+    const unsubscribeCalls = onSnapshot(
       callsQuery,
       (snapshot) => {
-        const list: TenantCallRecord[] = snapshot.docs
-          .map((d) => {
-            const data = d.data() as Record<string, unknown>;
-            return {
-              id: d.id,
-              tenantId:
-                typeof data.tenantId === 'string' && data.tenantId
-                  ? data.tenantId
-                  : tenantId,
-              source: typeof data.source === 'string' ? data.source : 'widget',
-              direction: typeof data.direction === 'string' ? data.direction : 'inbound',
-              status: typeof data.status === 'string' ? data.status : 'completed',
-              startedAt: (data.startedAt as TenantCallRecord['startedAt']) ?? null,
-              endedAt: (data.endedAt as TenantCallRecord['endedAt']) ?? null,
-              durationSeconds:
-                typeof data.durationSeconds === 'number' ? data.durationSeconds : 0,
-              minutesUsed: typeof data.minutesUsed === 'number' ? data.minutesUsed : 0,
-              transcript: typeof data.transcript === 'string' ? data.transcript : '',
-              summary: typeof data.summary === 'string' ? data.summary : '',
-              unanswered: Array.isArray(data.unanswered)
-                ? data.unanswered.filter((q): q is string => typeof q === 'string')
-                : [],
-              customerName:
-                typeof data.customerName === 'string' ? data.customerName : null,
-              customerPhone:
-                typeof data.customerPhone === 'string' ? data.customerPhone : null,
-              recordingUrl:
-                typeof data.recordingUrl === 'string' ? data.recordingUrl : null,
-            };
-          })
-          .sort((a, b) => getCallTimestampMs(b) - getCallTimestampMs(a));
+        const list: TenantCallRecord[] = snapshot.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            id: d.id,
+            tenantId:
+              typeof data.tenantId === 'string' && data.tenantId
+                ? data.tenantId
+                : tenantId,
+            source: typeof data.source === 'string' ? data.source : 'widget',
+            direction: typeof data.direction === 'string' ? data.direction : 'inbound',
+            status: typeof data.status === 'string' ? data.status : 'completed',
+            startedAt: (data.startedAt as TenantCallRecord['startedAt']) ?? null,
+            endedAt: (data.endedAt as TenantCallRecord['endedAt']) ?? null,
+            durationSeconds:
+              typeof data.durationSeconds === 'number' ? data.durationSeconds : 0,
+            minutesUsed: typeof data.minutesUsed === 'number' ? data.minutesUsed : 0,
+            transcript: typeof data.transcript === 'string' ? data.transcript : '',
+            summary: typeof data.summary === 'string' ? data.summary : '',
+            unanswered: Array.isArray(data.unanswered)
+              ? data.unanswered.filter((q): q is string => typeof q === 'string')
+              : [],
+            customerName:
+              typeof data.customerName === 'string' ? data.customerName : null,
+            customerPhone:
+              typeof data.customerPhone === 'string' ? data.customerPhone : null,
+            recordingUrl:
+              typeof data.recordingUrl === 'string' ? data.recordingUrl : null,
+            staffName: typeof data.staffName === 'string' ? data.staffName : null,
+            handoffStaffName:
+              typeof data.handoffStaffName === 'string' ? data.handoffStaffName : null,
+            callbackTicketId:
+              typeof data.callbackTicketId === 'string' ? data.callbackTicketId : null,
+            callbackCreated: data.callbackCreated === true,
+            staffExtension:
+              typeof data.staffExtension === 'number' ? data.staffExtension : null,
+            staffUid: typeof data.staffUid === 'string' ? data.staffUid : null,
+            callPurpose:
+              typeof data.callPurpose === 'string' ? data.callPurpose : null,
+            campaignId:
+              typeof data.campaignId === 'string' ? data.campaignId : null,
+            campaignName:
+              typeof data.campaignName === 'string' ? data.campaignName : null,
+            orderId:
+              typeof data.orderId === 'string' ? data.orderId : null,
+            outcome:
+              typeof data.outcome === 'string' ? data.outcome : null,
+          };
+        });
 
-        setCalls(list);
+        setWorkerCalls(list);
         setLoading(false);
         setLoadingMore(false);
       },
@@ -167,8 +206,54 @@ export function CallHistoryTabView({
       },
     );
 
-    return () => unsubscribe();
+    const unsubscribeIncoming = onSnapshot(
+      incomingQuery,
+      (snapshot) => {
+        const list: IncomingCallRecord[] = snapshot.docs.map((d) => ({
+          id: d.id,
+          tenantId,
+          ...(d.data() as Omit<IncomingCallRecord, 'id' | 'tenantId'>),
+        }));
+        setIncomingCalls(list);
+      },
+      (err) => {
+        console.warn('Could not load incomingCalls history:', err);
+      },
+    );
+
+    const ticketsQuery = query(
+      collection(db, 'tenants', tenantId, 'callbackTickets'),
+      orderBy('createdAt', 'desc'),
+      limit(100),
+    );
+    const unsubscribeTickets = onSnapshot(
+      ticketsQuery,
+      (snapshot) => {
+        const ids = new Set<string>();
+        for (const d of snapshot.docs) {
+          const data = d.data() as { callId?: unknown };
+          if (typeof data.callId === 'string' && data.callId.trim()) {
+            ids.add(data.callId.trim());
+          }
+        }
+        setCallbackCallIds(ids);
+      },
+      () => {
+        setCallbackCallIds(new Set());
+      },
+    );
+
+    return () => {
+      unsubscribeCalls();
+      unsubscribeIncoming();
+      unsubscribeTickets();
+    };
   }, [tenantId, pageLimit]);
+
+  const calls = useMemo(
+    () => mergeCallTimelines(workerCalls, incomingCalls),
+    [workerCalls, incomingCalls],
+  );
 
   const hasActiveFilters =
     searchQuery.trim().length > 0 || dateFilter !== 'all' || onlyUnanswered;
@@ -258,11 +343,15 @@ export function CallHistoryTabView({
   };
 
   const handleDeleteCall = async (call: TenantCallRecord) => {
-    if (!tenantId) return;
+    if (!tenantId || isStaff) return;
     setDeletingCall(true);
     setErrorBanner(null);
     try {
-      await deleteDoc(doc(db, 'tenants', tenantId, 'calls', call.id));
+      if (call.incomingCallId) {
+        await deleteDoc(doc(db, 'tenants', tenantId, 'incomingCalls', call.incomingCallId));
+      } else {
+        await deleteDoc(doc(db, 'tenants', tenantId, 'calls', call.id));
+      }
       if (selectedCallId === call.id) {
         setSelectedCallId(null);
       }
@@ -382,54 +471,56 @@ export function CallHistoryTabView({
             </h1>
           </div>
 
-          {/* Right Controls: Tab-Level Toggle ("হিস্ট্রি" / "উত্তর শেখান {count}") + CSV Export */}
+          {/* Right Controls: Owner-level Toggle ("হিস্ট্রি" / "উত্তর শেখান {count}") + CSV Export */}
           <div className="flex flex-wrap items-center gap-2.5">
-            <div
-              role="tablist"
-              aria-label="কল হিস্ট্রি বিভাগ"
-              className="inline-flex items-center rounded-full border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.05] dark:bg-[#0A2E27]/85 p-1"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={subView === 'timeline'}
-                onClick={() => setSubView('timeline')}
-                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                  subView === 'timeline'
-                    ? 'bg-[#0E6B5C] text-[#FAF6F0] shadow-sm'
-                    : 'text-[#355952] dark:text-[#B9CFC9] hover:text-[#06231E] dark:hover:text-[#FAF6F0]'
-                }`}
+            {!isStaff && (
+              <div
+                role="tablist"
+                aria-label="কল হিস্ট্রি বিভাগ"
+                className="inline-flex items-center rounded-full border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.05] dark:bg-[#0A2E27]/85 p-1"
               >
-                <History className="h-3.5 w-3.5" strokeWidth={1.9} />
-                <span>হিস্ট্রি</span>
-              </button>
-
-              <button
-                type="button"
-                role="tab"
-                aria-selected={subView === 'teach'}
-                onClick={() => setSubView('teach')}
-                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                  subView === 'teach'
-                    ? 'bg-[#E9A426] text-[#06231E] shadow-sm'
-                    : 'text-[#355952] dark:text-[#B9CFC9] hover:text-[#06231E] dark:hover:text-[#FAF6F0]'
-                }`}
-              >
-                <BookOpen className="h-3.5 w-3.5" strokeWidth={1.9} />
-                <span>উত্তর শেখান</span>
-                <span
-                  className={`ml-0.5 rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums leading-none ${
-                    subView === 'teach'
-                      ? 'bg-[#06231E]/18 text-[#06231E]'
-                      : unansweredGroups.length > 0
-                        ? 'bg-[#E9A426]/22 text-[#9A650B] dark:text-[#E9A426]'
-                        : 'bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10 text-current'
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={subView === 'timeline'}
+                  onClick={() => setSubView('timeline')}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                    subView === 'timeline'
+                      ? 'bg-[#0E6B5C] text-[#FAF6F0] shadow-sm'
+                      : 'text-[#355952] dark:text-[#B9CFC9] hover:text-[#06231E] dark:hover:text-[#FAF6F0]'
                   }`}
                 >
-                  {unansweredGroups.length}
-                </span>
-              </button>
-            </div>
+                  <History className="h-3.5 w-3.5" strokeWidth={1.9} />
+                  <span>হিস্ট্রি</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={subView === 'teach'}
+                  onClick={() => setSubView('teach')}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                    subView === 'teach'
+                      ? 'bg-[#E9A426] text-[#06231E] shadow-sm'
+                      : 'text-[#355952] dark:text-[#B9CFC9] hover:text-[#06231E] dark:hover:text-[#FAF6F0]'
+                  }`}
+                >
+                  <BookOpen className="h-3.5 w-3.5" strokeWidth={1.9} />
+                  <span>উত্তর শেখান</span>
+                  <span
+                    className={`ml-0.5 rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums leading-none ${
+                      subView === 'teach'
+                        ? 'bg-[#06231E]/18 text-[#06231E]'
+                        : unansweredGroups.length > 0
+                          ? 'bg-[#E9A426]/22 text-[#9A650B] dark:text-[#E9A426]'
+                          : 'bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10 text-current'
+                    }`}
+                  >
+                    {unansweredGroups.length}
+                  </span>
+                </button>
+              </div>
+            )}
 
             {/* CSV Export Button (Disabled with honest tooltip when filtered list empty) */}
             <div className="relative">
@@ -535,7 +626,7 @@ export function CallHistoryTabView({
         </div>
       ) : calls.length === 0 ? (
         renderFirstRunEmpty()
-      ) : subView === 'teach' ? (
+      ) : subView === 'teach' && !isStaff ? (
         <UnansweredTeachBoard
           groups={unansweredGroups}
           dismissingQuestion={dismissingQuestion}
@@ -666,7 +757,7 @@ export function CallHistoryTabView({
                         const durationLabel = formatDurationDigits(call.durationSeconds);
                         const minutesUsed =
                           typeof call.minutesUsed === 'number' ? call.minutesUsed : 0;
-                        const sourceLabel = formatSourceLabel(call.source);
+                        const sourceLabel = formatSourceLabel(call.source, call.isTest);
                         const customerLabel =
                           call.customerName?.trim() ||
                           call.customerPhone?.trim() ||
@@ -705,10 +796,35 @@ export function CallHistoryTabView({
                                   <span className="font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
                                     {timeLabel}
                                   </span>
-                                  <span className="inline-flex items-center gap-1 rounded-full bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/40 text-[#0E6B5C] dark:text-[#7CEAD0] px-2.5 py-0.5 font-semibold">
+                                  <span
+                                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-semibold ${
+                                      call.isTest
+                                        ? 'bg-[#E9A426]/20 text-[#9A650B] dark:text-[#E9A426]'
+                                        : 'bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/40 text-[#0E6B5C] dark:text-[#7CEAD0]'
+                                    }`}
+                                  >
                                     <Globe className="h-3 w-3" strokeWidth={1.8} />
                                     <span>{sourceLabel}</span>
                                   </span>
+                                  {(call.answeredByName || call.handoffStaffName) && (
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-[#2FBF71]/15 text-[#1A7D48] dark:text-[#6EE7A8] px-2.5 py-0.5 font-semibold">
+                                      <User className="h-3 w-3" strokeWidth={2} />
+                                      <span>ধরেছেন: {call.answeredByName || call.handoffStaffName}</span>
+                                    </span>
+                                  )}
+                                  {(call.callbackCreated ||
+                                    Boolean(call.callbackTicketId) ||
+                                    callbackCallIds.has(call.id)) && (
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-[#E9A426]/18 text-[#9A650B] dark:text-[#E9A426] px-2.5 py-0.5 font-semibold">
+                                      <PhoneCall className="h-3 w-3" strokeWidth={2} />
+                                      <span>কলব্যাক</span>
+                                    </span>
+                                  )}
+                                  {call.status === 'missed' && (
+                                    <span className="inline-flex items-center rounded-full bg-[#E4572E]/16 text-[#B53714] dark:text-[#FF9E82] px-2.5 py-0.5 font-semibold">
+                                      মিসড কল
+                                    </span>
+                                  )}
                                   {unansweredCount > 0 && (
                                     <span className="inline-flex items-center gap-1 rounded-full bg-[#E9A426]/18 text-[#9A650B] dark:text-[#E9A426] px-2.5 py-0.5 font-bold tabular-nums">
                                       <HelpCircle className="h-3 w-3" strokeWidth={2} />
@@ -806,7 +922,15 @@ export function CallHistoryTabView({
                   <div className="lg:col-span-5">
                     <CallDetailPanel
                       call={selectedCall}
+                      hasCallback={
+                        selectedCall.callbackCreated ||
+                        Boolean(selectedCall.callbackTicketId) ||
+                        callbackCallIds.has(selectedCall.id)
+                      }
+                      readOnly={isStaff}
                       deleting={deletingCall}
+                      canDialInApp={canDialInApp}
+                      onDialInApp={onDialInApp}
                       onClose={() => setSelectedCallId(null)}
                       onTeachQuestion={(q) => setTeachQuestion(q)}
                       onDeleteCall={handleDeleteCall}
@@ -819,15 +943,17 @@ export function CallHistoryTabView({
         </div>
       )}
 
-      {/* TEACH ANSWER SHEET / DIALOG */}
-      <TeachAnswerModal
-        open={teachQuestion !== null}
-        tenantId={tenantId}
-        initialQuestion={teachQuestion ?? ''}
-        calls={calls}
-        onClose={() => setTeachQuestion(null)}
-        onSuccessToast={(msg) => showToast(msg)}
-      />
+      {/* TEACH ANSWER SHEET / DIALOG (Owner only) */}
+      {!isStaff && (
+        <TeachAnswerModal
+          open={teachQuestion !== null}
+          tenantId={tenantId}
+          initialQuestion={teachQuestion ?? ''}
+          calls={calls}
+          onClose={() => setTeachQuestion(null)}
+          onSuccessToast={(msg) => showToast(msg)}
+        />
+      )}
 
       {/* FLOATING BANGLA TOAST */}
       <AnimatePresence>

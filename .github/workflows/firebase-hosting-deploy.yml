@@ -28,4 +28,4 @@ jobs:
           repoToken: ${{ secrets.GITHUB_TOKEN }}
           firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_XONA }}
           channelId: live
-          projectId: ai-studio-applet-webapp-bef6f
+          projectId: xona-bd

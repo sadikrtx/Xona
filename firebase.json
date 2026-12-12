@@ -1,0 +1,40 @@
+{
+    "firestore": {
+        "database": "ai-studio-9c57f608-b97e-435e-be87-aa3e2956924e",
+        "rules": "firestore.rules"
+    },
+    "hosting": {
+        "headers": [
+            {
+                "headers": [
+                    {
+                        "key": "Cache-Control",
+                        "value": "public, max-age=300"
+                    }
+                ],
+                "source": "/widget.js"
+            },
+            {
+                "headers": [
+                    {
+                        "key": "Cache-Control",
+                        "value": "no-cache"
+                    }
+                ],
+                "source": "/index.html"
+            }
+        ],
+        "ignore": [
+            "firebase.json",
+            "**/.*",
+            "**/node_modules/**"
+        ],
+        "public": "dist",
+        "rewrites": [
+            {
+                "destination": "/index.html",
+                "source": "**"
+            }
+        ]
+    }
+}

@@ -1,24 +1,12 @@
 {
-  "hosting": [
-    {
-      "site": "xona-bd",
-      "public": "dist",
-      "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
-      "rewrites": [{ "source": "**", "destination": "/index.html" }],
-      "headers": [
-        { "source": "/widget.js", "headers": [{ "key": "Cache-Control", "value": "public, max-age=300" }] },
-        { "source": "/index.html", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] }
-      ]
-    },
-    {
-      "site": "xonacall",
-      "public": "dist",
-      "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
-      "rewrites": [{ "source": "**", "destination": "/index.html" }],
-      "headers": [
-        { "source": "/widget.js", "headers": [{ "key": "Cache-Control", "value": "public, max-age=300" }] },
-        { "source": "/index.html", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] }
-      ]
-    }
-  ]
+  "hosting": {
+    "site": "xonacall",
+    "public": "dist",
+    "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+    "rewrites": [{ "source": "**", "destination": "/index.html" }],
+    "headers": [
+      { "source": "/widget.js", "headers": [{ "key": "Cache-Control", "value": "public, max-age=300" }] },
+      { "source": "/index.html", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] }
+    ]
+  }
 }

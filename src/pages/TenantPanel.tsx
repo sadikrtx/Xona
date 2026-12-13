@@ -133,7 +133,7 @@ export function TenantPanel() {
   const navigate = useNavigate();
   const { user, tenant, userLink, staffProfile, isStaff, wrongPortalNotice, clearWrongPortalNotice, logOut } =
     useAuth();
-  const { activePlans, plansLoaded } = useSiteSettings();
+  const { activePlans, plansLoaded, trialMinutes } = useSiteSettings();
   const loadingSiteSettings = !plansLoaded;
 
   const [moreDrawerOpen, setMoreDrawerOpen] = useState(false);
@@ -708,7 +708,14 @@ export function TenantPanel() {
   // Mini circular gauge math for sidebar bottom (r = 16 -> circ ≈ 100.53)
   const miniRadius = 16;
   const miniCirc = 2 * Math.PI * miniRadius;
-  const miniCap = tenant?.plan === 'business' ? 5000 : tenant?.plan === 'growth' ? 1500 : 500;
+  const miniCap =
+    tenant?.plan === 'business'
+      ? Math.max(2000, minutesBalance)
+      : tenant?.plan === 'growth'
+        ? Math.max(500, minutesBalance)
+        : tenant?.plan === 'starter'
+          ? Math.max(100, minutesBalance)
+          : Math.max(tenant?.trialMinutesCredited ?? trialMinutes ?? 5, minutesBalance, 5);
   const miniRatio = Math.min(Math.max(minutesBalance / miniCap, 0), 1);
   const miniOffset = miniCirc * (1 - miniRatio);
 

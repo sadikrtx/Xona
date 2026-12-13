@@ -39,6 +39,7 @@ import {
   DEFAULT_PAYVERIFY_BASE_URL,
   DEFAULT_PAYVERIFY_WEB_URL,
   executePlanDedupeAndCanonicalSync,
+  findDuplicateMinutesPricePlan,
   formatBnBdt,
   formatBnNumber,
   formatBnPerMinuteRate,
@@ -118,6 +119,7 @@ export function AdminPlansView() {
   const [copiedWebhook, setCopiedWebhook] = useState(false);
 
   const autoSeededRef = useRef(false);
+  const autoDedupedRef = useRef(false);
 
   // Subscribe to canonical plans/{planId} collection without orderBy so docs missing sortOrder never vanish
   useEffect(() => {
@@ -133,7 +135,7 @@ export function AdminPlansView() {
         setPlans(list);
         setPlansLoadError(null);
         setLoadingPlans(false);
-        if (list.length > 0) {
+        if (list.length > 0 && computePlanDedupePlan(list).duplicateCount === 0) {
           void syncPublicPlansCatalogSnapshot(db, list).catch(() => undefined);
         }
       },
@@ -146,27 +148,52 @@ export function AdminPlansView() {
     return () => unsub();
   }, []);
 
-  // Guarded one-shot seed of exact 3 canonical plans when catalog is completely empty
+  // Guarded one-shot seed (when empty) OR auto-dedupe (when minutes+price duplicates exist in Firestore)
   useEffect(() => {
-    if (loadingPlans || plansLoadError || plans.length > 0 || autoSeededRef.current) return;
-    autoSeededRef.current = true;
-    setSyncingCanonical(true);
-    void executePlanDedupeAndCanonicalSync(db, [])
-      .then((res) => {
-        if (res.createdCount > 0) {
-          setDedupeNotice(
-            `মূল ${formatBnNumber(res.createdCount)}টি ক্যানোনিকাল প্যাকেজ (স্টার্টার, গ্রোথ, বিজনেস) স্বয়ংক্রিয়ভাবে যুক্ত হয়েছে।`,
-          );
-        }
-      })
-      .catch((err) => {
-        console.error('Auto-seed canonical plans failed:', err);
-        setPlanError(translateFirestoreBillingError(err, 'plans_write'));
-      })
-      .finally(() => {
-        setSyncingCanonical(false);
-      });
-  }, [loadingPlans, plansLoadError, plans.length]);
+    if (loadingPlans || plansLoadError) return;
+    if (plans.length === 0) {
+      if (autoSeededRef.current) return;
+      autoSeededRef.current = true;
+      setSyncingCanonical(true);
+      void executePlanDedupeAndCanonicalSync(db, [])
+        .then((res) => {
+          if (res.createdCount > 0) {
+            setDedupeNotice(
+              `মূল ${formatBnNumber(res.createdCount)}টি ক্যানোনিকাল প্যাকেজ (স্টার্টার, গ্রোথ, বিজনেস) স্বয়ংক্রিয়ভাবে যুক্ত হয়েছে।`,
+            );
+          }
+        })
+        .catch((err) => {
+          console.error('Auto-seed canonical plans failed:', err);
+          setPlanError(translateFirestoreBillingError(err, 'plans_write'));
+        })
+        .finally(() => {
+          setSyncingCanonical(false);
+        });
+      return;
+    }
+
+    const dedupeCheck = computePlanDedupePlan(plans);
+    if (dedupeCheck.duplicateCount > 0 && !autoDedupedRef.current) {
+      autoDedupedRef.current = true;
+      setSyncingCanonical(true);
+      void executePlanDedupeAndCanonicalSync(db, plans)
+        .then((res) => {
+          if (res.removedCount > 0 || res.updatedCount > 0) {
+            setDedupeNotice(
+              `${formatBnNumber(res.removedCount)}টি ডুপ্লিকেট প্যাকেজ স্বয়ংক্রিয়ভাবে মুছে মূল ৩টি সক্রিয় প্যাকেজ (স্টার্টার, গ্রোথ, বিজনেস) সংরক্ষণ করা হয়েছে।`,
+            );
+          }
+        })
+        .catch((err) => {
+          console.error('Auto-dedupe plans failed:', err);
+          setPlanError(translateFirestoreBillingError(err, 'plans_write'));
+        })
+        .finally(() => {
+          setSyncingCanonical(false);
+        });
+    }
+  }, [loadingPlans, plansLoadError, plans]);
 
   // Subscribe to settings/payment
   useEffect(() => {
@@ -291,6 +318,20 @@ export function AdminPlansView() {
     }
     if (!Number.isFinite(validityDays) || validityDays < 0 || validityDays > 3650) {
       setPlanError('মেয়াদ ০ থেকে ৩,৬৫০ দিনের মধ্যে হতে হবে (০ = সীমাহীন)।');
+      return;
+    }
+
+    // Unique guard: warn instead of creating duplicate minutes + price package
+    const duplicate = findDuplicateMinutesPricePlan(plans, {
+      minutes,
+      priceBdt,
+      type: draft.type,
+      excludePlanId: draft.editingPlanId,
+    });
+    if (duplicate) {
+      setPlanError(
+        `একই মিনিট (${formatBnNumber(minutes)}) ও মূল্যে (${formatBnBdt(priceBdt)}) ইতোমধ্যেই "${duplicate.name}" প্যাকেজ আছে — ডুপ্লিকেট তৈরি না করে বিদ্যমান প্যাকেজটি এডিট করুন।`,
+      );
       return;
     }
 

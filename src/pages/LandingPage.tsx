@@ -300,7 +300,7 @@ export function LandingPage() {
                   </button>
 
                   <Link to="/signup" className="xona-btn-secondary px-7 py-3.5 text-base">
-                    <span>
+                    <span className="xona-digits">
                       {trialMinutes > 0
                         ? `ফ্রি অ্যাকাউন্ট খুলুন (${formatBnNumber(trialMinutes)} মিনিট ফ্রি)`
                         : 'অ্যাকাউন্ট খুলুন'}
@@ -795,7 +795,11 @@ export function LandingPage() {
                 </div>
 
                 <Link to="/signup" className="xona-btn-primary w-full py-3.5 text-sm">
-                  <span>নিজের ব্যবসার জন্য শুরু করুন</span>
+                  <span className="xona-digits">
+                    {trialMinutes > 0
+                      ? `${formatBnNumber(trialMinutes)} মিনিট ফ্রি দিয়ে শুরু করুন`
+                      : 'নিজের ব্যবসার জন্য শুরু করুন'}
+                  </span>
                   <ArrowRight className="h-4 w-4" strokeWidth={2} />
                 </Link>
               </div>
@@ -899,7 +903,11 @@ export function LandingPage() {
                   সুপার অ্যাডমিন থেকে মিনিট প্যাক সক্রিয় করা হলেই এখানে প্রকৃত মূল্য ও প্রতি মিনিট রেট দেখা যাবে।
                 </p>
                 <Link to="/signup" className="xona-btn-primary px-6 py-3 text-sm inline-flex">
-                  <span>অ্যাকাউন্ট খুলুন</span>
+                  <span className="xona-digits">
+                    {trialMinutes > 0
+                      ? `ফ্রি অ্যাকাউন্ট খুলুন (${formatBnNumber(trialMinutes)} মিনিট ফ্রি)`
+                      : 'অ্যাকাউন্ট খুলুন'}
+                  </span>
                   <ArrowRight className="h-4 w-4" strokeWidth={2} />
                 </Link>
               </div>

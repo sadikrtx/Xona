@@ -5,7 +5,7 @@ import { AuthSplitShell } from '../components/AuthSplitShell';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
 import { extractReturnTo } from '../lib/authRouting';
-import { formatEnNumber } from '../lib/billingUtils';
+import { formatBnNumber } from '../lib/billingUtils';
 import { translateAuthError } from '../lib/firebase';
 import { BUSINESS_TYPE_OPTIONS } from '../lib/launchDefaults';
 import { normalizeBdPhone } from '../lib/sipUtils';
@@ -124,7 +124,7 @@ export function SignupPage() {
       orbHeadline="কয়েক মিনিটেই চালু করুন আপনার AI কল সেন্টার"
       orbSubline={
         trialMinutes > 0
-          ? `${siteName}-তে অ্যাকাউন্ট খুললেই সাথে সাথে ${formatEnNumber(trialMinutes)} মিনিট ফ্রি ট্রায়াল পাবেন প্রথম টেস্ট কলের জন্য।`
+          ? `${siteName}-তে অ্যাকাউন্ট খুললেই সাথে সাথে ${formatBnNumber(trialMinutes)} মিনিট ফ্রি ট্রায়াল পাবেন প্রথম টেস্ট কলের জন্য।`
           : `${siteName}-তে অ্যাকাউন্ট খুললেই আপনার ব্যবসার জন্য সম্পূর্ণ আলাদা ও সুরক্ষিত ওয়ার্কস্পেস তৈরি হবে।`
       }
     >
@@ -146,8 +146,8 @@ export function SignupPage() {
         {trialMinutes > 0 && (
           <div className="mt-4 rounded-2xl border border-[#2FBF71]/35 bg-[#2FBF71]/10 px-4 py-2.5 flex items-center gap-2 text-xs sm:text-sm font-semibold text-[#177442] dark:text-[#7CE8AB]">
             <Sparkles className="h-4 w-4 text-[#2FBF71] shrink-0" strokeWidth={2} />
-            <span>
-              সাইনআপে {formatEnNumber(trialMinutes)} মিনিট ফ্রি টেস্ট ব্যালান্স — প্রথম কল এখনই পরীক্ষা করতে পারবেন
+            <span className="xona-digits">
+              সাইনআপে {formatBnNumber(trialMinutes)} মিনিট ফ্রি টেস্ট ব্যালান্স — প্রথম কল এখনই পরীক্ষা করতে পারবেন
             </span>
           </div>
         )}

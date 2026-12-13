@@ -95,7 +95,11 @@ export function mergeLaunchSettings(raw?: Partial<LaunchSettings> | null): Launc
       : DEFAULT_LAUNCH_SETTINGS.faqs;
 
   const cap = Number(raw.demoCapMinutes);
-  const trial = Number(raw.trialMinutes);
+  const hasRawTrial =
+    raw.trialMinutes !== null &&
+    raw.trialMinutes !== undefined &&
+    String(raw.trialMinutes).trim() !== '';
+  const trial = hasRawTrial ? Number(raw.trialMinutes) : Number.NaN;
 
   return {
     heroTitle:
@@ -114,7 +118,9 @@ export function mergeLaunchSettings(raw?: Partial<LaunchSettings> | null): Launc
     demoTenantId: typeof raw.demoTenantId === 'string' ? raw.demoTenantId.trim() : '',
     demoWidgetKey: typeof raw.demoWidgetKey === 'string' ? raw.demoWidgetKey.trim() : '',
     trialMinutes:
-      Number.isFinite(trial) && trial >= 0 && trial <= 60 ? Math.round(trial) : 30,
+      Number.isFinite(trial) && trial >= 0 && trial <= 60
+        ? Math.round(trial)
+        : DEFAULT_LAUNCH_SETTINGS.trialMinutes,
     announcementActive: raw.announcementActive === true,
     announcementText: typeof raw.announcementText === 'string' ? raw.announcementText.trim() : '',
     maintenanceMode: raw.maintenanceMode === true,

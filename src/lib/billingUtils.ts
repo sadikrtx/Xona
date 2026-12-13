@@ -164,6 +164,89 @@ export function sortBillingPlans(plans: BillingPlanRecord[]): BillingPlanRecord[
   });
 }
 
+export function getMinutesPriceKey(
+  plan: Pick<BillingPlanRecord, 'minutes' | 'priceBdt' | 'type'>,
+): string {
+  return `${Math.round(Number(plan.minutes) || 0)}|${Math.round(Number(plan.priceBdt) || 0)}|${normalizePlanType(plan.type)}`;
+}
+
+export function findDuplicateMinutesPricePlan(
+  existingPlans: BillingPlanRecord[],
+  candidate: {
+    minutes: number;
+    priceBdt: number;
+    type?: BillingPlanType;
+    excludePlanId?: string | null;
+  },
+): BillingPlanRecord | null {
+  const targetKey = getMinutesPriceKey({
+    minutes: candidate.minutes,
+    priceBdt: candidate.priceBdt,
+    type: candidate.type ?? 'package',
+  });
+  for (const plan of existingPlans) {
+    if (
+      candidate.excludePlanId &&
+      (plan.id === candidate.excludePlanId || plan.planId === candidate.excludePlanId)
+    ) {
+      continue;
+    }
+    if (getMinutesPriceKey(plan) === targetKey) {
+      return plan;
+    }
+  }
+  return null;
+}
+
+export function dedupeActivePlansForDisplay(plans: BillingPlanRecord[]): BillingPlanRecord[] {
+  const activeOnly = plans.filter((p) => p.isActive);
+  const buckets = new Map<string, BillingPlanRecord[]>();
+  for (const plan of activeOnly) {
+    const key = getMinutesPriceKey(plan);
+    const list = buckets.get(key) ?? [];
+    list.push(plan);
+    buckets.set(key, list);
+  }
+
+  const deduped: BillingPlanRecord[] = [];
+  for (const group of buckets.values()) {
+    const canonicalTier = detectCanonicalTierKey(group[0]);
+    const canonicalSpec = canonicalTier
+      ? CANONICAL_CORE_PLANS.find((c) => c.key === canonicalTier) ?? null
+      : null;
+
+    const ranked = [...group].sort((a, b) => {
+      if (canonicalSpec) {
+        const aExact = a.name.trim() === canonicalSpec.name ? 0 : 1;
+        const bExact = b.name.trim() === canonicalSpec.name ? 0 : 1;
+        if (aExact !== bExact) return aExact - bExact;
+      }
+      const aPop = a.isPopular ? 0 : 1;
+      const bPop = b.isPopular ? 0 : 1;
+      if (aPop !== bPop) return aPop - bPop;
+      const orderDiff = (a.sortOrder ?? 999) - (b.sortOrder ?? 999);
+      if (orderDiff !== 0) return orderDiff;
+      return getPlanTimestampMs(a) - getPlanTimestampMs(b);
+    });
+
+    const winner = ranked[0];
+    if (canonicalSpec) {
+      deduped.push({
+        ...winner,
+        name: canonicalSpec.name,
+        sortOrder: canonicalSpec.sortOrder,
+        isPopular: canonicalSpec.isPopular,
+        badgeText: canonicalSpec.badgeText,
+        validityDays: canonicalSpec.validityDays,
+      });
+    } else {
+      deduped.push(winner);
+    }
+  }
+
+  return sortBillingPlans(deduped);
+}
+
 export function isPlanPopular(plan: Pick<BillingPlanRecord, 'isPopular' | 'badgeText'>): boolean {
   return plan.isPopular === true || Boolean(plan.badgeText?.trim());
 }
@@ -319,10 +402,10 @@ export function computePlanDedupePlan(existingPlans: BillingPlanRecord[]): PlanD
     }
   }
 
-  // Dedupe any remaining custom packages by normalized name + minutes + price + type
+  // Dedupe any remaining custom packages strictly by minutes + price + type
   const customBuckets = new Map<string, BillingPlanRecord[]>();
   for (const plan of customPlans) {
-    const sig = `${plan.name.trim().toLowerCase()}|${plan.minutes}|${plan.priceBdt}|${normalizePlanType(plan.type)}`;
+    const sig = getMinutesPriceKey(plan);
     const list = customBuckets.get(sig) ?? [];
     list.push(plan);
     customBuckets.set(sig, list);

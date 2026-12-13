@@ -13,8 +13,8 @@ import {
   type Timestamp,
 } from 'firebase/firestore';
 import {
+  dedupeActivePlansForDisplay,
   normalizeBillingPlanDoc,
-  sortBillingPlans,
   translateFirestoreBillingError,
 } from '../lib/billingUtils';
 import { adminAuth, adminDb, db, handleAdminFirestoreError, OperationType } from '../lib/firebase';
@@ -107,7 +107,11 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
                 ? ''
                 : DEFAULT_WORKER_URL;
           setWorkerUrl(configuredWorker);
-          const rawTrial = Number(data?.trialMinutes);
+          const hasSiteTrial =
+            data?.trialMinutes !== null &&
+            data?.trialMinutes !== undefined &&
+            String(data.trialMinutes).trim() !== '';
+          const rawTrial = hasSiteTrial ? Number(data?.trialMinutes) : Number.NaN;
           setSiteTrialMinutes(
             Number.isFinite(rawTrial) && rawTrial >= 0 && rawTrial <= 60
               ? Math.round(rawTrial)
@@ -219,7 +223,7 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
     const unsubscribeCatalog = onSnapshot(
       catalogQuery,
       (snap) => {
-        const list = sortBillingPlans(
+        const list = dedupeActivePlansForDisplay(
           snap.docs.map((d) => normalizeBillingPlanDoc(d.id, d.data() as Record<string, unknown>)),
         );
         setCatalogFromPlans(list);
@@ -244,7 +248,11 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
           const raw = snap.data() as Partial<LaunchSettings>;
           const merged = mergeLaunchSettings(raw);
           setLaunchSettings(merged);
-          const rawTrial = Number(raw?.trialMinutes);
+          const hasLaunchTrial =
+            raw?.trialMinutes !== null &&
+            raw?.trialMinutes !== undefined &&
+            String(raw.trialMinutes).trim() !== '';
+          const rawTrial = hasLaunchTrial ? Number(raw?.trialMinutes) : Number.NaN;
           setLaunchTrialMinutes(
             Number.isFinite(rawTrial) && rawTrial >= 0 && rawTrial <= 60
               ? Math.round(rawTrial)
@@ -518,7 +526,7 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
           : `public_plan_${i + 1}`;
       normalized.push(normalizeBillingPlanDoc(id, { ...rec, isActive: true }));
     }
-    return sortBillingPlans(normalized);
+    return dedupeActivePlansForDisplay(normalized);
   }, [plans]);
 
   const activePlans = useMemo<BillingPlanRecord[]>(() => {

@@ -132,6 +132,7 @@ export function TenantBillingTab({
     activePlans: plans,
     plansLoaded,
     plansError,
+    trialMinutes,
   } = useSiteSettings();
   const tenantId = tenant?.tenantId ?? '';
   const isOwner = !isStaff && Boolean(user?.uid && tenant?.ownerUid === user.uid);
@@ -491,9 +492,9 @@ export function TenantBillingTab({
     const baseline =
       fromOrder > 0
         ? fromOrder
-        : Math.max(tenant?.trialMinutesCredited || 0, 100);
+        : Math.max(tenant?.trialMinutesCredited ?? trialMinutes ?? 5, 5);
     return Math.max(baseline, minutesBalance, 1);
-  }, [orders, tenant?.trialMinutesCredited, minutesBalance]);
+  }, [orders, tenant?.trialMinutesCredited, trialMinutes, minutesBalance]);
 
   const ringPercent = Math.min(100, Math.max(0, Math.round((minutesBalance / ringCapacity) * 100)));
   const ringRadius = 46;

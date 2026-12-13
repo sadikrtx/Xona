@@ -22,6 +22,7 @@ import {
   getSummaryFirstLine,
   mergeCallTimelines,
 } from '../lib/callHistoryUtils';
+import { useSiteSettings } from '../contexts/SiteSettingsContext';
 import { getLocalDateKey } from '../lib/campaignUtils';
 import { db } from '../lib/firebase';
 import { isSipSoftphoneReady } from '../lib/sipUtils';
@@ -102,6 +103,7 @@ export function TenantDashboardBento({
   simGatewayLink = null,
   incomingCalls = [],
 }: TenantDashboardBentoProps) {
+  const { trialMinutes } = useSiteSettings();
   const [tenantCalls, setTenantCalls] = useState<TenantCallRecord[]>([]);
   const [callsLoading, setCallsLoading] = useState(true);
   const [activeKnowledgeCount, setActiveKnowledgeCount] = useState<number | null>(null);
@@ -309,12 +311,18 @@ export function TenantDashboardBento({
   // Minute gauge circular ring math (r = 52 -> circumference ≈ 326.73)
   const minuteRadius = 52;
   const minuteCircumference = 2 * Math.PI * minuteRadius;
+  const effectiveTrialMins = Math.max(
+    1,
+    tenant?.trialMinutesCredited ?? trialMinutes ?? 5,
+  );
   const minuteCapacity =
     tenant?.plan === 'business'
-      ? 5000
+      ? Math.max(2000, minutesBalance)
       : tenant?.plan === 'growth'
-        ? 1500
-        : 500;
+        ? Math.max(500, minutesBalance)
+        : tenant?.plan === 'starter'
+          ? Math.max(100, minutesBalance)
+          : Math.max(effectiveTrialMins, minutesBalance, 5);
   const minuteRatio = Math.min(Math.max(minutesBalance / minuteCapacity, 0), 1);
   const minuteDashOffset = minuteCircumference * (1 - minuteRatio);
 
@@ -362,8 +370,11 @@ export function TenantDashboardBento({
                 {statusLine}
               </p>
             </div>
-            <span className="text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9] whitespace-nowrap shrink-0">
-              প্ল্যান: {tenant ? getPlanLabel(tenant.plan) : 'ট্রায়াল'}
+            <span className="text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9] whitespace-nowrap shrink-0 xona-digits">
+              প্ল্যান:{' '}
+              {!tenant || tenant.plan === 'trial'
+                ? `ট্রায়াল (${toBanglaNumber(tenant?.trialMinutesCredited ?? trialMinutes)} মিনিট ফ্রি)`
+                : getPlanLabel(tenant.plan)}
             </span>
           </div>
         </section>

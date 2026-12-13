@@ -57,6 +57,7 @@ import {
   evaluateTenantHealthWarnings,
 } from '../lib/adminAuditUtils';
 import {
+  computePlanDedupePlan,
   DEFAULT_PAYVERIFY_BASE_URL,
   DEFAULT_PAYVERIFY_WEB_URL,
   executePlanDedupeAndCanonicalSync,
@@ -65,6 +66,7 @@ import {
   formatBnNumber,
   getOrderStatusMeta,
   manualAdjustTenantMinutesTx,
+  normalizeBillingPlanDoc,
 } from '../lib/billingUtils';
 import { DEFAULT_TRIAL_MINUTES } from '../lib/securityUtils';
 import {
@@ -306,10 +308,19 @@ export function AdminPanel() {
           });
         }
 
-        // 3. Seed exact 3 canonical active plans if plans collection is completely empty
-        const plansSnap = await getDocs(query(collection(db, 'plans'), limit(5)));
-        if (plansSnap.empty) {
-          await executePlanDedupeAndCanonicalSync(db, []);
+        // 3. Seed exact 3 canonical active plans if empty, or clean up minutes+price duplicates automatically
+        const plansSnap = await getDocs(query(collection(db, 'plans'), limit(100)));
+        const existingPlans = plansSnap.docs.map((d) =>
+          normalizeBillingPlanDoc(d.id, d.data() as Record<string, unknown>),
+        );
+        const dedupeCheck = computePlanDedupePlan(existingPlans);
+        if (plansSnap.empty || dedupeCheck.duplicateCount > 0) {
+          const res = await executePlanDedupeAndCanonicalSync(db, existingPlans);
+          if (res.removedCount > 0) {
+            showToast(
+              `${formatBnNumber(res.removedCount)}টি ডুপ্লিকেট প্যাকেজ মুছে মূল ৩টি প্যাকেজ রাখা হয়েছে`,
+            );
+          }
         }
       } catch (err) {
         console.warn('Initial xonacall admin bootstrap skipped/partial:', err);

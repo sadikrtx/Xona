@@ -22,23 +22,6 @@ jobs:
       - name: Build
         run: bun run build
 
-      - name: Deploy Firestore Rules
-        env:
-          FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_XONA }}
-        run: |
-          if [ -z "$FIREBASE_SA_JSON" ]; then
-            echo "::error::Missing FIREBASE_SERVICE_ACCOUNT_XONA secret — cannot deploy firestore.rules."
-            exit 1
-          fi
-          printf '%s' "$FIREBASE_SA_JSON" > "$RUNNER_TEMP/firebase-sa.json"
-          chmod 600 "$RUNNER_TEMP/firebase-sa.json"
-          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/firebase-sa.json"
-          npx --yes firebase-tools deploy --only firestore:rules --project xonacall --non-interactive
-
-      - name: Cleanup temporary credentials
-        if: always()
-        run: rm -f "$RUNNER_TEMP/firebase-sa.json"
-
       - name: Deploy to Firebase Hosting
         uses: FirebaseExtended/action-hosting-deploy@v0
         with:

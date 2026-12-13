@@ -519,7 +519,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 (tenantSnap) => {
                   if (!active) return;
                   if (tenantSnap.exists()) {
-                    const data = tenantSnap.data() as TenantRecord;
+                    const raw = tenantSnap.data() as TenantRecord;
+                    const data: TenantRecord = {
+                      ...raw,
+                      tenantId: raw.tenantId || tenantSnap.id,
+                    };
                     setTenant(data);
 
                     // Create setup booleans default false ONLY if missing; never overwrite true back to false

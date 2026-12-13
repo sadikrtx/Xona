@@ -381,6 +381,7 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
         phone: cleanPhone,
         address: cleanAddress,
         websiteUrl: cleanWebsite,
+        updatedAt: serverTimestamp(),
       });
       void syncPublicWidgetIfPresent(tenant, { businessName: cleanName });
       setEditingBusiness(false);
@@ -425,12 +426,14 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
 
     setSavingAi(true);
     try {
+      const cleanVoice: AiVoiceOption = voice === 'male' ? 'male' : 'female';
       await updateDoc(doc(db, 'tenants', tenant.tenantId), {
         aiSettings: {
           botName: cleanBotName,
           greeting: cleanGreeting,
-          voice,
+          voice: cleanVoice,
         },
+        updatedAt: serverTimestamp(),
       });
       void syncPublicWidgetIfPresent(tenant, { botName: cleanBotName });
       showToast('AI পরিচিতি সেভ হয়েছে');
@@ -468,12 +471,17 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
 
     setSavingHours(true);
     try {
+      const validWeekdaySet = new Set<WeekdayKey>(BANGLA_WEEKDAYS.map((d) => d.key));
+      const cleanHolidays = Array.from(
+        new Set(holidays.filter((day): day is WeekdayKey => validWeekdaySet.has(day))),
+      ).slice(0, 7);
       await updateDoc(doc(db, 'tenants', tenant.tenantId), {
         officeHours: {
-          openTime: openTime.slice(0, 10),
-          closeTime: closeTime.slice(0, 10),
-          holidays: holidays.slice(0, 7),
+          openTime: openTime.trim().slice(0, 10),
+          closeTime: closeTime.trim().slice(0, 10),
+          holidays: cleanHolidays,
         },
+        updatedAt: serverTimestamp(),
       });
       showToast('অফিস সময় সেভ হয়েছে');
     } catch (error) {
@@ -508,6 +516,7 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
           notifyEmail: alertEmail.trim().slice(0, 254),
         },
         recordingConsentEnabled,
+        updatedAt: serverTimestamp(),
       });
       showToast('অ্যালার্ট ও সুপারভাইজার নীতি সেভ হয়েছে');
     } catch (error) {
@@ -533,6 +542,7 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
           useCallerNameInAiGreeting,
           anonymiseCallsOnCustomerDelete,
         },
+        updatedAt: serverTimestamp(),
       });
       showToast('CRM ও প্রাইভেসি সেটিংস সেভ হয়েছে');
     } catch (error) {
@@ -660,6 +670,7 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
           totpEnabled,
           sessionIdleMinutes: cleanMins,
         },
+        updatedAt: serverTimestamp(),
       });
       setSessionIdleMinutes(cleanMins);
       showToast('সেশন ও নিরাপত্তা সেটিংস সেভ হয়েছে');
@@ -697,6 +708,7 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
     try {
       await updateDoc(doc(db, 'tenants', tenant.tenantId), {
         abuseSettings: normalized,
+        updatedAt: serverTimestamp(),
       });
       await syncPublicWidgetIfPresent({
         ...tenant,

@@ -47,6 +47,7 @@ service cloud.firestore {
     function isTenantOwner(tenantId) {
       return isSignedIn() &&
         exists(/databases/$(database)/documents/tenants/$(tenantId)) &&
+        'ownerUid' in get(/databases/$(database)/documents/tenants/$(tenantId)).data &&
         get(/databases/$(database)/documents/tenants/$(tenantId)).data.ownerUid == request.auth.uid;
     }
 
@@ -253,7 +254,7 @@ service cloud.firestore {
       return ai is map &&
         ai.keys().hasOnly(['botName', 'greeting', 'voice']) &&
         (!('botName' in ai) || (ai.botName is string && ai.botName.size() >= 1 && ai.botName.size() <= 80)) &&
-        (!('greeting' in ai) || (ai.greeting is string && ai.greeting.size() <= 300)) &&
+        (!('greeting' in ai) || (ai.greeting is string && ai.greeting.size() <= 500)) &&
         (!('voice' in ai) || (ai.voice is string && ai.voice in ['female', 'male']));
     }
 
@@ -1663,7 +1664,16 @@ service cloud.firestore {
     match /tenants/{tenantId} {
       allow get: if isSignedIn() &&
         isValidId(tenantId) &&
-        (isSuperAdmin() || (resource != null && (existing().ownerUid == request.auth.uid || isActiveTenantStaff(tenantId))));
+        (
+          isSuperAdmin() ||
+          (
+            resource != null &&
+            (
+              ('ownerUid' in existing() && existing().ownerUid == request.auth.uid) ||
+              isActiveTenantStaff(tenantId)
+            )
+          )
+        );
 
       allow list: if isSignedIn() &&
         (resource.data.ownerUid == request.auth.uid || isSuperAdmin());
@@ -1689,10 +1699,9 @@ service cloud.firestore {
 
       allow update: if isSignedIn() &&
         isValidId(tenantId) &&
-        incoming().tenantId == existing().tenantId &&
-        incoming().ownerUid == existing().ownerUid &&
-        incoming().ownerEmail == existing().ownerEmail &&
-        incoming().createdAt == existing().createdAt &&
+        !incoming().diff(existing()).affectedKeys().hasAny([
+          'tenantId', 'ownerUid', 'ownerEmail', 'createdAt'
+        ]) &&
         (
           (
             isSuperAdmin() &&
@@ -1718,8 +1727,9 @@ service cloud.firestore {
             (!incoming().diff(existing()).affectedKeys().hasAny(['trialMinutesCredited']) || (incoming().trialMinutesCredited is number && incoming().trialMinutesCredited >= 0 && incoming().trialMinutesCredited <= 60))
           ) ||
           (
+            'ownerUid' in existing() &&
             existing().ownerUid == request.auth.uid &&
-            existing().status != 'suspended' &&
+            (!('status' in existing()) || existing().status != 'suspended') &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'businessName', 'businessType', 'ownerName', 'phone', 'address', 'websiteUrl',
               'setup', 'aiSettings', 'officeHours', 'aiRules', 'liveData',
@@ -1730,10 +1740,11 @@ service cloud.firestore {
             isValidTenantEditableChanges(incoming(), incoming().diff(existing()).affectedKeys())
           ) ||
           (
+            'ownerUid' in existing() &&
             existing().ownerUid == request.auth.uid &&
-            existing().status != 'suspended' &&
-            existing().trialGranted != true &&
-            existing().minutesBalance == 0 &&
+            (!('status' in existing()) || existing().status != 'suspended') &&
+            (!('trialGranted' in existing()) || existing().trialGranted != true) &&
+            (!('minutesBalance' in existing()) || existing().minutesBalance == 0) &&
             incoming().trialGranted == true &&
             incoming().trialGrantedAt == request.time &&
             isExpectedTrialMinutes(incoming().minutesBalance) &&

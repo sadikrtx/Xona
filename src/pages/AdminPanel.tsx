@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -31,11 +31,14 @@ import {
   collection,
   collectionGroup,
   doc,
+  getDoc,
   getDocs,
   limit,
   onSnapshot,
   orderBy,
   query,
+  serverTimestamp,
+  setDoc,
   updateDoc,
 } from 'firebase/firestore';
 import { AdminBillingOrdersView } from '../components/admin/AdminBillingOrdersView';
@@ -54,12 +57,16 @@ import {
   evaluateTenantHealthWarnings,
 } from '../lib/adminAuditUtils';
 import {
+  DEFAULT_PAYVERIFY_BASE_URL,
+  DEFAULT_PAYVERIFY_WEB_URL,
+  executePlanDedupeAndCanonicalSync,
   formatBnBdt,
   formatBnDateTime,
   formatBnNumber,
   getOrderStatusMeta,
   manualAdjustTenantMinutesTx,
 } from '../lib/billingUtils';
+import { DEFAULT_TRIAL_MINUTES } from '../lib/securityUtils';
 import {
   formatDurationDigits,
   getCallTimestampMs,
@@ -248,6 +255,67 @@ export function AdminPanel() {
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
   }, [activeTab]);
+
+  const bootstrappedProjectRef = useRef(false);
+
+  // One-time non-destructive bootstrap for fresh xonacall project when Super Admin first signs in.
+  // Never overwrites existing saved siteName, workerUrl, trialMinutes, PayVerify state, or plans.
+  useEffect(() => {
+    if (!authReady || !user || !isSuperAdmin || bootstrappedProjectRef.current) return;
+    bootstrappedProjectRef.current = true;
+
+    void (async () => {
+      try {
+        // 1. Ensure settings/site has siteName='Xona', workerUrl, and trialMinutes=5 if missing
+        const siteRef = doc(db, 'settings', 'site');
+        const siteSnap = await getDoc(siteRef);
+        if (!siteSnap.exists()) {
+          await setDoc(siteRef, {
+            siteName: 'Xona',
+            workerUrl: 'https://xona.muktasadik8.workers.dev',
+            trialMinutes: DEFAULT_TRIAL_MINUTES,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          const siteData = siteSnap.data() as Record<string, unknown>;
+          const patch: Record<string, unknown> = {};
+          if (typeof siteData.siteName !== 'string' || !siteData.siteName.trim()) {
+            patch.siteName = 'Xona';
+          }
+          if (typeof siteData.workerUrl !== 'string') {
+            patch.workerUrl = 'https://xona.muktasadik8.workers.dev';
+          }
+          if (typeof siteData.trialMinutes !== 'number') {
+            patch.trialMinutes = DEFAULT_TRIAL_MINUTES;
+          }
+          if (Object.keys(patch).length > 0) {
+            patch.updatedAt = serverTimestamp();
+            await setDoc(siteRef, patch, { merge: true });
+          }
+        }
+
+        // 2. Ensure settings/payment exists with PayVerify ON & existing URLs (never clobbers existing doc)
+        const paymentRef = doc(db, 'settings', 'payment');
+        const paymentSnap = await getDoc(paymentRef);
+        if (!paymentSnap.exists()) {
+          await setDoc(paymentRef, {
+            payVerifyEnabled: true,
+            payBaseUrl: DEFAULT_PAYVERIFY_BASE_URL,
+            payWebUrl: DEFAULT_PAYVERIFY_WEB_URL,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        // 3. Seed exact 3 canonical active plans if plans collection is completely empty
+        const plansSnap = await getDocs(query(collection(db, 'plans'), limit(5)));
+        if (plansSnap.empty) {
+          await executePlanDedupeAndCanonicalSync(db, []);
+        }
+      } catch (err) {
+        console.warn('Initial xonacall admin bootstrap skipped/partial:', err);
+      }
+    })();
+  }, [authReady, user, isSuperAdmin]);
 
   // Read-only listener for settings/payment (never writes or resets PayVerify ON state)
   useEffect(() => {

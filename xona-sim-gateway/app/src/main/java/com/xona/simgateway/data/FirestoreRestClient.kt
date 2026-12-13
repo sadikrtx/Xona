@@ -17,7 +17,7 @@ import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 /**
- * Lightweight Firestore REST v1 client targeting the owner's `xona-bd` `(default)` database.
+ * Lightweight Firestore REST v1 client targeting the owner's `xonacall` `(default)` database.
  * Enforces the exact same `firestore.rules` as the Web SDK and works on all Android devices
  * (including phones without Google Play Services).
  */

@@ -20,7 +20,7 @@ export const DEFAULT_LAUNCH_SETTINGS: LaunchSettings = {
   demoCapMinutes: 2,
   demoTenantId: '',
   demoWidgetKey: '',
-  trialMinutes: 30,
+  trialMinutes: 5,
   announcementActive: false,
   announcementText: '',
   maintenanceMode: false,

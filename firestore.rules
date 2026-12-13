@@ -530,7 +530,7 @@ service cloud.firestore {
         ) || (
           !exists(/databases/$(database)/documents/settings/site) &&
           !exists(/databases/$(database)/documents/settings/launch) &&
-          mins == 30
+          mins == 5
         )
       );
     }
@@ -1474,7 +1474,7 @@ service cloud.firestore {
           (
             incoming().siteName == 'Xona' &&
             (!('workerUrl' in incoming()) || incoming().workerUrl == 'https://xona.muktasadik8.workers.dev') &&
-            (!('trialMinutes' in incoming()) || incoming().trialMinutes == 30) &&
+            (!('trialMinutes' in incoming()) || incoming().trialMinutes == 5) &&
             !('lastBackupAt' in incoming()) &&
             !('lastBackupByEmail' in incoming()) &&
             !('defaultSessionIdleMinutes' in incoming()) &&
@@ -1524,10 +1524,15 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Settings: Super Admin allow-list (PII isolated)
+    // Settings: Super Admin allow-list (PII isolated; allows one-time owner bootstrap if doc does not yet exist)
     match /settings/superAdmins {
       allow get: if isSuperAdmin();
-      allow create: if false;
+      allow create: if isSignedIn() &&
+        request.auth.token.email != null &&
+        request.auth.token.email.lower() == 'muktasadik8@gmail.com' &&
+        isValidSuperAdminSettings(incoming()) &&
+        incoming().emails.size() == 1 &&
+        incoming().emails[0].lower() == 'muktasadik8@gmail.com';
       allow update: if isSignedIn() &&
         isValidSuperAdminSettings(incoming()) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['emails']) &&

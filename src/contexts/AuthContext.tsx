@@ -17,6 +17,7 @@ import {
   query,
   runTransaction,
   serverTimestamp,
+  setDoc,
   updateDoc,
   writeBatch,
   type Firestore,
@@ -32,6 +33,7 @@ import {
 import {
   DEFAULT_TRIAL_MINUTES,
   hashSecretCode,
+  OWNER_BOOTSTRAP_ADMIN_EMAIL,
   verifyTotpCode,
 } from '../lib/securityUtils';
 import { ensureOwnerStaffRecord } from '../lib/staffUtils';
@@ -176,8 +178,9 @@ async function checkIsSuperAdminOnDb(
 ): Promise<boolean> {
   if (!email) return false;
   const normalized = email.trim().toLowerCase();
+  const ref = doc(targetDb, 'settings', 'superAdmins');
   try {
-    const snap = await getDoc(doc(targetDb, 'settings', 'superAdmins'));
+    const snap = await getDoc(ref);
     if (!snap.exists()) return false;
     const data = snap.data();
     if (!Array.isArray(data?.emails)) return false;
@@ -185,6 +188,25 @@ async function checkIsSuperAdminOnDb(
       (entry: unknown) => typeof entry === 'string' && entry.trim().toLowerCase() === normalized,
     );
   } catch {
+    // On a fresh xonacall database where settings/superAdmins does not exist yet,
+    // Firestore rules allow one-time initial seed strictly for OWNER_BOOTSTRAP_ADMIN_EMAIL.
+    if (normalized === OWNER_BOOTSTRAP_ADMIN_EMAIL) {
+      try {
+        await setDoc(ref, { emails: [OWNER_BOOTSTRAP_ADMIN_EMAIL] });
+        const verifySnap = await getDoc(ref);
+        if (verifySnap.exists()) {
+          const data = verifySnap.data();
+          if (Array.isArray(data?.emails)) {
+            return data.emails.some(
+              (entry: unknown) =>
+                typeof entry === 'string' && entry.trim().toLowerCase() === normalized,
+            );
+          }
+        }
+      } catch {
+        // Doc already exists without this email or rules not yet published
+      }
+    }
     // Non-admin users receive permission-denied on settings/superAdmins by design (PII isolation)
     return false;
   }

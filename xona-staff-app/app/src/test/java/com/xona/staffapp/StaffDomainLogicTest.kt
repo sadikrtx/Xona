@@ -32,7 +32,7 @@ class StaffDomainLogicTest {
         assertEquals("staff@xona.bd", parsedLogin?.email)
         assertEquals(102, parsedLogin?.extension)
 
-        val webInvite = "https://xona-bd.web.app/invite/token1234567890abcdef"
+        val webInvite = "https://xonacall.web.app/invite/token1234567890abcdef"
         val parsedWeb = StaffDomainLogic.parseDeepLinkOrQr(webInvite)
         assertEquals("invite", parsedWeb?.mode)
         assertEquals("token1234567890abcdef", parsedWeb?.inviteToken)

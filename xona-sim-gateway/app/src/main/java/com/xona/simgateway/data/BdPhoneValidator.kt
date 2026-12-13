@@ -43,7 +43,7 @@ object BdPhoneValidator {
     }
 
     /**
-     * Parses either a full QR URI (`xona-sim://pair?code=ABCD1234&project=xona-bd`)
+     * Parses either a full QR URI (`xona-sim://pair?code=ABCD1234&project=xonacall`)
      * or a manually typed pairing code (`ABCD-1234` or `ABCD1234`).
      */
     fun extractPairingCode(rawInput: String?): String? {

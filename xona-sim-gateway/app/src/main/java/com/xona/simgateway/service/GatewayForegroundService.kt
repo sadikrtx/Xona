@@ -31,7 +31,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Persistent foreground service keeping the SIM Gateway online:
- * - Sends 30-second heartbeats (model, SIM, operator, battery, signal, counters) to xona-bd Firestore.
+ * - Sends 30-second heartbeats (model, SIM, operator, battery, signal, counters) to xonacall Firestore.
  * - Polls for panel dial commands every 2.5 seconds; dials ONLY panel-issued BD numbers,
  *   enforcing pause switch, daily dial limit, and one-call-at-a-time busy lock.
  * - Observes Telephony call state transitions to report outbound outcomes and incoming/missed calls.

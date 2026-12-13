@@ -25,11 +25,11 @@ Expected APK output:
 `xona-staff-app/app/build/outputs/apk/debug/app-debug.apk`
 
 ### Optional: Enable Push Wake-Up When App Is Force-Killed (FCM)
-1. Download `google-services.json` for Android app `com.xona.staffapp` from Firebase Console (`xona-bd`) and place it at `xona-staff-app/app/google-services.json`.
+1. Download `google-services.json` for Android app `com.xona.staffapp` from Firebase Console (`xonacall`) and place it at `xona-staff-app/app/google-services.json`.
 2. Add the Google Services Gradle plugin if you want automatic FCM registration at launch. Without `google-services.json`, the app still rings reliably via its Foreground Service (`StaffPresenceService`) and honors battery optimization exemption.
 
 ### Deploy Updated Firestore Rules
-Deploy the updated root `firestore.rules` to Firebase project `xona-bd` so `mobileApp` device registration/revocation, atomic `ai-takeover`, and fallback callback tickets are permitted:
+Deploy the updated root `firestore.rules` to Firebase project `xonacall` so `mobileApp` device registration/revocation, atomic `ai-takeover`, and fallback callback tickets are permitted:
 ```bash
 firebase deploy --only firestore:rules
 ```

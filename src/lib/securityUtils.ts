@@ -8,7 +8,8 @@ import { parseDateValue } from './callHistoryUtils';
 
 /* ---------- Constants & Defaults ---------- */
 
-export const DEFAULT_TRIAL_MINUTES = 30;
+export const DEFAULT_TRIAL_MINUTES = 5;
+export const OWNER_BOOTSTRAP_ADMIN_EMAIL = 'muktasadik8@gmail.com';
 export const DEFAULT_SESSION_IDLE_MINUTES = 60;
 export const MIN_SESSION_IDLE_MINUTES = 5;
 export const MAX_SESSION_IDLE_MINUTES = 1440;

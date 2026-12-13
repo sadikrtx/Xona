@@ -1,6 +1,6 @@
 # Xona SIM Gateway (Android Companion App)
 
-Kotlin + Jetpack Compose companion app for pairing an Android phone's SIM with a Xona tenant panel (`xona-bd`).
+Kotlin + Jetpack Compose companion app for pairing an Android phone's SIM with a Xona tenant panel (`xonacall`).
 
 ## Honest Capabilities & Limits
 - Android does **not** allow apps to inject AI voice into a standard SIM call or stream SIM call audio to a browser.

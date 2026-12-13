@@ -35,14 +35,14 @@ class GatewayLogicTest {
 
     @Test
     fun parsesQrUriAndManualPairingCodes() {
-        val fromUri = BdPhoneValidator.extractPairingCode("xona-sim://pair?code=AB23CD45&project=xona-bd")
+        val fromUri = BdPhoneValidator.extractPairingCode("xona-sim://pair?code=AB23CD45&project=xonacall")
         assertEquals("AB23CD45", fromUri)
 
         val fromManual = BdPhoneValidator.extractPairingCode("ab23-cd45")
         assertEquals("AB23CD45", fromManual)
 
         assertNull(BdPhoneValidator.extractPairingCode("short"))
-        assertNull(BdPhoneValidator.extractPairingCode("xona-sim://pair?project=xona-bd"))
+        assertNull(BdPhoneValidator.extractPairingCode("xona-sim://pair?project=xonacall"))
     }
 
     @Test

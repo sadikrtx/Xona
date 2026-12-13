@@ -306,9 +306,10 @@ export function SimGatewayStudio({
       )}
 
       {loadingSimGateway ? (
-        <div className="xona-glass p-8 space-y-4">
-          <div className="h-8 w-48 rounded-xl bg-[#0E6B5C]/15 dark:bg-[#FAF6F0]/10 animate-pulse" />
-          <div className="h-32 rounded-2xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+        <div className="xona-glass p-8 text-center">
+          <p className="text-sm font-medium text-[#355952] dark:text-[#B9CFC9]">
+            SIM গেটওয়ে তথ্য লোড হচ্ছে...
+          </p>
         </div>
       ) : isPaired && simGatewayLink ? (
         /* PAIRED DEVICE STUDIO */

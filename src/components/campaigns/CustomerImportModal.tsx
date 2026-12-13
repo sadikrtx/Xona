@@ -248,10 +248,10 @@ export function CustomerImportModal({
                 </span>
               </div>
 
-              <div className="flex items-center gap-2 font-mono text-[11px] text-[#4C7169] dark:text-[#B9CFC9] shrink-0">
-                {row.orderId && <span>#{row.orderId}</span>}
-                {row.amount > 0 && <span>{row.amount} BDT</span>}
-                <span className="text-[10px] opacity-70">লাইন {row.lineNumber}</span>
+              <div className="flex items-center gap-2 text-[11px] text-[#4C7169] dark:text-[#B9CFC9] shrink-0 xona-digits">
+                {row.orderId && <span className="font-mono">#{row.orderId}</span>}
+                {row.amount > 0 && <span>৳{toBanglaNumber(row.amount)}</span>}
+                <span className="text-[10px] opacity-70">লাইন {toBanglaNumber(row.lineNumber)}</span>
               </div>
             </div>
 

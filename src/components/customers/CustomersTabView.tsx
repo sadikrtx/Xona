@@ -32,7 +32,11 @@ import {
   mergeDuplicateCustomers,
   syncRecentCallsToCustomers,
 } from '../../lib/customerCrmUtils';
-import { formatShortBanglaDate, parseDateValue } from '../../lib/callHistoryUtils';
+import {
+  formatBanglaDateTimeWithSeparator,
+  formatShortBanglaDate,
+  parseDateValue,
+} from '../../lib/callHistoryUtils';
 import { normalizeDigitsToEnglish } from '../../lib/campaignUtils';
 import {
   toBanglaNumber,
@@ -98,9 +102,28 @@ export const CustomersTabView: React.FC<CustomersTabViewProps> = ({
 
   const [syncingCalls, setSyncingCalls] = useState(false);
   const [mergingDuplicates, setMergingDuplicates] = useState(false);
+  const [scannedDuplicates, setScannedDuplicates] = useState<CustomerRecord[]>([]);
   const [exportingCsv, setExportingCsv] = useState(false);
   const [bannerNotice, setBannerNotice] = useState<string | null>(null);
   const didInitialSyncRef = useRef(false);
+
+  // Lightweight tenant-wide duplicate scan (beyond page 1)
+  const refreshDuplicateScan = useCallback(async () => {
+    if (!tenantId) return;
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'tenants', tenantId, 'customers'), limit(300)),
+      );
+      setScannedDuplicates(
+        snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<CustomerRecord, 'id'>),
+        })),
+      );
+    } catch {
+      // fallback to currently loaded customers
+    }
+  }, [tenantId]);
 
   // Build Firestore paged query constraints (avoids composite index pitfalls cleanly)
   const buildFirstPageConstraints = useCallback((): QueryConstraint[] => {
@@ -162,12 +185,14 @@ export const CustomersTabView: React.FC<CustomersTabViewProps> = ({
     return () => unsub();
   }, [tenantId, buildFirstPageConstraints]);
 
-  // One-time background sync of recent calls -> customer cards on first visit
+  // One-time background sync of recent calls -> customer cards on first visit + duplicate scan
   useEffect(() => {
     if (!tenantId || didInitialSyncRef.current) return;
     didInitialSyncRef.current = true;
-    void syncRecentCallsToCustomers(db, tenantId, 35);
-  }, [tenantId]);
+    void syncRecentCallsToCustomers(db, tenantId, 35).finally(() => {
+      void refreshDuplicateScan();
+    });
+  }, [tenantId, refreshDuplicateScan]);
 
   const handleLoadMore = async () => {
     if (!lastDocRef.current || loadingMore || !hasMore) return;
@@ -231,6 +256,7 @@ export const CustomersTabView: React.FC<CustomersTabViewProps> = ({
     setBannerNotice(null);
     try {
       const count = await syncRecentCallsToCustomers(db, tenantId, 50);
+      await refreshDuplicateScan();
       setBannerNotice(
         count > 0
           ? `${toBanglaNumber(count)}টি সাম্প্রতিক কল থেকে কাস্টমার কার্ড হালনাগাদ হয়েছে।`
@@ -241,9 +267,17 @@ export const CustomersTabView: React.FC<CustomersTabViewProps> = ({
     }
   };
 
-  const duplicateGroups = useMemo(
-    () => findDuplicateCustomerGroups(customers),
-    [customers],
+  const duplicateGroups = useMemo(() => {
+    // Combine live-subscribed page with tenant-wide scan so duplicates on page 2+ are caught
+    const byId = new Map<string, CustomerRecord>();
+    for (const c of scannedDuplicates) byId.set(c.id, c);
+    for (const c of customers) byId.set(c.id, c);
+    return findDuplicateCustomerGroups(Array.from(byId.values()));
+  }, [customers, scannedDuplicates]);
+
+  const totalExtraDuplicateCards = useMemo(
+    () => duplicateGroups.reduce((acc, g) => acc + Math.max(0, g.docs.length - 1), 0),
+    [duplicateGroups],
   );
 
   const handleMergeDuplicates = async () => {
@@ -251,15 +285,18 @@ export const CustomersTabView: React.FC<CustomersTabViewProps> = ({
     setMergingDuplicates(true);
     setBannerNotice(null);
     try {
+      const groupCount = duplicateGroups.length;
+      const extraCards = totalExtraDuplicateCards;
       for (const group of duplicateGroups) {
         await mergeDuplicateCustomers(db, tenantId, group.normalizedPhone, group.docs);
       }
+      await refreshDuplicateScan();
       setBannerNotice(
-        `${toBanglaNumber(duplicateGroups.length)}টি ডুপ্লিকেট নাম্বার একত্রিত করা হয়েছে।`,
+        `${toBanglaNumber(groupCount)}টি নাম্বারের অতিরিক্ত ${toBanglaNumber(extraCards)}টি ডুপ্লিকেট কার্ড একত্রিত করা হয়েছে।`,
       );
     } catch (err) {
       console.error('Merge duplicates failed:', err);
-      setBannerNotice('ডুপ্লিকেট মার্জ করতে সমস্যা হয়েছে।');
+      setBannerNotice('ডুপ্লিকেট মার্জ করতে সমস্যা হয়েছে। পুনরায় চেষ্টা করুন।');
     } finally {
       setMergingDuplicates(false);
     }
@@ -411,8 +448,9 @@ export const CustomersTabView: React.FC<CustomersTabViewProps> = ({
 
       {duplicateGroups.length > 0 && (
         <div className="rounded-2xl border border-[#E9A426]/50 bg-[#E9A426]/12 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs font-bold text-[#9A650B] dark:text-[#FFE09A]">
-            একই নাম্বারে {toBanglaNumber(duplicateGroups.length)}টি ডুপ্লিকেট কাস্টমার কার্ড পাওয়া গেছে।
+          <div className="text-xs font-bold text-[#9A650B] dark:text-[#FFE09A] xona-digits">
+            একই নাম্বারে {toBanglaNumber(duplicateGroups.length)}টি গ্রুপে মোট{' '}
+            {toBanglaNumber(totalExtraDuplicateCards)}টি অতিরিক্ত ডুপ্লিকেট কার্ড পাওয়া গেছে।
           </div>
           <button
             type="button"
@@ -421,7 +459,7 @@ export const CustomersTabView: React.FC<CustomersTabViewProps> = ({
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#E9A426] hover:bg-[#D99117] text-[#06231E] text-xs font-extrabold transition-colors"
           >
             <Merge className="w-3.5 h-3.5" />
-            {mergingDuplicates ? 'মার্জ হচ্ছে...' : 'ডুপ্লিকেট মার্জ করুন'}
+            {mergingDuplicates ? 'মার্জ হচ্ছে...' : 'সব ডুপ্লিকেট মার্জ করুন'}
           </button>
         </div>
       )}
@@ -435,8 +473,8 @@ export const CustomersTabView: React.FC<CustomersTabViewProps> = ({
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="নাম, মোবাইল নাম্বার বা ট্যাগ দিয়ে খুঁজুন..."
-              className="w-full pl-10 pr-4 py-2.5 rounded-2xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#0B2823] text-sm focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
+              placeholder="নাম, মোবাইল নাম্বার বা ট্যাগ লিখে খুঁজুন..."
+              className="w-full pl-10 pr-4 py-2.5 rounded-2xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#0B2823] text-sm placeholder:italic placeholder:text-[#6E8B84]/70 dark:placeholder:text-[#8FB0A8]/45 focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
             />
           </div>
 
@@ -541,12 +579,14 @@ export const CustomersTabView: React.FC<CustomersTabViewProps> = ({
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#355952] dark:text-[#A3C2BB] tabular-nums">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#355952] dark:text-[#A3C2BB] xona-digits">
                       <span>{c.operator}</span>
                       <span>·</span>
                       <span>প্রথম: {formatShortBanglaDate(firstDt)}</span>
                       <span>·</span>
-                      <span>শেষ: {formatShortBanglaDate(lastDt)}</span>
+                      <span>
+                        শেষ: {lastDt ? formatBanglaDateTimeWithSeparator(lastDt) : '—'}
+                      </span>
                     </div>
 
                     {(c.tags || []).length > 0 && (
@@ -559,7 +599,7 @@ export const CustomersTabView: React.FC<CustomersTabViewProps> = ({
 
                 {/* Right Ledger Metrics */}
                 <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0 border-t sm:border-t-0 pt-2.5 sm:pt-0 border-[#D8CBBB]/60 dark:border-[#17463E]/60">
-                  <div className="flex items-center gap-3 text-xs tabular-nums">
+                  <div className="flex items-center gap-3 text-xs xona-digits">
                     <span className="inline-flex items-center gap-1 font-bold">
                       <PhoneCall className="w-3.5 h-3.5 text-[#0E6B5C] dark:text-[#7CEAD0]" />
                       {toBanglaNumber(c.totalCalls || 0)} কল
@@ -574,7 +614,7 @@ export const CustomersTabView: React.FC<CustomersTabViewProps> = ({
                     )}
                   </div>
 
-                  <div className="text-sm font-extrabold tabular-nums text-[#06231E] dark:text-[#E9A426]">
+                  <div className="text-sm font-extrabold xona-digits text-[#06231E] dark:text-[#E9A426]">
                     {(c.totalValueBdt || 0) > 0 ? formatBdtCompact(c.totalValueBdt) : '—'}
                   </div>
                 </div>
@@ -605,6 +645,7 @@ export const CustomersTabView: React.FC<CustomersTabViewProps> = ({
         onClose={() => setImportOpen(false)}
         onImported={(count) => {
           setBannerNotice(`${toBanglaNumber(count)} জন কাস্টমার সফলভাবে কল বইয়ে যোগ হয়েছে।`);
+          void refreshDuplicateScan();
         }}
       />
 
@@ -624,6 +665,7 @@ export const CustomersTabView: React.FC<CustomersTabViewProps> = ({
         onDeleted={(deletedId, msg) => {
           setSelectedCustomerId((prev) => (prev === deletedId ? null : prev));
           setBannerNotice(msg);
+          void refreshDuplicateScan();
         }}
       />
     </div>

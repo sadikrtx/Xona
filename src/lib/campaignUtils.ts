@@ -865,3 +865,114 @@ export function exportCampaignResultsCsv(
   document.body.removeChild(anchor);
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+export function formatBanglaClockWindow(startHHMM: string, endHHMM: string): string {
+  const safeStart = (startHHMM || '09:00').trim();
+  const safeEnd = (endHHMM || '21:00').trim();
+  return `${toBanglaNumber(safeStart)}–${toBanglaNumber(safeEnd)}`;
+}
+
+export interface CampaignCostEstimate {
+  callableRecipients: number;
+  skippedOptOutCount: number;
+  avgMinutesPerCall: number;
+  estimatedMinMinutes: number;
+  estimatedLikelyMinutes: number;
+  estimatedMaxMinutes: number;
+  perMinuteRateBdt: number | null;
+  ratePlanName: string | null;
+  estimatedCostBdt: number | null;
+  estimatedMaxCostBdt: number | null;
+  balanceMinutes: number;
+  shortfallMinutes: number;
+}
+
+/**
+ * Computes honest pre-launch minute and ৳ cost estimate using ONLY live published plans
+ * (never invents prices if no active plan is published by Super Admin).
+ */
+export function estimateCampaignCost(params: {
+  queue: CampaignQueueItemRecord[];
+  maxAttempts: number;
+  doNotCallPhones: Set<string>;
+  blockedPhones?: string[];
+  balanceMinutes: number;
+  avgMinutesPerCall?: number;
+  activePlans?: Array<{
+    name?: string;
+    nameBn?: string;
+    minutes: number;
+    bonusMinutes?: number;
+    priceBdt: number;
+    active?: boolean;
+  }>;
+}): CampaignCostEstimate {
+  const { queue, maxAttempts, doNotCallPhones, blockedPhones = [], balanceMinutes } = params;
+  const blockedNorm = new Set(blockedPhones.map((p) => p.replace(/\D/g, '')));
+
+  let callableRecipients = 0;
+  let skippedOptOutCount = 0;
+
+  for (const item of queue) {
+    const eligible =
+      item.status === 'pending' ||
+      ((item.status === 'no-answer' || item.status === 'busy') && item.attempts < maxAttempts);
+    if (!eligible) continue;
+
+    const digits = (item.phone || '').replace(/\D/g, '');
+    const isOptOut = doNotCallPhones.has(item.phone) || (digits.length > 0 && blockedNorm.has(digits));
+    if (isOptOut) {
+      skippedOptOutCount += 1;
+    } else {
+      callableRecipients += 1;
+    }
+  }
+
+  const avgMinutes =
+    typeof params.avgMinutesPerCall === 'number' && params.avgMinutesPerCall >= 0.5
+      ? Math.round(params.avgMinutesPerCall * 10) / 10
+      : 1.5;
+
+  const estimatedMinMinutes = callableRecipients;
+  const estimatedLikelyMinutes = Math.ceil(callableRecipients * avgMinutes);
+  const estimatedMaxMinutes = Math.ceil(callableRecipients * Math.max(2, avgMinutes + 0.5));
+
+  // Derive per-minute BDT rate ONLY from published active plans (no invented prices)
+  let perMinuteRateBdt: number | null = null;
+  let ratePlanName: string | null = null;
+  const validPlans = (params.activePlans ?? []).filter(
+    (p) => p.active !== false && p.priceBdt > 0 && p.minutes + (p.bonusMinutes || 0) > 0,
+  );
+  if (validPlans.length > 0) {
+    // Use standard rate (median / first package rate) so estimate is transparent and grounded
+    const sortedByPrice = [...validPlans].sort((a, b) => a.priceBdt - b.priceBdt);
+    const refPlan = sortedByPrice[0];
+    const totalMins = refPlan.minutes + (refPlan.bonusMinutes || 0);
+    perMinuteRateBdt = Math.round((refPlan.priceBdt / totalMins) * 100) / 100;
+    ratePlanName = refPlan.nameBn || refPlan.name || null;
+  }
+
+  const estimatedCostBdt =
+    perMinuteRateBdt !== null ? Math.round(estimatedLikelyMinutes * perMinuteRateBdt) : null;
+  const estimatedMaxCostBdt =
+    perMinuteRateBdt !== null ? Math.round(estimatedMaxMinutes * perMinuteRateBdt) : null;
+
+  const safeBal = Math.max(0, Number(balanceMinutes) || 0);
+  const shortfallMinutes = Math.max(0, estimatedLikelyMinutes - safeBal);
+
+  return {
+    callableRecipients,
+    skippedOptOutCount,
+    avgMinutesPerCall: avgMinutes,
+    estimatedMinMinutes,
+    estimatedLikelyMinutes,
+    estimatedMaxMinutes,
+    perMinuteRateBdt,
+    ratePlanName,
+    estimatedCostBdt,
+    estimatedMaxCostBdt,
+    balanceMinutes: safeBal,
+    shortfallMinutes,
+  };
+}
+

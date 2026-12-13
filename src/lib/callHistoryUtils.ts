@@ -1,5 +1,5 @@
 import type { Timestamp } from 'firebase/firestore';
-import type { IncomingCallRecord, TenantCallRecord } from '../types/xona';
+import { toBanglaNumber, type IncomingCallRecord, type TenantCallRecord } from '../types/xona';
 
 export interface ParsedTranscriptTurn {
   id: string;
@@ -48,15 +48,26 @@ const BANGLA_MONTHS = [
   'ডিসেম্বর',
 ];
 
-export function parseDateValue(value?: string | Timestamp | null): Date | null {
+export function parseDateValue(
+  value?: string | Date | Timestamp | { seconds?: number } | null,
+): Date | null {
   if (!value) return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value;
+  }
   if (typeof value === 'string') {
     const d = new Date(value);
     return Number.isNaN(d.getTime()) ? null : d;
   }
-  if (typeof value === 'object' && typeof value.toDate === 'function') {
-    const d = value.toDate();
-    return Number.isNaN(d.getTime()) ? null : d;
+  if (typeof value === 'object') {
+    if ('toDate' in value && typeof value.toDate === 'function') {
+      const d = value.toDate();
+      return Number.isNaN(d.getTime()) ? null : d;
+    }
+    if ('seconds' in value && typeof value.seconds === 'number') {
+      const d = new Date(value.seconds * 1000);
+      return Number.isNaN(d.getTime()) ? null : d;
+    }
   }
   return null;
 }
@@ -73,34 +84,210 @@ export function getCallTimestampMs(call: TenantCallRecord): number {
 export function formatBanglaWeekdayDate(date: Date | null): string {
   if (!date) return 'তারিখ অজানা';
   const weekday = BANGLA_WEEKDAYS_BY_DAY[date.getDay()] ?? '';
-  const day = date.getDate();
+  const day = toBanglaNumber(date.getDate());
   const month = BANGLA_MONTHS[date.getMonth()] ?? '';
-  const year = date.getFullYear();
+  const year = toBanglaNumber(date.getFullYear());
   return `${weekday}, ${day} ${month} ${year}`;
 }
 
 export function formatShortBanglaDate(date: Date | null): string {
   if (!date) return '—';
-  const day = date.getDate();
+  const day = toBanglaNumber(date.getDate());
   const month = BANGLA_MONTHS[date.getMonth()] ?? '';
-  const year = date.getFullYear();
+  const year = toBanglaNumber(date.getFullYear());
   return `${day} ${month} ${year}`;
 }
 
 export function formatCallTime(date: Date | null): string {
   if (!date) return '—';
-  return new Intl.DateTimeFormat('en-US', {
+  const formatted = new Intl.DateTimeFormat('bn-BD', {
     hour: 'numeric',
     minute: '2-digit',
     hour12: true,
   }).format(date);
+  return toBanglaNumber(formatted);
+}
+
+/**
+ * Formats date & time with an explicit `·` separator so date and time never run together.
+ * Example: ১৩ ডিসেম্বর ২০২৬ · ৫:২৫ PM
+ */
+export function formatBanglaDateTimeWithSeparator(date: Date | null): string {
+  if (!date) return '—';
+  return `${formatShortBanglaDate(date)} · ${formatCallTime(date)}`;
+}
+
+export type CallOutcomeFilter =
+  | 'all'
+  | 'confirmed'
+  | 'cancelled'
+  | 'missed'
+  | 'handoff'
+  | 'completed';
+
+export type CallOutcomeCategory = Exclude<CallOutcomeFilter, 'all'>;
+
+export function classifyCallOutcome(call: TenantCallRecord): CallOutcomeCategory {
+  const outcome = (call.outcome || '').toLowerCase().trim();
+  const status = (call.status || '').toLowerCase().trim();
+
+  if (outcome === 'confirmed' || outcome === 'order_confirmed' || outcome === 'booked') {
+    return 'confirmed';
+  }
+  if (outcome === 'cancelled' || outcome === 'canceled' || outcome === 'order_cancelled') {
+    return 'cancelled';
+  }
+  if (
+    outcome === 'missed' ||
+    outcome === 'no-answer' ||
+    outcome === 'no_answer' ||
+    outcome === 'busy' ||
+    outcome === 'failed' ||
+    status === 'missed' ||
+    status === 'declined' ||
+    status === 'timeout' ||
+    status === 'no-answer' ||
+    status === 'failed'
+  ) {
+    return 'missed';
+  }
+  if (
+    Boolean(call.handoffStaffName) ||
+    Boolean(call.answeredByName) ||
+    outcome === 'handoff' ||
+    outcome === 'callback' ||
+    call.callbackCreated
+  ) {
+    return 'handoff';
+  }
+  return 'completed';
+}
+
+export function getCallOutcomeBadgeMeta(call: TenantCallRecord): {
+  category: CallOutcomeCategory;
+  label: string;
+  className: string;
+} {
+  const category = classifyCallOutcome(call);
+  switch (category) {
+    case 'confirmed':
+      return {
+        category,
+        label: 'অর্ডার কনফার্ম',
+        className:
+          'bg-[#2FBF71]/15 text-[#136B3D] dark:text-[#7CE8AD] border border-[#2FBF71]/35',
+      };
+    case 'cancelled':
+      return {
+        category,
+        label: 'বাতিল',
+        className:
+          'bg-[#E4572E]/14 text-[#A93111] dark:text-[#FCA58B] border border-[#E4572E]/35',
+      };
+    case 'missed':
+      return {
+        category,
+        label: 'মিসড / উত্তর নেই',
+        className:
+          'bg-[#E4572E]/12 text-[#9F2E10] dark:text-[#FCA58B] border border-[#E4572E]/30',
+      };
+    case 'handoff':
+      return {
+        category,
+        label: 'হ্যান্ডঅফ / কলব্যাক',
+        className:
+          'bg-[#E9A426]/16 text-[#7E5204] dark:text-[#F6CB73] border border-[#E9A426]/38',
+      };
+    default:
+      return {
+        category,
+        label: 'সম্পন্ন',
+        className:
+          'bg-[#0E6B5C]/12 text-[#0E6B5C] dark:text-[#9FD3C7] border border-[#0E6B5C]/24',
+      };
+  }
+}
+
+export interface CallbackAgeMeta {
+  level: 'fresh' | 'ageing' | 'overdue';
+  statusLabel: string;
+  elapsedText: string;
+  badgeClass: string;
+  dotClass: string;
+}
+
+/**
+ * Classifies pending callback age into 3 accessible levels (always paired with explicit text):
+ * - < 30 min: নবাগত (Deep Teal)
+ * - 30 min – 2 hr: অপেক্ষমাণ (Marigold)
+ * - > 2 hr: জরুরি বিলম্বিত (Coral)
+ */
+export function computeCallbackAgeMeta(
+  createdAt?: string | Date | Timestamp | { seconds?: number } | null,
+  nowMs = Date.now(),
+): CallbackAgeMeta {
+  const dt = parseDateValue(createdAt);
+  if (!dt) {
+    return {
+      level: 'fresh',
+      statusLabel: 'নবাগত',
+      elapsedText: 'এইমাত্র',
+      badgeClass:
+        'bg-[#0E6B5C]/12 text-[#0E6B5C] dark:text-[#9FD3C7] border border-[#0E6B5C]/25',
+      dotClass: 'bg-[#0E6B5C] dark:bg-[#2FBF71]',
+    };
+  }
+  const diffMin = Math.max(0, Math.floor((nowMs - dt.getTime()) / 60000));
+  let elapsedText = 'এইমাত্র';
+  if (diffMin >= 1 && diffMin < 60) {
+    elapsedText = `${toBanglaNumber(diffMin)} মিনিট আগে`;
+  } else if (diffMin >= 60 && diffMin < 1440) {
+    const hrs = Math.floor(diffMin / 60);
+    const remMin = diffMin % 60;
+    elapsedText =
+      remMin > 0
+        ? `${toBanglaNumber(hrs)} ঘণ্টা ${toBanglaNumber(remMin)} মি. আগে`
+        : `${toBanglaNumber(hrs)} ঘণ্টা আগে`;
+  } else if (diffMin >= 1440) {
+    const days = Math.floor(diffMin / 1440);
+    elapsedText = `${toBanglaNumber(days)} দিন আগে`;
+  }
+
+  if (diffMin >= 120) {
+    return {
+      level: 'overdue',
+      statusLabel: 'জরুরি · ২+ ঘণ্টা',
+      elapsedText,
+      badgeClass:
+        'bg-[#E4572E]/14 text-[#A93111] dark:text-[#FCA58B] border border-[#E4572E]/40',
+      dotClass: 'bg-[#E4572E]',
+    };
+  }
+  if (diffMin >= 30) {
+    return {
+      level: 'ageing',
+      statusLabel: 'অপেক্ষমাণ',
+      elapsedText,
+      badgeClass:
+        'bg-[#E9A426]/18 text-[#7A5104] dark:text-[#F6CB73] border border-[#E9A426]/42',
+      dotClass: 'bg-[#E9A426]',
+    };
+  }
+  return {
+    level: 'fresh',
+    statusLabel: 'নবাগত',
+    elapsedText,
+    badgeClass:
+      'bg-[#0E6B5C]/12 text-[#0E6B5C] dark:text-[#9FD3C7] border border-[#0E6B5C]/28',
+    dotClass: 'bg-[#2FBF71]',
+  };
 }
 
 export function formatDurationDigits(seconds: number): string {
   const safe = Math.max(0, Math.round(seconds || 0));
   const mins = Math.floor(safe / 60);
   const secs = safe % 60;
-  return `${mins}:${secs.toString().padStart(2, '0')}`;
+  return `${toBanglaNumber(mins)}:${toBanglaNumber(secs.toString().padStart(2, '0'))}`;
 }
 
 export function formatSourceLabel(source?: string, isTest?: boolean): string {

@@ -219,8 +219,38 @@ function isSameOriginTestPageRequest(rawUrl: string, reqHostHeader?: string): bo
   }
 }
 
+function buildContentSecurityPolicy(allowFraming: boolean): string {
+  const frameAncestors = allowFraming ? '*' : "'none'";
+  return [
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://www.gstatic.com https://www.googletagmanager.com",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "img-src 'self' data: blob: https:",
+    "media-src 'self' blob: https:",
+    "connect-src 'self' https: wss:",
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    `frame-ancestors ${frameAncestors}`,
+  ].join('; ');
+}
+
 async function startServer() {
   const app = express();
+  app.use((req, res, next) => {
+    const isEmbeddableWidget =
+      req.path === '/widget' || req.path.startsWith('/widget/') || req.path === '/widget.js';
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()');
+    res.setHeader('Content-Security-Policy', buildContentSecurityPolicy(isEmbeddableWidget));
+    if (!isEmbeddableWidget) {
+      res.setHeader('X-Frame-Options', 'DENY');
+    }
+    next();
+  });
   app.use(express.json({ limit: '16kb' }));
 
   app.post('/api/check-widget', async (req: Request, res: Response) => {

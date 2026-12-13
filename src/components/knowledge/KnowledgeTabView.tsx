@@ -48,7 +48,11 @@ import {
 import { CountUpNumber } from '../CountUpNumber';
 import { VoiceOrb } from '../VoiceOrb';
 import { AiRulesBoard } from './AiRulesBoard';
-import { AnswerPreviewDesktop, AnswerPreviewSheet } from './AnswerPreviewPhone';
+import {
+  AnswerPreviewDesktop,
+  AnswerPreviewPhoneFrame,
+  AnswerPreviewSheet,
+} from './AnswerPreviewPhone';
 import {
   DeleteKnowledgeDialog,
   KnowledgeItemModal,
@@ -56,8 +60,12 @@ import {
 } from './KnowledgeItemModal';
 import { LiveDataCard } from './LiveDataCard';
 
+type KnowledgeSubtab = 'library' | 'live-data' | 'preview' | 'rules';
+
 interface KnowledgeTabViewProps {
   tenant: TenantRecord | null;
+  urlSubtab?: string;
+  onSelectSubtab?: (subtab: KnowledgeSubtab) => void;
 }
 
 const CATEGORY_ICONS: Record<KnowledgeCategoryId, typeof Building2> = {
@@ -78,8 +86,23 @@ function generateItemId(): string {
   return `kn_${Date.now().toString(36)}_${rand}`;
 }
 
-export function KnowledgeTabView({ tenant }: KnowledgeTabViewProps) {
+export function KnowledgeTabView({
+  tenant,
+  urlSubtab,
+  onSelectSubtab,
+}: KnowledgeTabViewProps) {
   const tenantId = tenant?.tenantId;
+
+  const activeSubtab: KnowledgeSubtab =
+    urlSubtab === 'live-data' || urlSubtab === 'preview' || urlSubtab === 'rules'
+      ? urlSubtab
+      : 'library';
+
+  const setSubtab = (next: KnowledgeSubtab) => {
+    if (onSelectSubtab) {
+      onSelectSubtab(next);
+    }
+  };
 
   const [items, setItems] = useState<KnowledgeItemRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -227,11 +250,7 @@ export function KnowledgeTabView({ tenant }: KnowledgeTabViewProps) {
 
   const selectedPreviewFaq = useMemo(() => {
     if (!selectedPreviewFaqId) return null;
-    return (
-      items.find(
-        (i) => i.id === selectedPreviewFaqId && i.type === 'faq' && i.active,
-      ) ?? null
-    );
+    return items.find((i) => i.id === selectedPreviewFaqId && i.active) ?? null;
   }, [items, selectedPreviewFaqId]);
 
   const openAddModal = (nextPrefill?: {
@@ -376,9 +395,11 @@ export function KnowledgeTabView({ tenant }: KnowledgeTabViewProps) {
                 আপনার AI-কে শেখান
               </h1>
               <p className="mt-1 text-sm text-[#355952] dark:text-[#B9CFC9]">
-                {activeCount === 0
-                  ? 'এখনো কিছু শেখানো হয়নি'
-                  : `${toBanglaNumber(activeCount)}টি তথ্য সক্রিয় আছে`}
+                {loading
+                  ? 'তথ্য লোড হচ্ছে...'
+                  : activeCount === 0
+                    ? 'এখনো কিছু শেখানো হয়নি'
+                    : `${toBanglaNumber(activeCount)}টি তথ্য সক্রিয় আছে`}
               </p>
             </div>
           </div>
@@ -388,7 +409,11 @@ export function KnowledgeTabView({ tenant }: KnowledgeTabViewProps) {
             <div className="flex items-center gap-3">
               <div
                 className="relative h-14 w-14 flex items-center justify-center shrink-0"
-                title={`৬টি মূল বিভাগের মধ্যে ${toBanglaNumber(coveredCoreCategories)}টি পূর্ণ`}
+                title={
+                  loading
+                    ? 'লোড হচ্ছে...'
+                    : `৬টি মূল বিভাগের মধ্যে ${toBanglaNumber(coveredCoreCategories)}টি পূর্ণ`
+                }
               >
                 <svg viewBox="0 0 60 60" className="h-14 w-14 -rotate-90" aria-hidden="true">
                   <circle
@@ -400,7 +425,7 @@ export function KnowledgeTabView({ tenant }: KnowledgeTabViewProps) {
                     strokeWidth="5"
                     className="text-[#0E6B5C]/15 dark:text-[#FAF6F0]/12"
                   />
-                  {completenessPercent > 0 && (
+                  {!loading && completenessPercent > 0 && (
                     <circle
                       cx="30"
                       cy="30"
@@ -415,13 +440,13 @@ export function KnowledgeTabView({ tenant }: KnowledgeTabViewProps) {
                     />
                   )}
                 </svg>
-                <span className="absolute text-xs font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
-                  <CountUpNumber value={completenessPercent} />%
+                <span className="absolute text-xs font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+                  {loading ? '—' : <><CountUpNumber value={completenessPercent} />%</>}
                 </span>
               </div>
               <div className="text-left">
-                <p className="text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
-                  {toBanglaNumber(coveredCoreCategories)}/৬ বিভাগ
+                <p className="text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+                  {loading ? 'লোড হচ্ছে...' : `${toBanglaNumber(coveredCoreCategories)}/৬ বিভাগ`}
                 </p>
                 <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">সম্পূর্ণতা</p>
               </div>
@@ -434,7 +459,7 @@ export function KnowledgeTabView({ tenant }: KnowledgeTabViewProps) {
               className="xl:hidden xona-btn-secondary px-3.5 py-2 text-xs cursor-pointer"
             >
               <Smartphone className="h-3.5 w-3.5" strokeWidth={1.9} />
-              <span>প্রিভিউ দেখুন</span>
+              <span>টেস্ট চ্যাট</span>
             </button>
 
             {/* Desktop Prominent Add Button */}
@@ -448,7 +473,97 @@ export function KnowledgeTabView({ tenant }: KnowledgeTabViewProps) {
             </button>
           </div>
         </div>
+
+        {/* URL-backed Knowledge Sub-tabs */}
+        <nav
+          aria-label="জ্ঞানভাণ্ডার বিভাগ"
+          className="relative z-10 mt-5 pt-4 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex items-center gap-2 overflow-x-auto pb-0.5"
+        >
+          {(
+            [
+              { id: 'library', label: 'জ্ঞানভাণ্ডার' },
+              { id: 'live-data', label: 'লাইভ ডেটা' },
+              { id: 'preview', label: 'টেস্ট চ্যাট প্রিভিউ' },
+              { id: 'rules', label: 'AI নিয়ম' },
+            ] as { id: KnowledgeSubtab; label: string }[]
+          ).map((tab) => {
+            const isActive = activeSubtab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setSubtab(tab.id)}
+                className={`rounded-xl px-4 py-2 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer border ${
+                  isActive
+                    ? 'border-[#0E6B5C] bg-[#0E6B5C] text-[#FAF6F0] dark:border-[#E9A426] dark:bg-[#E9A426] dark:text-[#06231E]'
+                    : 'border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 text-[#2C4E47] dark:text-[#B9CFC9] hover:border-[#0E6B5C]/35 dark:hover:border-[#FAF6F0]/28'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </nav>
       </header>
+
+      {activeSubtab === 'live-data' && (
+        <LiveDataCard tenant={tenant} onSavedToast={showToast} />
+      )}
+
+      {activeSubtab === 'rules' && (
+        <AiRulesBoard tenant={tenant} onSavedToast={showToast} />
+      )}
+
+      {activeSubtab === 'preview' && (
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-7">
+            <AnswerPreviewPhoneFrame
+              tenant={tenant}
+              activeItems={activeItems}
+              selectedFaq={selectedPreviewFaq}
+              onAddMissingQuestion={(q) =>
+                openAddModal({ type: 'faq', title: q })
+              }
+              fullWidth
+            />
+          </div>
+          <div className="lg:col-span-5 xona-glass p-5 sm:p-6 space-y-4">
+            <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              দ্রুত প্রশ্ন যাচাই করুন
+            </h2>
+            <p className="text-xs sm:text-sm text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
+              এখানে যেকোনো কাস্টমার প্রশ্ন পাঠালে AI শুধু আপনার সক্রিয়{' '}
+              <span className="font-bold xona-digits">{toBanglaNumber(activeCount)}</span>টি তথ্য থেকে উত্তর খুঁজে উৎসসহ দেখাবে। উত্তর না থাকলে সাথে সাথে যোগ করার অপশন পাবেন।
+            </p>
+            {activeItems.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => openAddModal()}
+                className="xona-btn-primary px-5 py-2.5 text-xs sm:text-sm cursor-pointer"
+              >
+                <Plus className="h-4 w-4" strokeWidth={2.2} />
+                <span>প্রথম তথ্য যোগ করুন</span>
+              </button>
+            ) : (
+              <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+                {activeItems.slice(0, 8).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setSelectedPreviewFaqId(item.id)}
+                    className="w-full text-left rounded-xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 px-3.5 py-2.5 text-xs font-medium text-[#06231E] dark:text-[#FAF6F0] hover:border-[#E9A426] transition-colors cursor-pointer"
+                  >
+                    {item.title}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {activeSubtab === 'library' && (
+        <>
 
       {/* SUGGESTED QUESTIONS HORIZONTAL STRIP (only shows chips not yet added as active FAQs) */}
       {visibleSuggestedQuestions.length > 0 && (
@@ -604,35 +719,19 @@ export function KnowledgeTabView({ tenant }: KnowledgeTabViewProps) {
           </div>
 
           {loading ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="h-44 rounded-[20px] bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
-              <div className="h-52 rounded-[20px] bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+            <div className="xona-glass p-8 text-center">
+              <p className="text-sm font-medium text-[#355952] dark:text-[#B9CFC9]">
+                আপনার ব্যবসার জ্ঞানভাণ্ডার লোড হচ্ছে...
+              </p>
             </div>
           ) : items.length === 0 ? (
-            /* FIRST-RUN EMPTY STATE: Layered Open-Book Glass Card Illustration */
+            /* Clean Bangla Empty State */
             <section className="xona-glass p-7 sm:p-10 text-center">
-              <div className="relative mx-auto w-full max-w-xs py-4" aria-hidden="true">
-                <div className="absolute inset-x-6 top-1 bottom-1 rounded-[20px] border border-[#E9A426]/25 bg-[#E9A426]/[0.06] -rotate-3" />
-                <div className="absolute inset-x-3 top-2 bottom-2 rounded-[20px] border border-[#0E6B5C]/25 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.08] dark:bg-[#0A2E27]/80 rotate-2" />
-                <div className="relative rounded-[20px] border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 bg-[#FAF6F0]/90 dark:bg-[#06231E]/90 p-5 shadow-lg">
-                  <div className="grid grid-cols-2 gap-4 divide-x divide-[#0E6B5C]/12 dark:divide-[#FAF6F0]/10">
-                    <div className="space-y-2 text-left">
-                      <BookOpen className="h-4 w-4 text-[#E9A426]" strokeWidth={1.8} />
-                      <div className="h-2 w-full rounded-full bg-[#0E6B5C]/20 dark:bg-[#FAF6F0]/16" />
-                      <div className="h-2 w-4/5 rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10" />
-                      <div className="h-2 w-3/5 rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10" />
-                    </div>
-                    <div className="pl-4 space-y-2 text-left">
-                      <HelpCircle className="h-4 w-4 text-[#0E6B5C] dark:text-[#6EE7C8]" strokeWidth={1.8} />
-                      <div className="h-2 w-11/12 rounded-full bg-[#0E6B5C]/20 dark:bg-[#FAF6F0]/16" />
-                      <div className="h-2 w-3/4 rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10" />
-                      <div className="h-2 w-5/6 rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10" />
-                    </div>
-                  </div>
-                </div>
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/35 text-[#0E6B5C] dark:text-[#E9A426]">
+                <BookOpen className="h-6 w-6" strokeWidth={1.8} />
               </div>
 
-              <h2 className="mt-6 font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              <h2 className="mt-5 font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
                 AI এখনো আপনার ব্যবসা সম্পর্কে কিছু জানে না
               </h2>
               <p className="mt-2 text-sm text-[#355952] dark:text-[#B9CFC9] max-w-md mx-auto leading-relaxed">
@@ -714,16 +813,8 @@ export function KnowledgeTabView({ tenant }: KnowledgeTabViewProps) {
                         : ''
                     }`}
                   >
-                    {/* Left Marigold Spine distinguishing তথ্য ব্লক cards from FAQ cards */}
-                    {isBlock && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute left-0 top-3 bottom-3 w-1 rounded-r-full bg-[#E9A426]"
-                      />
-                    )}
-
                     {/* Top Meta Row: Category + Type/Inactive indicator + Active Switch */}
-                    <div className={`flex items-center justify-between gap-2 ${isBlock ? 'pl-2' : ''}`}>
+                    <div className="flex items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold min-w-0">
                         <span className={catMeta.iconColorClass}>{catMeta.label}</span>
                         <span aria-hidden="true" className="opacity-40">·</span>
@@ -872,17 +963,24 @@ export function KnowledgeTabView({ tenant }: KnowledgeTabViewProps) {
           )}
         </div>
 
-        {/* Right Sticky Phone-Shaped Answer Preview (Desktop xl+) */}
+        {/* Right Sticky Phone-Shaped Grounded Test Chat (Desktop xl+) */}
         <div className="xl:col-span-3">
-          <AnswerPreviewDesktop tenant={tenant} selectedFaq={selectedPreviewFaq} />
+          <AnswerPreviewDesktop
+            tenant={tenant}
+            activeItems={activeItems}
+            selectedFaq={selectedPreviewFaq}
+            onAddMissingQuestion={(q) => openAddModal({ type: 'faq', title: q })}
+          />
         </div>
       </div>
 
-      {/* PART 3 — AI RULES STRIP (Dashed Marigold Ruleboard) */}
+      {/* PART 3 — AI RULES STRIP */}
       <AiRulesBoard tenant={tenant} onSavedToast={showToast} />
 
       {/* PART 4 — LIVE DATA ENDPOINT SETTINGS */}
       <LiveDataCard tenant={tenant} onSavedToast={showToast} />
+        </>
+      )}
 
       {/* MOBILE FLOATING ACTION BUTTON (above bottom nav, thumb-friendly) */}
       <button
@@ -918,7 +1016,9 @@ export function KnowledgeTabView({ tenant }: KnowledgeTabViewProps) {
         open={mobilePreviewOpen}
         onClose={() => setMobilePreviewOpen(false)}
         tenant={tenant}
+        activeItems={activeItems}
         selectedFaq={selectedPreviewFaq}
+        onAddMissingQuestion={(q) => openAddModal({ type: 'faq', title: q })}
       />
 
       {/* Bangla Toast Notification */}

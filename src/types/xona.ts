@@ -3,7 +3,27 @@ import type { Timestamp } from 'firebase/firestore';
 export interface SiteSettings {
   siteName: string;
   workerUrl?: string;
+  trialMinutes?: number;
+  lastBackupAt?: Timestamp | null;
+  lastBackupByEmail?: string | null;
+  defaultSessionIdleMinutes?: number;
+  defaultWidgetRateLimitPerMinute?: number;
+  defaultMaxCallDurationMinutes?: number;
+  defaultDailyMinuteCap?: number;
   updatedAt?: Timestamp;
+}
+
+export interface PlatformSecuritySettings {
+  adminTotpEnabled?: boolean;
+  adminSessionIdleMinutes?: number;
+  updatedAt?: Timestamp | null;
+}
+
+export interface UserTotpRecord {
+  enabled: boolean;
+  secret: string;
+  hashedBackupCodes: string[];
+  updatedAt?: Timestamp | null;
 }
 
 export interface PlanSettings {
@@ -66,6 +86,11 @@ export interface TenantLiveData {
   dataTypes?: LiveDataTypeKey[];
   lastTestAt?: Timestamp | null;
   lastTestOk?: boolean | null;
+  lastTestStatus?: number | null;
+  lastTestLatencyMs?: number | null;
+  lastTestSummary?: string | null;
+  lastTestVia?: 'worker' | 'direct' | null;
+  keyRotatedAt?: Timestamp | null;
 }
 
 export interface TenantWidgetSettings {
@@ -82,6 +107,8 @@ export interface PublicWidgetRecord {
   color: WidgetColorOption;
   position: WidgetPositionOption;
   welcomeText: string;
+  maxCallDurationMinutes?: number;
+  widgetRateLimitPerMinute?: number;
   updatedAt?: Timestamp | null;
 }
 
@@ -176,6 +203,26 @@ export interface TenantCrmSettings {
   anonymiseCallsOnCustomerDelete?: boolean;
 }
 
+export interface TenantSecuritySettings {
+  totpEnabled: boolean;
+  sessionIdleMinutes: number;
+}
+
+export interface TenantAbuseSettings {
+  widgetRateLimitPerMinute: number;
+  maxCallDurationMinutes: number;
+  dailyMinuteCap: number;
+  blockedPhones: string[];
+  blockedOrigins: string[];
+}
+
+export interface TenantBillingPreferences {
+  autoRechargeEnabled: boolean;
+  autoRechargeThresholdMinutes?: number;
+  autoRechargePlanId?: string | null;
+  updatedAt?: Timestamp | null;
+}
+
 export interface TenantRecord {
   tenantId: string;
   businessName: string;
@@ -188,6 +235,9 @@ export interface TenantRecord {
   websiteUrl?: string;
   plan: TenantPlan;
   minutesBalance: number;
+  trialGranted?: boolean;
+  trialGrantedAt?: Timestamp | null;
+  trialMinutesCredited?: number;
   status: TenantStatus;
   statusReason?: string | null;
   todayCalls: number;
@@ -203,6 +253,9 @@ export interface TenantRecord {
   alertSettings?: TenantAlertSettings;
   recordingConsentEnabled?: boolean;
   crmSettings?: TenantCrmSettings;
+  securitySettings?: TenantSecuritySettings;
+  abuseSettings?: TenantAbuseSettings;
+  billingPreferences?: TenantBillingPreferences;
   createdAt?: Timestamp | null;
 }
 
@@ -551,6 +604,11 @@ export interface CallbackTicketRecord {
   calledBy?: string | null;
   calledByName?: string | null;
   calledAt?: Timestamp | null;
+  assignedToUid?: string | null;
+  assignedToName?: string | null;
+  assignedAt?: Timestamp | null;
+  retryCount?: number;
+  lastRetryAt?: Timestamp | null;
   sourceCollection?: 'callbackTickets' | 'callbacks';
 }
 
@@ -652,6 +710,8 @@ export interface CampaignWebhookSettings {
   updatedAt?: Timestamp | null;
 }
 
+export type BillingPlanType = 'package' | 'topup';
+
 export interface BillingPlanRecord {
   id: string;
   planId: string;
@@ -660,6 +720,8 @@ export interface BillingPlanRecord {
   priceBdt: number;
   bonusMinutes: number;
   validityDays: number;
+  type?: BillingPlanType;
+  isPopular?: boolean;
   isActive: boolean;
   sortOrder: number;
   badgeText?: string | null;
@@ -681,7 +743,8 @@ export type BillingOrderStatus =
   | 'failed'
   | 'expired'
   | 'manual-approved'
-  | 'rejected';
+  | 'rejected'
+  | 'refunded';
 
 export interface BillingOrderPlanSnapshot {
   name: string;
@@ -717,6 +780,8 @@ export interface BillingOrderRecord {
   reviewedByUid?: string | null;
   reviewedByEmail?: string | null;
   reviewedAt?: Timestamp | null;
+  refundedAt?: Timestamp | null;
+  refundedMinutes?: number;
   isManual?: boolean;
 }
 
@@ -724,7 +789,8 @@ export type BillingAuditAction =
   | 'manual_approve'
   | 'manual_reject'
   | 'manual_grant'
-  | 'manual_deduct';
+  | 'manual_deduct'
+  | 'manual_refund';
 
 export interface BillingAuditRecord {
   id: string;

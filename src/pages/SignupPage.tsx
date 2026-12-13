@@ -1,18 +1,29 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, Eye, EyeOff, Loader2, Sparkles } from 'lucide-react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { ArrowRight, Eye, EyeOff, Loader2, Sparkles, Wrench } from 'lucide-react';
 import { AuthSplitShell } from '../components/AuthSplitShell';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
+import { extractReturnTo } from '../lib/authRouting';
 import { formatEnNumber } from '../lib/billingUtils';
 import { translateAuthError } from '../lib/firebase';
 import { BUSINESS_TYPE_OPTIONS } from '../lib/launchDefaults';
 import { normalizeBdPhone } from '../lib/sipUtils';
 
 export function SignupPage() {
-  const { siteName, launchSettings } = useSiteSettings();
-  const { signUp, user, authReady, profileLoading, isSuperAdmin, portalMode } = useAuth();
+  const { siteName, launchSettings, trialMinutes: resolvedTrial } = useSiteSettings();
+  const {
+    signUp,
+    user,
+    userLink,
+    authReady,
+    profileLoading,
+    totpRequired,
+    totpConfigLoading,
+  } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const returnTo = extractReturnTo(location.search, location.state);
 
   const [name, setName] = useState('');
   const [businessName, setBusinessName] = useState('');
@@ -25,17 +36,31 @@ export function SignupPage() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const trialMinutes = Math.max(0, launchSettings.trialMinutes || 0);
+  const trialMinutes = Math.max(0, resolvedTrial || 0);
 
   useEffect(() => {
-    if (authReady && !profileLoading && user && !submitting) {
-      if (portalMode === 'admin' && isSuperAdmin) {
-        navigate('/admin', { replace: true });
-      } else {
-        navigate('/app', { replace: true });
-      }
+    if (
+      authReady &&
+      !profileLoading &&
+      !totpConfigLoading &&
+      user &&
+      userLink &&
+      !totpRequired &&
+      !submitting
+    ) {
+      navigate(returnTo, { replace: true });
     }
-  }, [authReady, profileLoading, user, portalMode, isSuperAdmin, submitting, navigate]);
+  }, [
+    authReady,
+    profileLoading,
+    totpConfigLoading,
+    user,
+    userLink,
+    totpRequired,
+    submitting,
+    returnTo,
+    navigate,
+  ]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,7 +111,7 @@ export function SignupPage() {
         email,
         password,
       });
-      navigate('/app', { replace: true });
+      navigate(returnTo, { replace: true });
     } catch (err) {
       setErrorMessage(translateAuthError(err));
     } finally {
@@ -110,6 +135,13 @@ export function SignupPage() {
         <p className="mt-2 text-sm text-[#42665E] dark:text-[#B9CFC9]">
           নিচের তথ্য দিয়ে আপনার ব্যবসার প্যানেল তৈরি করুন।
         </p>
+
+        {launchSettings.maintenanceMode && (
+          <div className="mt-4 rounded-2xl border border-[#E9A426]/45 bg-[#E9A426]/12 px-4 py-3 text-xs sm:text-sm text-[#7A5106] dark:text-[#F8D186] flex items-start gap-2.5">
+            <Wrench className="h-4 w-4 shrink-0 mt-0.5 text-[#E9A426]" strokeWidth={2} />
+            <span>{launchSettings.maintenanceText}</span>
+          </div>
+        )}
 
         {trialMinutes > 0 && (
           <div className="mt-4 rounded-2xl border border-[#2FBF71]/35 bg-[#2FBF71]/10 px-4 py-2.5 flex items-center gap-2 text-xs sm:text-sm font-semibold text-[#177442] dark:text-[#7CE8AB]">
@@ -317,7 +349,12 @@ export function SignupPage() {
         <p className="mt-6 text-center text-sm text-[#42665E] dark:text-[#B9CFC9]">
           আগে থেকেই অ্যাকাউন্ট আছে?{' '}
           <Link
-            to="/login"
+            to={
+              returnTo !== '/app'
+                ? `/login?returnTo=${encodeURIComponent(returnTo)}`
+                : '/login'
+            }
+            state={{ from: returnTo }}
             className="font-semibold text-[#0E6B5C] hover:underline dark:text-[#E9A426]"
           >
             লগইন করুন

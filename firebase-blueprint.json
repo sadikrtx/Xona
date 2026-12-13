@@ -16,6 +16,36 @@
           "maxLength": 500,
           "description": "Base HTTPS URL of the external xona-brain Cloudflare Worker."
         },
+        "trialMinutes": {
+          "type": "number",
+          "description": "Default free trial minutes credited once to newly signed up tenants."
+        },
+        "lastBackupAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when the most recent sanitized platform backup was exported."
+        },
+        "lastBackupByEmail": {
+          "type": "string",
+          "maxLength": 254,
+          "description": "Super Admin email that initiated the most recent backup."
+        },
+        "defaultSessionIdleMinutes": {
+          "type": "number",
+          "description": "Default session idle timeout in minutes across the platform."
+        },
+        "defaultWidgetRateLimitPerMinute": {
+          "type": "number",
+          "description": "Default widget calls per minute rate limit."
+        },
+        "defaultMaxCallDurationMinutes": {
+          "type": "number",
+          "description": "Default max call duration cap in minutes."
+        },
+        "defaultDailyMinuteCap": {
+          "type": "number",
+          "description": "Default daily minute cap per tenant (0 = unlimited)."
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
@@ -23,6 +53,29 @@
         }
       },
       "required": ["siteName"]
+    },
+    "PlatformSecuritySettings": {
+      "title": "PlatformSecuritySettings",
+      "description": "Platform-level Super Admin security configuration (2FA policy & admin idle timeout).",
+      "type": "object",
+      "properties": {
+        "adminTotpEnabled": { "type": "boolean" },
+        "adminSessionIdleMinutes": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": []
+    },
+    "UserTotp": {
+      "title": "UserTotp",
+      "description": "Strictly user-owned TOTP 2FA secret and SHA-256 hashed single-use backup codes under users/{uid}/private/totp.",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "secret": { "type": "string", "maxLength": 128 },
+        "hashedBackupCodes": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["enabled", "secret", "hashedBackupCodes"]
     },
     "PlanSettings": {
       "title": "PlanSettings",
@@ -163,6 +216,29 @@
         "crmSettings": {
           "type": "object",
           "description": "Customer CRM privacy & repeat-caller AI greeting settings."
+        },
+        "securitySettings": {
+          "type": "object",
+          "description": "Tenant 2FA status and configurable session idle timeout."
+        },
+        "abuseSettings": {
+          "type": "object",
+          "description": "Tenant-configured widget rate limit, call duration cap, daily minute cap, and blocked phone/origin lists."
+        },
+        "billingPreferences": {
+          "type": "object",
+          "description": "Tenant-configured auto-recharge preference, threshold minutes, and preferred planId."
+        },
+        "trialGranted": {
+          "type": "boolean",
+          "description": "Idempotent flag recording whether free trial minutes have been credited once."
+        },
+        "trialGrantedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "trialMinutesCredited": {
+          "type": "number"
         },
         "createdAt": {
           "type": "string",
@@ -363,6 +439,12 @@
         "welcomeText": {
           "type": "string",
           "maxLength": 160
+        },
+        "maxCallDurationMinutes": {
+          "type": "number"
+        },
+        "widgetRateLimitPerMinute": {
+          "type": "number"
         },
         "updatedAt": {
           "type": "string",
@@ -851,6 +933,27 @@
           "type": "string",
           "format": "date-time"
         },
+        "assignedToUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "assignedToName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "assignedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "retryCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50
+        },
+        "lastRetryAt": {
+          "type": "string",
+          "format": "date-time"
+        },
         "calledBy": {
           "type": "string",
           "maxLength": 128
@@ -943,6 +1046,8 @@
         "priceBdt": { "type": "number" },
         "bonusMinutes": { "type": "number" },
         "validityDays": { "type": "number" },
+        "type": { "type": "string", "enum": ["package", "topup"] },
+        "isPopular": { "type": "boolean" },
         "isActive": { "type": "boolean" },
         "sortOrder": { "type": "number" },
         "badgeText": { "type": "string", "maxLength": 60 },
@@ -1096,6 +1201,10 @@
       "schema": { "$ref": "#/entities/SuperAdminSettings" },
       "description": "Email allow-list defining Super Admin users."
     },
+    "/settings/security": {
+      "schema": { "$ref": "#/entities/PlatformSecuritySettings" },
+      "description": "Private Super Admin security policy metadata."
+    },
     "/plans/{planId}": {
       "schema": { "$ref": "#/entities/BillingPlan" },
       "description": "Minute recharge packages managed by Super Admin."
@@ -1183,6 +1292,10 @@
     "/users/{uid}": {
       "schema": { "$ref": "#/entities/UserLink" },
       "description": "User profile document linking uid to tenantId and role."
+    },
+    "/users/{uid}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserTotp" },
+      "description": "User-private TOTP 2FA secret and SHA-256 backup codes (owner only)."
     },
     "/calls/{callId}": {
       "schema": { "$ref": "#/entities/CallRecord" },

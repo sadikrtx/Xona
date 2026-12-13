@@ -71,11 +71,42 @@ service cloud.firestore {
     // Validation Blueprints
     function isValidSiteSettings(data) {
       return data.keys().hasAll(['siteName']) &&
-        data.keys().hasOnly(['siteName', 'workerUrl', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'siteName', 'workerUrl', 'trialMinutes',
+          'lastBackupAt', 'lastBackupByEmail',
+          'defaultSessionIdleMinutes', 'defaultWidgetRateLimitPerMinute',
+          'defaultMaxCallDurationMinutes', 'defaultDailyMinuteCap',
+          'updatedAt'
+        ]) &&
         data.siteName is string &&
         data.siteName.size() >= 1 &&
         data.siteName.size() <= 64 &&
         (!('workerUrl' in data) || (data.workerUrl is string && data.workerUrl.size() <= 500)) &&
+        (!('trialMinutes' in data) || (data.trialMinutes is number && data.trialMinutes >= 0 && data.trialMinutes <= 60)) &&
+        (!('lastBackupAt' in data) || data.lastBackupAt == null || data.lastBackupAt is timestamp) &&
+        (!('lastBackupByEmail' in data) || data.lastBackupByEmail == null || (data.lastBackupByEmail is string && data.lastBackupByEmail.size() <= 254)) &&
+        (!('defaultSessionIdleMinutes' in data) || (data.defaultSessionIdleMinutes is number && data.defaultSessionIdleMinutes >= 5 && data.defaultSessionIdleMinutes <= 1440)) &&
+        (!('defaultWidgetRateLimitPerMinute' in data) || (data.defaultWidgetRateLimitPerMinute is number && data.defaultWidgetRateLimitPerMinute >= 1 && data.defaultWidgetRateLimitPerMinute <= 60)) &&
+        (!('defaultMaxCallDurationMinutes' in data) || (data.defaultMaxCallDurationMinutes is number && data.defaultMaxCallDurationMinutes >= 1 && data.defaultMaxCallDurationMinutes <= 60)) &&
+        (!('defaultDailyMinuteCap' in data) || (data.defaultDailyMinuteCap is number && data.defaultDailyMinuteCap >= 0 && data.defaultDailyMinuteCap <= 100000)) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidPlatformSecuritySettings(data) {
+      return data.keys().hasOnly(['adminTotpEnabled', 'adminSessionIdleMinutes', 'updatedAt']) &&
+        (!('adminTotpEnabled' in data) || data.adminTotpEnabled is bool) &&
+        (!('adminSessionIdleMinutes' in data) || (data.adminSessionIdleMinutes is number && data.adminSessionIdleMinutes >= 5 && data.adminSessionIdleMinutes <= 1440)) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidUserTotp(data) {
+      return data.keys().hasAll(['enabled', 'secret', 'hashedBackupCodes']) &&
+        data.keys().hasOnly(['enabled', 'secret', 'hashedBackupCodes', 'updatedAt']) &&
+        data.enabled is bool &&
+        data.secret is string &&
+        data.secret.size() <= 128 &&
+        data.hashedBackupCodes is list &&
+        data.hashedBackupCodes.size() <= 12 &&
         (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
@@ -157,7 +188,11 @@ service cloud.firestore {
 
     function isValidLiveData(ld) {
       return ld is map &&
-        ld.keys().hasOnly(['enabled', 'endpointUrl', 'apiKey', 'dataTypes', 'lastTestAt', 'lastTestOk']) &&
+        ld.keys().hasOnly([
+          'enabled', 'endpointUrl', 'apiKey', 'dataTypes',
+          'lastTestAt', 'lastTestOk', 'lastTestStatus',
+          'lastTestLatencyMs', 'lastTestSummary', 'lastTestVia', 'keyRotatedAt'
+        ]) &&
         (!('enabled' in ld) || ld.enabled is bool) &&
         (!('endpointUrl' in ld) || (ld.endpointUrl is string && ld.endpointUrl.size() <= 500)) &&
         (!('apiKey' in ld) || (ld.apiKey is string && ld.apiKey.size() <= 300)) &&
@@ -167,7 +202,12 @@ service cloud.firestore {
           (ld.dataTypes.size() == 0 || (ld.dataTypes[0] is string && ld.dataTypes[0].size() >= 1 && ld.dataTypes[0].size() <= 40))
         )) &&
         (!('lastTestAt' in ld) || ld.lastTestAt == null || ld.lastTestAt is timestamp) &&
-        (!('lastTestOk' in ld) || ld.lastTestOk == null || ld.lastTestOk is bool);
+        (!('lastTestOk' in ld) || ld.lastTestOk == null || ld.lastTestOk is bool) &&
+        (!('lastTestStatus' in ld) || ld.lastTestStatus == null || (ld.lastTestStatus is number && ld.lastTestStatus >= 0 && ld.lastTestStatus <= 999)) &&
+        (!('lastTestLatencyMs' in ld) || ld.lastTestLatencyMs == null || (ld.lastTestLatencyMs is number && ld.lastTestLatencyMs >= 0 && ld.lastTestLatencyMs <= 600000)) &&
+        (!('lastTestSummary' in ld) || ld.lastTestSummary == null || (ld.lastTestSummary is string && ld.lastTestSummary.size() <= 500)) &&
+        (!('lastTestVia' in ld) || ld.lastTestVia == null || (ld.lastTestVia is string && ld.lastTestVia in ['worker', 'direct', 'health'])) &&
+        (!('keyRotatedAt' in ld) || ld.keyRotatedAt == null || ld.keyRotatedAt is timestamp);
     }
 
     function isValidWidgetSettings(ws) {
@@ -183,6 +223,26 @@ service cloud.firestore {
         cs.keys().hasOnly(['useCallerNameInAiGreeting', 'anonymiseCallsOnCustomerDelete']) &&
         (!('useCallerNameInAiGreeting' in cs) || cs.useCallerNameInAiGreeting is bool) &&
         (!('anonymiseCallsOnCustomerDelete' in cs) || cs.anonymiseCallsOnCustomerDelete is bool);
+    }
+
+    function isValidTenantSecuritySettings(ss) {
+      return ss is map &&
+        ss.keys().hasOnly(['totpEnabled', 'sessionIdleMinutes']) &&
+        (!('totpEnabled' in ss) || ss.totpEnabled is bool) &&
+        (!('sessionIdleMinutes' in ss) || (ss.sessionIdleMinutes is number && ss.sessionIdleMinutes >= 5 && ss.sessionIdleMinutes <= 1440));
+    }
+
+    function isValidTenantAbuseSettings(ab) {
+      return ab is map &&
+        ab.keys().hasOnly([
+          'widgetRateLimitPerMinute', 'maxCallDurationMinutes', 'dailyMinuteCap',
+          'blockedPhones', 'blockedOrigins'
+        ]) &&
+        (!('widgetRateLimitPerMinute' in ab) || (ab.widgetRateLimitPerMinute is number && ab.widgetRateLimitPerMinute >= 1 && ab.widgetRateLimitPerMinute <= 60)) &&
+        (!('maxCallDurationMinutes' in ab) || (ab.maxCallDurationMinutes is number && ab.maxCallDurationMinutes >= 1 && ab.maxCallDurationMinutes <= 60)) &&
+        (!('dailyMinuteCap' in ab) || (ab.dailyMinuteCap is number && ab.dailyMinuteCap >= 0 && ab.dailyMinuteCap <= 100000)) &&
+        (!('blockedPhones' in ab) || (ab.blockedPhones is list && ab.blockedPhones.size() <= 200)) &&
+        (!('blockedOrigins' in ab) || (ab.blockedOrigins is list && ab.blockedOrigins.size() <= 100));
     }
 
     function isValidAlertSettings(a) {
@@ -259,7 +319,8 @@ service cloud.firestore {
           'widgetKey', 'tenantId', 'businessName', 'botName', 'color', 'position', 'welcomeText'
         ]) &&
         data.keys().hasOnly([
-          'widgetKey', 'tenantId', 'businessName', 'botName', 'color', 'position', 'welcomeText', 'updatedAt'
+          'widgetKey', 'tenantId', 'businessName', 'botName', 'color', 'position', 'welcomeText',
+          'maxCallDurationMinutes', 'widgetRateLimitPerMinute', 'updatedAt'
         ]) &&
         data.widgetKey is string &&
         data.widgetKey == widgetKey &&
@@ -279,7 +340,20 @@ service cloud.firestore {
         data.position in ['bottom-right', 'bottom-left'] &&
         data.welcomeText is string &&
         data.welcomeText.size() <= 160 &&
+        (!('maxCallDurationMinutes' in data) || (data.maxCallDurationMinutes is number && data.maxCallDurationMinutes >= 1 && data.maxCallDurationMinutes <= 60)) &&
+        (!('widgetRateLimitPerMinute' in data) || (data.widgetRateLimitPerMinute is number && data.widgetRateLimitPerMinute >= 1 && data.widgetRateLimitPerMinute <= 60)) &&
         (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidBillingPreferences(bp) {
+      return bp is map &&
+        bp.keys().hasOnly([
+          'autoRechargeEnabled', 'autoRechargeThresholdMinutes', 'autoRechargePlanId', 'updatedAt'
+        ]) &&
+        (!('autoRechargeEnabled' in bp) || bp.autoRechargeEnabled is bool) &&
+        (!('autoRechargeThresholdMinutes' in bp) || (bp.autoRechargeThresholdMinutes is number && bp.autoRechargeThresholdMinutes >= 5 && bp.autoRechargeThresholdMinutes <= 5000)) &&
+        (!('autoRechargePlanId' in bp) || bp.autoRechargePlanId == null || (bp.autoRechargePlanId is string && isValidId(bp.autoRechargePlanId))) &&
+        (!('updatedAt' in bp) || bp.updatedAt is timestamp);
     }
 
     function isValidTenant(data, tenantId) {
@@ -292,6 +366,8 @@ service cloud.firestore {
           'phone', 'address', 'websiteUrl', 'setup', 'aiSettings', 'officeHours',
           'aiRules', 'liveData', 'widgetKey', 'allowedOrigins', 'widgetSettings',
           'alertSettings', 'recordingConsentEnabled', 'crmSettings',
+          'securitySettings', 'abuseSettings', 'billingPreferences',
+          'trialGranted', 'trialGrantedAt', 'trialMinutesCredited',
           'plan', 'minutesBalance', 'status', 'statusReason', 'todayCalls', 'totalCalls', 'createdAt'
         ]) &&
         data.tenantId is string &&
@@ -327,6 +403,12 @@ service cloud.firestore {
         (!('alertSettings' in data) || isValidAlertSettings(data.alertSettings)) &&
         (!('recordingConsentEnabled' in data) || data.recordingConsentEnabled is bool) &&
         (!('crmSettings' in data) || isValidCrmSettings(data.crmSettings)) &&
+        (!('securitySettings' in data) || isValidTenantSecuritySettings(data.securitySettings)) &&
+        (!('abuseSettings' in data) || isValidTenantAbuseSettings(data.abuseSettings)) &&
+        (!('billingPreferences' in data) || isValidBillingPreferences(data.billingPreferences)) &&
+        (!('trialGranted' in data) || data.trialGranted is bool) &&
+        (!('trialGrantedAt' in data) || data.trialGrantedAt == null || data.trialGrantedAt is timestamp) &&
+        (!('trialMinutesCredited' in data) || (data.trialMinutesCredited is number && data.trialMinutesCredited >= 0 && data.trialMinutesCredited <= 60)) &&
         data.plan is string &&
         data.plan in ['trial', 'starter', 'growth', 'business'] &&
         data.minutesBalance is number &&
@@ -342,6 +424,25 @@ service cloud.firestore {
         data.totalCalls >= 0 &&
         data.totalCalls <= 100000000 &&
         data.createdAt is timestamp;
+    }
+
+    function isExpectedTrialMinutes(mins) {
+      return mins >= 0 && mins <= 60 && (
+        (
+          exists(/databases/$(database)/documents/settings/site) &&
+          get(/databases/$(database)/documents/settings/site).data.trialMinutes is number &&
+          mins == get(/databases/$(database)/documents/settings/site).data.trialMinutes
+        ) || (
+          !exists(/databases/$(database)/documents/settings/site) &&
+          exists(/databases/$(database)/documents/settings/launch) &&
+          get(/databases/$(database)/documents/settings/launch).data.trialMinutes is number &&
+          mins == get(/databases/$(database)/documents/settings/launch).data.trialMinutes
+        ) || (
+          !exists(/databases/$(database)/documents/settings/site) &&
+          !exists(/databases/$(database)/documents/settings/launch) &&
+          mins == 30
+        )
+      );
     }
 
     function isValidKnowledgeItem(data, tenantId) {
@@ -1005,7 +1106,8 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'planId', 'name', 'minutes', 'priceBdt', 'bonusMinutes',
-          'validityDays', 'isActive', 'sortOrder', 'badgeText', 'createdAt', 'updatedAt'
+          'validityDays', 'type', 'isPopular', 'isActive', 'sortOrder',
+          'badgeText', 'createdAt', 'updatedAt'
         ]) &&
         data.planId is string &&
         data.planId == planId &&
@@ -1025,6 +1127,8 @@ service cloud.firestore {
         data.validityDays is number &&
         data.validityDays >= 0 &&
         data.validityDays <= 3650 &&
+        (!('type' in data) || (data.type is string && data.type in ['package', 'topup'])) &&
+        (!('isPopular' in data) || data.isPopular is bool) &&
         data.isActive is bool &&
         data.sortOrder is number &&
         data.sortOrder >= 0 &&
@@ -1081,7 +1185,7 @@ service cloud.firestore {
           'planId', 'planSnapshot', 'amountBdt', 'status', 'createdAt', 'paidAt', 'expiresAt',
           'creditedMinutes', 'paymentRef', 'tenantTrxNote', 'paymentMethod', 'paymentWallet',
           'paymentSessionId', 'paymentSessionExpiresAt', 'manualNote',
-          'reviewedByUid', 'reviewedByEmail', 'reviewedAt', 'isManual'
+          'reviewedByUid', 'reviewedByEmail', 'reviewedAt', 'refundedAt', 'refundedMinutes', 'isManual'
         ]) &&
         data.orderId is string &&
         data.orderId == orderId &&
@@ -1101,7 +1205,7 @@ service cloud.firestore {
         data.amountBdt >= 1 &&
         data.amountBdt <= 100000000 &&
         data.status is string &&
-        data.status in ['pending', 'paid', 'failed', 'expired', 'manual-approved', 'rejected'] &&
+        data.status in ['pending', 'paid', 'failed', 'expired', 'manual-approved', 'rejected', 'refunded'] &&
         data.createdAt is timestamp &&
         (!('paidAt' in data) || data.paidAt == null || data.paidAt is timestamp) &&
         (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp) &&
@@ -1118,6 +1222,8 @@ service cloud.firestore {
         (!('reviewedByUid' in data) || data.reviewedByUid == null || (data.reviewedByUid is string && isValidId(data.reviewedByUid))) &&
         (!('reviewedByEmail' in data) || data.reviewedByEmail == null || (data.reviewedByEmail is string && data.reviewedByEmail.size() <= 254)) &&
         (!('reviewedAt' in data) || data.reviewedAt == null || data.reviewedAt is timestamp) &&
+        (!('refundedAt' in data) || data.refundedAt == null || data.refundedAt is timestamp) &&
+        (!('refundedMinutes' in data) || data.refundedMinutes == null || (data.refundedMinutes is number && data.refundedMinutes >= 0 && data.refundedMinutes <= 20000000)) &&
         (!('isManual' in data) || data.isManual is bool);
     }
 
@@ -1139,7 +1245,7 @@ service cloud.firestore {
         data.tenantName.size() >= 1 &&
         data.tenantName.size() <= 120 &&
         data.actionType is string &&
-        data.actionType in ['manual_approve', 'manual_reject', 'manual_grant', 'manual_deduct'] &&
+        data.actionType in ['manual_approve', 'manual_reject', 'manual_grant', 'manual_deduct', 'manual_refund'] &&
         (!('orderId' in data) || data.orderId == null || (data.orderId is string && data.orderId.size() <= 32)) &&
         data.deltaMinutes is number &&
         data.deltaMinutes >= -10000000 &&
@@ -1267,16 +1373,47 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
-    // Settings: Global site branding & Worker URL
+    // Settings: Global site branding, Worker URL, trial & platform defaults
     match /settings/site {
       allow get: if true;
       allow create: if isSignedIn() &&
         isValidSiteSettings(incoming()) &&
         (!('updatedAt' in incoming()) || incoming().updatedAt == request.time) &&
-        (isSuperAdmin() || (incoming().siteName == 'Xona' && !('workerUrl' in incoming())));
+        (
+          isSuperAdmin() ||
+          (
+            incoming().siteName == 'Xona' &&
+            (!('workerUrl' in incoming()) || incoming().workerUrl == 'https://xona.muktasadik8.workers.dev') &&
+            (!('trialMinutes' in incoming()) || incoming().trialMinutes == 30) &&
+            !('lastBackupAt' in incoming()) &&
+            !('lastBackupByEmail' in incoming()) &&
+            !('defaultSessionIdleMinutes' in incoming()) &&
+            !('defaultWidgetRateLimitPerMinute' in incoming()) &&
+            !('defaultMaxCallDurationMinutes' in incoming()) &&
+            !('defaultDailyMinuteCap' in incoming())
+          )
+        );
       allow update: if isSignedIn() &&
         isValidSiteSettings(incoming()) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['siteName', 'workerUrl', 'updatedAt']) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'siteName', 'workerUrl', 'trialMinutes',
+          'lastBackupAt', 'lastBackupByEmail',
+          'defaultSessionIdleMinutes', 'defaultWidgetRateLimitPerMinute',
+          'defaultMaxCallDurationMinutes', 'defaultDailyMinuteCap',
+          'updatedAt'
+        ]) &&
+        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time) &&
+        (!('lastBackupAt' in incoming()) || incoming().lastBackupAt == existing().lastBackupAt || incoming().lastBackupAt == request.time) &&
+        isSuperAdmin();
+      allow delete: if false;
+    }
+
+    // Settings: Super Admin platform security policy (private to Super Admin)
+    match /settings/security {
+      allow get: if isSuperAdmin();
+      allow list: if false;
+      allow create, update: if isSignedIn() &&
+        isValidPlatformSecuritySettings(incoming()) &&
         (!('updatedAt' in incoming()) || incoming().updatedAt == request.time) &&
         isSuperAdmin();
       allow delete: if false;
@@ -1333,7 +1470,7 @@ service cloud.firestore {
     // Billing Plans Catalog (Super Admin CRUD; deleting never affects past order snapshots)
     match /plans/{planId} {
       allow get: if isValidId(planId);
-      allow list: if resource.data.planId is string;
+      allow list: if resource.data.isActive == true || isSuperAdmin();
 
       allow create: if isSignedIn() &&
         isValidId(planId) &&
@@ -1350,7 +1487,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'minutes', 'priceBdt', 'bonusMinutes', 'validityDays',
-          'isActive', 'sortOrder', 'badgeText', 'updatedAt'
+          'type', 'isPopular', 'isActive', 'sortOrder', 'badgeText', 'updatedAt'
         ]) &&
         isSuperAdmin();
 
@@ -1405,26 +1542,21 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
         isValidId(tenantId) &&
         isValidTenant(incoming(), tenantId) &&
-        incoming().ownerUid == request.auth.uid &&
-        incoming().plan == 'trial' &&
+        incoming().createdAt == request.time &&
         (
-          incoming().minutesBalance == 0 ||
+          isSuperAdmin() ||
           (
-            exists(/databases/$(database)/documents/settings/launch) &&
-            get(/databases/$(database)/documents/settings/launch).data.trialMinutes is number &&
-            get(/databases/$(database)/documents/settings/launch).data.trialMinutes >= 0 &&
-            get(/databases/$(database)/documents/settings/launch).data.trialMinutes <= 60 &&
-            incoming().minutesBalance == get(/databases/$(database)/documents/settings/launch).data.trialMinutes
-          ) ||
-          (
-            !exists(/databases/$(database)/documents/settings/launch) &&
-            incoming().minutesBalance == 5
+            incoming().ownerUid == request.auth.uid &&
+            incoming().plan == 'trial' &&
+            (
+              incoming().minutesBalance == 0 ||
+              isExpectedTrialMinutes(incoming().minutesBalance)
+            ) &&
+            incoming().status == 'active' &&
+            incoming().todayCalls == 0 &&
+            incoming().totalCalls == 0
           )
-        ) &&
-        incoming().status == 'active' &&
-        incoming().todayCalls == 0 &&
-        incoming().totalCalls == 0 &&
-        incoming().createdAt == request.time;
+        );
 
       allow update: if isSignedIn() &&
         isValidId(tenantId) &&
@@ -1441,6 +1573,8 @@ service cloud.firestore {
               'setup', 'aiSettings', 'officeHours', 'aiRules', 'liveData',
               'widgetKey', 'allowedOrigins', 'widgetSettings',
               'alertSettings', 'recordingConsentEnabled', 'crmSettings',
+              'securitySettings', 'abuseSettings', 'billingPreferences',
+              'trialGranted', 'trialGrantedAt', 'trialMinutesCredited',
               'plan', 'minutesBalance', 'status', 'statusReason', 'todayCalls', 'totalCalls'
             ])
           ) ||
@@ -1451,7 +1585,21 @@ service cloud.firestore {
               'businessName', 'businessType', 'ownerName', 'phone', 'address', 'websiteUrl',
               'setup', 'aiSettings', 'officeHours', 'aiRules', 'liveData',
               'widgetKey', 'allowedOrigins', 'widgetSettings',
-              'alertSettings', 'recordingConsentEnabled', 'crmSettings'
+              'alertSettings', 'recordingConsentEnabled', 'crmSettings',
+              'securitySettings', 'abuseSettings', 'billingPreferences'
+            ])
+          ) ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            existing().status != 'suspended' &&
+            existing().trialGranted != true &&
+            existing().minutesBalance == 0 &&
+            incoming().trialGranted == true &&
+            incoming().trialGrantedAt == request.time &&
+            isExpectedTrialMinutes(incoming().minutesBalance) &&
+            incoming().trialMinutesCredited == incoming().minutesBalance &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'minutesBalance', 'trialGranted', 'trialGrantedAt', 'trialMinutesCredited', 'plan'
             ])
           )
         );
@@ -1969,7 +2117,15 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().status is string &&
           incoming().status in ['pending', 'called', 'completed', 'cancelled'] &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'calledBy', 'calledByName', 'calledAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'calledBy', 'calledByName', 'calledAt',
+            'assignedToUid', 'assignedToName', 'assignedAt', 'retryCount', 'lastRetryAt'
+          ]) &&
+          (!('assignedToUid' in incoming()) || incoming().assignedToUid == null || (incoming().assignedToUid is string && incoming().assignedToUid.size() <= 128)) &&
+          (!('assignedToName' in incoming()) || incoming().assignedToName == null || (incoming().assignedToName is string && incoming().assignedToName.size() <= 120)) &&
+          (!('assignedAt' in incoming()) || incoming().assignedAt == null || incoming().assignedAt is timestamp) &&
+          (!('retryCount' in incoming()) || (incoming().retryCount is int && incoming().retryCount >= 0 && incoming().retryCount <= 50)) &&
+          (!('lastRetryAt' in incoming()) || incoming().lastRetryAt == null || incoming().lastRetryAt is timestamp);
 
         allow delete: if isSignedIn() &&
           isValidId(tenantId) &&
@@ -2016,10 +2172,18 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().status is string &&
           incoming().status in ['pending', 'done'] &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'doneBy', 'doneAt', 'outcomeNote']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'doneBy', 'doneAt', 'outcomeNote',
+            'assignedToUid', 'assignedToName', 'assignedAt', 'retryCount', 'lastRetryAt'
+          ]) &&
           (!('doneBy' in incoming()) || incoming().doneBy == null || (incoming().doneBy is string && incoming().doneBy.size() <= 100)) &&
           (!('doneAt' in incoming()) || incoming().doneAt == null || incoming().doneAt == request.time) &&
-          (!('outcomeNote' in incoming()) || incoming().outcomeNote == null || (incoming().outcomeNote is string && incoming().outcomeNote.size() <= 400));
+          (!('outcomeNote' in incoming()) || incoming().outcomeNote == null || (incoming().outcomeNote is string && incoming().outcomeNote.size() <= 400)) &&
+          (!('assignedToUid' in incoming()) || incoming().assignedToUid == null || (incoming().assignedToUid is string && incoming().assignedToUid.size() <= 128)) &&
+          (!('assignedToName' in incoming()) || incoming().assignedToName == null || (incoming().assignedToName is string && incoming().assignedToName.size() <= 120)) &&
+          (!('assignedAt' in incoming()) || incoming().assignedAt == null || incoming().assignedAt is timestamp) &&
+          (!('retryCount' in incoming()) || (incoming().retryCount is int && incoming().retryCount >= 0 && incoming().retryCount <= 50)) &&
+          (!('lastRetryAt' in incoming()) || incoming().lastRetryAt == null || incoming().lastRetryAt is timestamp);
 
         allow delete: if isSignedIn() &&
           isValidId(tenantId) &&
@@ -2126,9 +2290,9 @@ service cloud.firestore {
           incoming().planSnapshot == existing().planSnapshot &&
           incoming().amountBdt == existing().amountBdt &&
           incoming().createdAt == existing().createdAt &&
-          existing().status == 'pending' &&
           (
             (
+              existing().status == 'pending' &&
               isTenantOwner(tenantId) &&
               incoming().creditedMinutes == 0 &&
               incoming().status in ['pending', 'expired'] &&
@@ -2146,6 +2310,7 @@ service cloud.firestore {
               incoming().manualNote.size() >= 3 &&
               (
                 (
+                  existing().status == 'pending' &&
                   incoming().status == 'manual-approved' &&
                   incoming().creditedMinutes == existing().planSnapshot.totalMinutes &&
                   incoming().paidAt == request.time &&
@@ -2155,10 +2320,20 @@ service cloud.firestore {
                   ])
                 ) ||
                 (
+                  existing().status == 'pending' &&
                   incoming().status == 'rejected' &&
                   incoming().creditedMinutes == 0 &&
                   incoming().diff(existing()).affectedKeys().hasOnly([
                     'status', 'creditedMinutes', 'manualNote',
+                    'reviewedByUid', 'reviewedByEmail', 'reviewedAt', 'isManual'
+                  ])
+                ) ||
+                (
+                  existing().status in ['paid', 'manual-approved'] &&
+                  incoming().status == 'refunded' &&
+                  incoming().refundedAt == request.time &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'refundedAt', 'refundedMinutes', 'manualNote',
                     'reviewedByUid', 'reviewedByEmail', 'reviewedAt', 'isManual'
                   ])
                 )
@@ -2430,7 +2605,8 @@ service cloud.firestore {
         incoming().tenantId == existing().tenantId &&
         (!('updatedAt' in incoming()) || incoming().updatedAt == request.time) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'businessName', 'botName', 'color', 'position', 'welcomeText', 'updatedAt'
+          'businessName', 'botName', 'color', 'position', 'welcomeText',
+          'maxCallDurationMinutes', 'widgetRateLimitPerMinute', 'updatedAt'
         ]) &&
         (isTenantOwner(existing().tenantId) || isSuperAdmin());
 
@@ -2538,6 +2714,28 @@ service cloud.firestore {
       allow delete: if isSignedIn() &&
         isValidId(uid) &&
         (isSuperAdmin() || request.auth.uid == uid);
+
+      // Strictly owner-private TOTP 2FA secrets & SHA-256 backup codes (never readable by anyone else, including Super Admin)
+      match /private/{docId} {
+        allow get: if isSignedIn() &&
+          isValidId(uid) &&
+          request.auth.uid == uid &&
+          docId == 'totp';
+
+        allow list: if false;
+
+        allow create, update: if isSignedIn() &&
+          isValidId(uid) &&
+          request.auth.uid == uid &&
+          docId == 'totp' &&
+          isValidUserTotp(incoming()) &&
+          (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+
+        allow delete: if isSignedIn() &&
+          isValidId(uid) &&
+          request.auth.uid == uid &&
+          docId == 'totp';
+      }
     }
 
     // Calls: Tenant-isolated call logs (strictly scoped by tenantId)

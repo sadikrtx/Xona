@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
@@ -6,8 +6,12 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  Circle,
   ClipboardCopy,
   Edit3,
+  Eye,
+  EyeOff,
+  FileCheck2,
   KeyRound,
   Loader2,
   Lock,
@@ -49,19 +53,10 @@ interface Sip096SetupStudioProps {
   onBack: () => void;
 }
 
-const GUIDE_STEPS = [
-  {
-    num: '১',
-    text: 'IPTSP কোম্পানি থেকে নিজের NID বা ট্রেড লাইসেন্সে একটি 096 নাম্বার নিন।',
-  },
-  {
-    num: '২',
-    text: 'প্রোভাইডারের কাছে লিখিতভাবে জানুন — SIP username/password/server, WebSocket (WSS) ঠিকানা আছে কিনা, কয়টা channel এবং কল রেট।',
-  },
-  {
-    num: '৩',
-    text: 'প্রাপ্ত তথ্য নিচের ফর্মে বসিয়ে সংযোগ টেস্ট করুন।',
-  },
+const SIP_DOC_CHECKLIST = [
+  { id: 'nid', label: 'মালিকের জাতীয় পরিচয়পত্র (NID) উভয় পাশের রঙিন কপি' },
+  { id: 'trade', label: 'ব্যবসার হালনাগাদ ট্রেড লাইসেন্স কপি' },
+  { id: 'form', label: 'IPTSP কোম্পানির আবেদন ফর্ম ও স্বাক্ষরিত লেটারহেড' },
 ];
 
 export function Sip096SetupStudio({
@@ -86,6 +81,8 @@ export function Sip096SetupStudio({
   const [wssUrl, setWssUrl] = useState('');
   const [sipUsername, setSipUsername] = useState('');
   const [sipPassword, setSipPassword] = useState('');
+  const [showSavedPassword, setShowSavedPassword] = useState(false);
+  const [showInputPassword, setShowInputPassword] = useState(false);
   const [channelCount, setChannelCount] = useState('2');
   const [callerIdName, setCallerIdName] = useState('');
 
@@ -97,6 +94,101 @@ export function Sip096SetupStudio({
   const [disconnecting, setDisconnecting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [checkedDocs, setCheckedDocs] = useState<Record<string, boolean>>({});
+  const [providerContacted, setProviderContacted] = useState(false);
+
+  const docsStorageKey = tenantId ? `xona_096_docs_${tenantId}` : null;
+  const providerStorageKey = tenantId ? `xona_096_provider_${tenantId}` : null;
+
+  useEffect(() => {
+    if (!docsStorageKey || typeof window === 'undefined') return;
+    try {
+      const saved = window.localStorage.getItem(docsStorageKey);
+      if (saved) setCheckedDocs(JSON.parse(saved) as Record<string, boolean>);
+      if (providerStorageKey) {
+        setProviderContacted(window.localStorage.getItem(providerStorageKey) === '1');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [docsStorageKey, providerStorageKey]);
+
+  const toggleDocItem = (docId: string) => {
+    setCheckedDocs((prev) => {
+      const next = { ...prev, [docId]: !prev[docId] };
+      if (docsStorageKey && typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(docsStorageKey, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+      }
+      return next;
+    });
+  };
+
+  const toggleProviderContacted = () => {
+    setProviderContacted((prev) => {
+      const next = !prev;
+      if (providerStorageKey && typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(providerStorageKey, next ? '1' : '0');
+        } catch {
+          // ignore
+        }
+      }
+      return next;
+    });
+  };
+
+  const docsCompletedCount = SIP_DOC_CHECKLIST.filter((d) => checkedDocs[d.id]).length;
+  const allDocsReady = docsCompletedCount === SIP_DOC_CHECKLIST.length || hasSavedSettings;
+  const hasValidWss = Boolean(sipSettings?.wssUrl && isValidWssUrl(sipSettings.wssUrl));
+
+  const timelineSteps = useMemo(() => {
+    const step1Done = allDocsReady;
+    const step2Done = providerContacted || hasSavedSettings;
+    const step3Done = hasSavedSettings && hasValidWss;
+    const step4Done = hasSavedSettings && sipSettings?.lastTestOk === true;
+    const step4Failed = hasSavedSettings && sipSettings?.lastTestOk === false;
+
+    return [
+      {
+        num: '১',
+        title: 'কাগজপত্র প্রস্তুতি (NID ও ট্রেড লাইসেন্স)',
+        status: step1Done ? 'done' : 'pending',
+        statusLabel: step1Done
+          ? 'প্রস্তুত'
+          : `${toBanglaNumber(docsCompletedCount)}/${toBanglaNumber(SIP_DOC_CHECKLIST.length)} সম্পন্ন`,
+      },
+      {
+        num: '২',
+        title: 'IPTSP প্রোভাইডার থেকে SIP ও WSS সংগ্রহ',
+        status: step2Done ? 'done' : 'pending',
+        statusLabel: step2Done ? 'সংগৃহীত' : 'অপেক্ষমাণ',
+      },
+      {
+        num: '৩',
+        title: '০৯৬ SIP ও WSS তথ্য সেভ',
+        status: step3Done ? 'done' : hasSavedSettings ? 'warning' : 'pending',
+        statusLabel: step3Done
+          ? 'সেভ সম্পন্ন'
+          : hasSavedSettings
+            ? 'WSS বাকি'
+            : 'সেভ হয়নি',
+      },
+      {
+        num: '৪',
+        title: 'লাইভ SIP নিবন্ধন যাচাই',
+        status: step4Done ? 'done' : step4Failed ? 'error' : 'pending',
+        statusLabel: step4Done
+          ? 'নিবন্ধন সফল'
+          : step4Failed
+            ? 'টেস্ট ব্যর্থ'
+            : 'টেস্ট বাকি',
+      },
+    ];
+  }, [allDocsReady, docsCompletedCount, hasSavedSettings, hasValidWss, providerContacted, sipSettings?.lastTestOk]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -176,6 +268,8 @@ export function Sip096SetupStudio({
     setWssUrl('');
     setSipUsername('');
     setSipPassword('');
+    setShowSavedPassword(false);
+    setShowInputPassword(false);
     setChannelCount('2');
     setCallerIdName('');
     setIsEditing(true);
@@ -189,6 +283,8 @@ export function Sip096SetupStudio({
     setWssUrl('');
     setSipUsername('');
     setSipPassword('');
+    setShowSavedPassword(false);
+    setShowInputPassword(false);
     setChannelCount('2');
     setCallerIdName('');
     setIsEditing(false);
@@ -583,9 +679,80 @@ export function Sip096SetupStudio({
         )}
       </section>
 
-      {/* Studio 2-Column Body: Step Guide Left (5 cols) + Credentials Studio Right (7 cols) */}
+      {/* Guided 096 Activation Status Timeline */}
+      <section className="xona-glass p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+              ধাপে ধাপে সক্রিয়করণ
+            </p>
+            <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              ০৯৬ সক্রিয়করণ স্ট্যাটাস টাইমলাইন
+            </h2>
+          </div>
+          <span className="text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+            {toBanglaNumber(timelineSteps.filter((s) => s.status === 'done').length)}/৪ ধাপ সম্পন্ন
+          </span>
+        </div>
+
+        <ol className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {timelineSteps.map((step) => {
+            const isDone = step.status === 'done';
+            const isError = step.status === 'error';
+            const isWarning = step.status === 'warning';
+            return (
+              <li
+                key={step.num}
+                className={`rounded-2xl border p-3.5 space-y-2 ${
+                  isDone
+                    ? 'border-[#2FBF71]/40 bg-[#2FBF71]/8'
+                    : isError
+                      ? 'border-[#E4572E]/40 bg-[#E4572E]/8'
+                      : isWarning
+                        ? 'border-[#E9A426]/45 bg-[#E9A426]/10'
+                        : 'border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/55 dark:bg-[#06231E]/50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold xona-digits ${
+                      isDone
+                        ? 'bg-[#2FBF71] text-[#06231E]'
+                        : isError
+                          ? 'bg-[#E4572E] text-[#FAF6F0]'
+                          : isWarning
+                            ? 'bg-[#E9A426] text-[#06231E]'
+                            : 'bg-[#0E6B5C]/15 text-[#0E6B5C] dark:bg-[#FAF6F0]/12 dark:text-[#FAF6F0]'
+                    }`}
+                  >
+                    {isDone ? <Check className="h-3.5 w-3.5" strokeWidth={2.5} /> : step.num}
+                  </span>
+                  <span
+                    className={`text-[11px] font-bold xona-digits ${
+                      isDone
+                        ? 'text-[#187744] dark:text-[#7CE8AB]'
+                        : isError
+                          ? 'text-[#B53714] dark:text-[#FFB09A]'
+                          : isWarning
+                            ? 'text-[#8F5F09] dark:text-[#F6CB73]'
+                            : 'text-[#4C7169] dark:text-[#B9CFC9]'
+                    }`}
+                  >
+                    {step.statusLabel}
+                  </span>
+                </div>
+                <p className="text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0] leading-snug">
+                  {step.title}
+                </p>
+              </li>
+            );
+          })}
+        </ol>
+      </section>
+
+      {/* Studio 2-Column Body: Guided Checklist Left (5 cols) + Credentials Studio Right (7 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Step-by-Step Bangla Guide Strip + Provider Questions */}
+        {/* Guided Checklist + Provider Questions */}
         <aside className="lg:col-span-5 xona-glass p-5 sm:p-6 space-y-5">
           <div className="flex items-center gap-2.5">
             <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#E9A426]/16 text-[#9A650B] dark:text-[#E9A426]">
@@ -593,27 +760,44 @@ export function Sip096SetupStudio({
             </div>
             <div>
               <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                সংযোগের ধাপসমূহ
+                প্রস্তুতি ও কাগজপত্র চেকলিস্ট
               </h2>
               <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                প্রস্তুতির পর তথ্য বসান
+                BTRC অনুমোদিত IPTSP থেকে ০৯৬ নেওয়ার গাইড
               </p>
             </div>
           </div>
 
-          <ol className="space-y-4">
-            {GUIDE_STEPS.map((step) => (
-              <li key={step.num} className="flex items-start gap-3">
-                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#0E6B5C] text-[#FAF6F0] text-xs font-bold mt-0.5">
-                  {step.num}
-                </span>
-                <p className="text-sm leading-relaxed text-[#274640] dark:text-[#D3E3DE]">
-                  {step.text}
-                </p>
-              </li>
-            ))}
-          </ol>
+          {/* Interactive NID / Trade License Checklist */}
+          <div className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/60 dark:bg-[#06231E]/55 p-4 space-y-2.5">
+            <p className="flex items-center gap-1.5 text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+              <FileCheck2 className="h-4 w-4 shrink-0" strokeWidth={2} />
+              <span>প্রয়োজনীয় কাগজপত্র</span>
+            </p>
+            <div className="space-y-2">
+              {SIP_DOC_CHECKLIST.map((docItem) => {
+                const checked = Boolean(checkedDocs[docItem.id]);
+                return (
+                  <label
+                    key={docItem.id}
+                    className="flex items-start gap-2.5 text-xs leading-relaxed text-[#274640] dark:text-[#D3E3DE] cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleDocItem(docItem.id)}
+                      className="mt-0.5 h-4 w-4 accent-[#0E6B5C] shrink-0 cursor-pointer"
+                    />
+                    <span className={checked ? 'line-through opacity-70' : ''}>
+                      {docItem.label}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
 
+          {/* Copyable Provider Questions */}
           <div className="rounded-2xl border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.05] dark:bg-[#06231E]/65 p-4 space-y-3">
             <p className="text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426]">
               প্রোভাইডারকে জিজ্ঞাসা করার কপি তালিকা
@@ -621,23 +805,40 @@ export function Sip096SetupStudio({
             <p className="text-xs leading-relaxed text-[#355952] dark:text-[#B9CFC9] whitespace-pre-line">
               {PROVIDER_QUESTIONS_COPY_TEXT}
             </p>
-            <button
-              type="button"
-              onClick={() => void handleCopyQuestions()}
-              className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
-            >
-              {copiedQuestions ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-[#2FBF71]" strokeWidth={2.3} />
-                  <span>তালিকা কপি হয়েছে</span>
-                </>
-              ) : (
-                <>
-                  <ClipboardCopy className="h-3.5 w-3.5" strokeWidth={1.9} />
-                  <span>প্রশ্ন তালিকা কপি করুন</span>
-                </>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyQuestions()}
+                className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
+              >
+                {copiedQuestions ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-[#2FBF71]" strokeWidth={2.3} />
+                    <span>তালিকা কপি হয়েছে</span>
+                  </>
+                ) : (
+                  <>
+                    <ClipboardCopy className="h-3.5 w-3.5" strokeWidth={1.9} />
+                    <span>প্রশ্ন তালিকা কপি করুন</span>
+                  </>
+                )}
+              </button>
+
+              {!hasSavedSettings && (
+                <button
+                  type="button"
+                  onClick={toggleProviderContacted}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#0E6B5C]/22 dark:border-[#FAF6F0]/18 px-3 py-1.5 text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0] cursor-pointer"
+                >
+                  {providerContacted ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 text-[#2FBF71]" strokeWidth={2.2} />
+                  ) : (
+                    <Circle className="h-3.5 w-3.5 opacity-60" strokeWidth={2} />
+                  )}
+                  <span>{providerContacted ? 'তথ্য পাওয়া গেছে' : 'তথ্য পেয়েছি চিহ্নিত করুন'}</span>
+                </button>
               )}
-            </button>
+            </div>
           </div>
         </aside>
 
@@ -673,10 +874,8 @@ export function Sip096SetupStudio({
           </div>
 
           {loadingSip ? (
-            <div className="space-y-3 py-4">
-              <div className="h-11 rounded-2xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/10 animate-pulse" />
-              <div className="h-11 rounded-2xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/10 animate-pulse" />
-              <div className="h-11 rounded-2xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/10 animate-pulse" />
+            <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-6 text-center text-sm text-[#355952] dark:text-[#B9CFC9]">
+              ০৯৬ SIP তথ্য লোড হচ্ছে...
             </div>
           ) : lockedMode && sipSettings ? (
             /* LOCKED SAVED STATE VIEW (password never shown again) */
@@ -732,13 +931,29 @@ export function Sip096SetupStudio({
                     SIP Password
                   </label>
                   <div className="xona-input bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/60 text-sm flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-2 font-mono tracking-widest text-[#06231E] dark:text-[#FAF6F0]">
-                      <KeyRound className="h-3.5 w-3.5 text-[#E9A426]" strokeWidth={1.9} />
-                      <span>••••••••••••</span>
+                    <span className="inline-flex items-center gap-2 font-mono tracking-wider text-[#06231E] dark:text-[#FAF6F0] min-w-0 truncate">
+                      <KeyRound className="h-3.5 w-3.5 text-[#E9A426] shrink-0" strokeWidth={1.9} />
+                      <span className="truncate">
+                        {showSavedPassword ? sipSettings.sipPassword || '••••••••••••' : '••••••••••••'}
+                      </span>
                     </span>
-                    <span className="rounded-full bg-[#2FBF71]/16 text-[#1A7D48] dark:text-[#6EE7A8] px-2.5 py-0.5 text-[11px] font-bold shrink-0">
-                      সেভ করা আছে
-                    </span>
+                    <div className="inline-flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setShowSavedPassword((prev) => !prev)}
+                        aria-label={showSavedPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
+                        className="p-1 text-[#0E6B5C] dark:text-[#E9A426] cursor-pointer"
+                      >
+                        {showSavedPassword ? (
+                          <EyeOff className="h-3.5 w-3.5" strokeWidth={2} />
+                        ) : (
+                          <Eye className="h-3.5 w-3.5" strokeWidth={2} />
+                        )}
+                      </button>
+                      <span className="rounded-full bg-[#2FBF71]/16 text-[#1A7D48] dark:text-[#6EE7A8] px-2.5 py-0.5 text-[11px] font-bold">
+                        সেভ করা আছে
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -859,16 +1074,30 @@ export function Sip096SetupStudio({
                   >
                     SIP Password *
                   </label>
-                  <input
-                    id="sip-password-input"
-                    type="password"
-                    required
-                    autoComplete="new-password"
-                    value={sipPassword}
-                    onChange={(e) => setSipPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="xona-input font-mono text-sm"
-                  />
+                  <div className="relative">
+                    <input
+                      id="sip-password-input"
+                      type={showInputPassword ? 'text' : 'password'}
+                      required
+                      autoComplete="new-password"
+                      value={sipPassword}
+                      onChange={(e) => setSipPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="xona-input font-mono text-sm pr-10"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowInputPassword((prev) => !prev)}
+                      aria-label={showInputPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-[#4C7169] hover:text-[#0E6B5C] dark:text-[#B9CFC9] dark:hover:text-[#E9A426] cursor-pointer"
+                    >
+                      {showInputPassword ? (
+                        <EyeOff className="h-4 w-4" strokeWidth={2} />
+                      ) : (
+                        <Eye className="h-4 w-4" strokeWidth={2} />
+                      )}
+                    </button>
+                  </div>
                 </div>
               </div>
 

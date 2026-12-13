@@ -1,6 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
+  ArrowUpRight,
   Check,
+  CheckCircle2,
   FileText,
   Loader2,
   Megaphone,
@@ -12,25 +16,164 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useSiteSettings } from '../../contexts/SiteSettingsContext';
-import { formatEnNumber } from '../../lib/billingUtils';
-import type { LaunchFaqItem, LaunchSettings, TenantRecord } from '../../types/xona';
+import { formatBnNumber } from '../../lib/billingUtils';
+import type {
+  AdminTabId,
+  LaunchFaqItem,
+  LaunchSettings,
+  TenantRecord,
+} from '../../types/xona';
 
 interface AdminLaunchControlsViewProps {
   tenants: TenantRecord[];
+  payVerifyEnabled?: boolean;
+  payVerifyLoaded?: boolean;
+  totalCallsCount?: number;
+  onNavigateTab?: (tab: AdminTabId) => void;
 }
 
-export function AdminLaunchControlsView({ tenants }: AdminLaunchControlsViewProps) {
-  const { launchSettings, updateLaunchSettings } = useSiteSettings();
+export function AdminLaunchControlsView({
+  tenants,
+  payVerifyEnabled = false,
+  payVerifyLoaded = false,
+  totalCallsCount = 0,
+  onNavigateTab,
+}: AdminLaunchControlsViewProps) {
+  const {
+    workerUrl,
+    activePlans,
+    plansLoaded,
+    launchSettings,
+    updateLaunchSettings,
+  } = useSiteSettings();
   const [draft, setDraft] = useState<LaunchSettings>(launchSettings);
   const [activePolicyTab, setActivePolicyTab] = useState<'privacy' | 'terms' | 'refund'>('privacy');
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [workerProbeState, setWorkerProbeState] = useState<{
+    status: 'idle' | 'checking' | 'ok' | 'error';
+    message: string;
+  }>({ status: 'idle', message: '' });
 
   useEffect(() => {
     setDraft(launchSettings);
   }, [launchSettings]);
 
   const demoCapableTenants = tenants.filter((t) => Boolean(t.widgetKey && t.widgetKey.trim()));
+
+  const handleProbeWorkerHealth = async () => {
+    const clean = workerUrl.trim().replace(/\/+$/, '');
+    if (!clean) {
+      setWorkerProbeState({
+        status: 'error',
+        message: 'Worker URL এখনো সেট করা হয়নি। সেটিংস থেকে URL যুক্ত করুন।',
+      });
+      return;
+    }
+    setWorkerProbeState({ status: 'checking', message: 'Worker /health যাচাই হচ্ছে...' });
+    try {
+      const res = await fetch(`${clean}/health`, { method: 'GET' });
+      const data = (await res.json().catch(() => null)) as { ok?: boolean; status?: string } | null;
+      if (res.ok && data?.ok === true) {
+        setWorkerProbeState({
+          status: 'ok',
+          message: `HTTP ${formatBnNumber(res.status)} — Worker সচল (ok: true)`,
+        });
+      } else {
+        setWorkerProbeState({
+          status: 'error',
+          message: `HTTP ${formatBnNumber(res.status)} — Worker অপ্রত্যাশিত উত্তর দিয়েছে`,
+        });
+      }
+    } catch {
+      setWorkerProbeState({
+        status: 'error',
+        message: 'Worker /health এ সংযোগ স্থাপন করা যায়নি (নেটওয়ার্ক বা CORS ত্রুটি)।',
+      });
+    }
+  };
+
+  const hasWorkerUrl = Boolean(workerUrl.trim());
+  const hasActivePlans = plansLoaded && activePlans.length > 0;
+  const hasPayVerifyOn = payVerifyLoaded && payVerifyEnabled;
+  const hasDemoTenant = Boolean(draft.demoTenantId && draft.demoWidgetKey.trim());
+  const hasSupportContact = Boolean(
+    draft.contact.phone.trim() || draft.contact.whatsapp.trim() || draft.contact.email.trim(),
+  );
+  const hasRealTestCall = totalCallsCount > 0;
+
+  const launchChecklistItems: Array<{
+    id: string;
+    label: string;
+    ok: boolean;
+    detail: string;
+    actionLabel?: string;
+    targetTab?: AdminTabId;
+  }> = [
+    {
+      id: 'worker',
+      label: 'Brain Worker URL সংযুক্ত ও সচল',
+      ok: hasWorkerUrl && workerProbeState.status !== 'error',
+      detail: hasWorkerUrl
+        ? workerProbeState.status === 'ok'
+          ? workerProbeState.message
+          : workerUrl
+        : 'এখনো কোনো Worker URL সেট করা হয়নি',
+      actionLabel: hasWorkerUrl ? undefined : 'সেটিংসে যান',
+      targetTab: 'settings',
+    },
+    {
+      id: 'plans',
+      label: 'সক্রিয় মিনিট প্যাকেজ তৈরি আছে',
+      ok: hasActivePlans,
+      detail: hasActivePlans
+        ? `${formatBnNumber(activePlans.length)}টি সক্রিয় প্যাকেজ ল্যান্ডিং ও বিলিংয়ে দেখাচ্ছে`
+        : 'কোনো সক্রিয় প্যাকেজ নেই — কাস্টমার রিচার্জ করতে পারবে না',
+      actionLabel: hasActivePlans ? undefined : 'প্ল্যান তৈরি করুন',
+      targetTab: 'plans',
+    },
+    {
+      id: 'payverify',
+      label: 'PayVerify স্বয়ংক্রিয় পেমেন্ট চালু',
+      ok: hasPayVerifyOn,
+      detail: !payVerifyLoaded
+        ? 'পেমেন্ট সেটিংস লোড হচ্ছে...'
+        : hasPayVerifyOn
+          ? 'PayVerify চালু আছে — পেমেন্ট ভেরিফিকেশন সক্রিয়'
+          : 'PayVerify বন্ধ আছে — চালু করতে প্ল্যান ও পেমেন্ট ট্যাবে যান',
+      actionLabel: hasPayVerifyOn ? undefined : 'পেমেন্ট চালু করুন',
+      targetTab: 'plans',
+    },
+    {
+      id: 'demo',
+      label: 'পাবলিক ডেমো টেন্যান্ট ও উইজেট Key',
+      ok: hasDemoTenant,
+      detail: hasDemoTenant
+        ? `নির্বাচিত ডেমো টেন্যান্ট কনফিগার করা আছে (সীমা ${formatBnNumber(draft.demoCapMinutes)} মিনিট)`
+        : 'নিচের ডেমো সেকশন থেকে উইজেটযুক্ত একটি ব্যবসা নির্বাচন করুন',
+    },
+    {
+      id: 'contact',
+      label: 'পাবলিক সাপোর্ট যোগাযোগ তথ্য পূর্ণ',
+      ok: hasSupportContact,
+      detail: hasSupportContact
+        ? [draft.contact.phone, draft.contact.whatsapp, draft.contact.email].filter(Boolean).join(' · ')
+        : 'সাপোর্ট ফোন, WhatsApp বা ইমেইল নিচে যুক্ত করুন',
+    },
+    {
+      id: 'call',
+      label: 'অন্তত একটি বাস্তব টেস্ট কল সম্পন্ন',
+      ok: hasRealTestCall,
+      detail: hasRealTestCall
+        ? `মোট ${formatBnNumber(totalCallsCount)}টি কল রেকর্ড হয়েছে`
+        : 'এখনো কোনো কল রেকর্ড হয়নি — কল লগ যাচাই করুন',
+      actionLabel: hasRealTestCall ? undefined : 'কল লগ দেখুন',
+      targetTab: 'calls',
+    },
+  ];
+
+  const completedChecklistCount = launchChecklistItems.filter((item) => item.ok).length;
+  const checklistPercent = Math.round((completedChecklistCount / launchChecklistItems.length) * 100);
 
   const handleSelectDemoTenant = (tenantId: string) => {
     if (!tenantId) {
@@ -131,6 +274,110 @@ export function AdminLaunchControlsView({ tenants }: AdminLaunchControlsViewProp
         </div>
       )}
 
+      {/* 0. REAL-STATE LAUNCH READINESS CHECKLIST */}
+      <section className="xona-glass p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+              <Activity className="h-3.5 w-3.5" strokeWidth={2} />
+              <span>বাস্তব স্টেট ভিত্তিক যাচাই</span>
+            </p>
+            <h2 className="mt-0.5 font-serif-bn text-lg sm:text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              প্ল্যাটফর্ম লঞ্চ প্রস্তুতি চেকলিস্ট
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="rounded-full border border-[#0E6B5C]/25 dark:border-[#E9A426]/30 bg-[#0E6B5C]/8 dark:bg-[#E9A426]/12 px-3 py-1 text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426] xona-digits tabular-nums">
+              {formatBnNumber(completedChecklistCount)}/{formatBnNumber(launchChecklistItems.length)} প্রস্তুত ({formatBnNumber(checklistPercent)}%)
+            </span>
+            <button
+              type="button"
+              disabled={workerProbeState.status === 'checking'}
+              onClick={() => void handleProbeWorkerHealth()}
+              className="xona-btn-secondary px-3.5 py-1.5 text-xs font-bold cursor-pointer disabled:opacity-55"
+            >
+              {workerProbeState.status === 'checking' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Activity className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
+              )}
+              <span>Worker /health পরীক্ষা করুন</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Progress Bar */}
+        <div className="h-2 w-full rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10 overflow-hidden">
+          <div
+            className="h-full rounded-full bg-gradient-to-r from-[#0E6B5C] to-[#E9A426] transition-all duration-300"
+            style={{ width: `${checklistPercent}%` }}
+          />
+        </div>
+
+        {workerProbeState.status !== 'idle' && (
+          <div
+            role="status"
+            className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold flex items-center gap-2 ${
+              workerProbeState.status === 'ok'
+                ? 'border-[#2FBF71]/40 bg-[#2FBF71]/10 text-[#177442] dark:text-[#7CE8AB]'
+                : workerProbeState.status === 'error'
+                  ? 'border-[#E4572E]/40 bg-[#E4572E]/10 text-[#B53714] dark:text-[#FFB09A]'
+                  : 'border-[#0E6B5C]/25 bg-[#0E6B5C]/6 text-[#274640] dark:text-[#B9CFC9]'
+            }`}
+          >
+            {workerProbeState.status === 'ok' ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            ) : workerProbeState.status === 'error' ? (
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+            ) : (
+              <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+            )}
+            <span>{workerProbeState.message}</span>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          {launchChecklistItems.map((item) => (
+            <div
+              key={item.id}
+              className={`rounded-2xl border p-3.5 flex flex-col justify-between gap-2.5 ${
+                item.ok
+                  ? 'border-[#2FBF71]/30 bg-[#2FBF71]/[0.06] dark:bg-[#2FBF71]/10'
+                  : 'border-[#E9A426]/35 bg-[#E9A426]/[0.06] dark:bg-[#E9A426]/10'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                {item.ok ? (
+                  <CheckCircle2 className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" strokeWidth={2.2} />
+                ) : (
+                  <AlertTriangle className="h-4 w-4 text-[#C68112] dark:text-[#E9A426] shrink-0 mt-0.5" strokeWidth={2.2} />
+                )}
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    {item.label}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[#355952] dark:text-[#B9CFC9] break-words">
+                    {item.detail}
+                  </p>
+                </div>
+              </div>
+
+              {item.actionLabel && item.targetTab && onNavigateTab && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab(item.targetTab!)}
+                  className="self-start inline-flex items-center gap-1 rounded-lg border border-[#0E6B5C]/25 dark:border-[#E9A426]/35 px-2.5 py-1 text-[11px] font-bold text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/10 cursor-pointer"
+                >
+                  <span>{item.actionLabel}</span>
+                  <ArrowUpRight className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      </section>
+
       {/* 1. HERO COPY + LIVE DEMO AGENT + SIGNUP TRIAL MINUTES */}
       <section className="xona-glass p-6 space-y-5">
         <div className="flex items-center gap-2.5">
@@ -201,7 +448,7 @@ export function AdminLaunchControlsView({ tenants }: AdminLaunchControlsViewProp
               <option value="">ডেমো এজেন্ট বন্ধ (শীঘ্রই দেখাবে)</option>
               {demoCapableTenants.map((t) => (
                 <option key={t.tenantId} value={t.tenantId}>
-                  {t.businessName} ({formatEnNumber(t.minutesBalance)} মিনিট)
+                  {t.businessName} ({formatBnNumber(t.minutesBalance)} মিনিট)
                 </option>
               ))}
             </select>
@@ -236,7 +483,7 @@ export function AdminLaunchControlsView({ tenants }: AdminLaunchControlsViewProp
                     demoCapMinutes: Math.max(1, Math.min(15, Number(e.target.value) || 2)),
                   }))
                 }
-                className="xona-input font-mono text-sm"
+                className="xona-input xona-digits text-sm"
               />
             </div>
 
@@ -255,14 +502,14 @@ export function AdminLaunchControlsView({ tenants }: AdminLaunchControlsViewProp
                     trialMinutes: Math.max(0, Math.min(60, Number(e.target.value) || 0)),
                   }))
                 }
-                className="xona-input font-mono text-sm"
+                className="xona-input xona-digits text-sm"
               />
             </div>
           </div>
         </div>
       </section>
 
-      {/* 2. ANNOUNCEMENT BANNER & MAINTENANCE MODE */}
+      {/* 2. ANNOUNCEMENT BANNER & MAINTENANCE MODE WITH LIVE PREVIEW */}
       <section className="xona-glass p-6 space-y-5">
         <div className="flex items-center gap-2.5">
           <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#E9A426]/16 text-[#9B660A] dark:text-[#E9A426]">
@@ -272,6 +519,9 @@ export function AdminLaunchControlsView({ tenants }: AdminLaunchControlsViewProp
             <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
               ঘোষণা ব্যানার ও রক্ষণাবেক্ষণ মোড
             </h2>
+            <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+              পাবলিক ওয়েবসাইটে প্রদর্শিত ব্যানার ও রক্ষণাবেক্ষণ বিজ্ঞপ্তি লাইভ প্রিভিউ দেখে নিয়ন্ত্রণ করুন।
+            </p>
           </div>
         </div>
 
@@ -300,6 +550,15 @@ export function AdminLaunchControlsView({ tenants }: AdminLaunchControlsViewProp
               placeholder="যেমন: নতুন ব্যবসার জন্য শুরুতেই ফ্রি টেস্ট কল চালু হয়েছে"
               className="xona-input text-sm"
             />
+
+            <div className="rounded-xl border border-[#0E6B5C]/15 bg-[#06231E] px-3.5 py-2.5 text-xs text-[#FAF6F0]">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-[#E9A426] mb-1">
+                লাইভ প্রিভিউ ({draft.announcementActive ? 'সক্রিয়' : 'বন্ধ'})
+              </p>
+              <p className={draft.announcementActive ? 'font-medium' : 'opacity-50 italic'}>
+                {draft.announcementText.trim() || 'কোনো ঘোষণা লেখা হয়নি'}
+              </p>
+            </div>
           </div>
 
           <div className="rounded-2xl border border-[#E4572E]/25 p-4 space-y-3">
@@ -327,6 +586,21 @@ export function AdminLaunchControlsView({ tenants }: AdminLaunchControlsViewProp
               placeholder="রক্ষণাবেক্ষণ বার্তা..."
               className="xona-input text-sm"
             />
+
+            <div
+              className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+                draft.maintenanceMode
+                  ? 'border-[#E4572E]/45 bg-[#E4572E]/12 text-[#B53714] dark:text-[#FFB09A]'
+                  : 'border-[#0E6B5C]/15 bg-[#0E6B5C]/5 text-[#4C7169] dark:text-[#B9CFC9]'
+              }`}
+            >
+              <p className="text-[10px] font-bold mb-1">
+                রক্ষণাবেক্ষণ বার্তা প্রিভিউ ({draft.maintenanceMode ? 'চালু — পাবলিক সাইটে দেখাবে' : 'নিষ্ক্রিয়'})
+              </p>
+              <p className={draft.maintenanceMode ? 'font-medium' : 'opacity-65 italic'}>
+                {draft.maintenanceText.trim() || 'সিস্টেম রক্ষণাবেক্ষণের কাজ চলছে। অল্প সময়ের মধ্যেই ফিরে আসছি।'}
+              </p>
+            </div>
           </div>
         </div>
       </section>
@@ -359,8 +633,8 @@ export function AdminLaunchControlsView({ tenants }: AdminLaunchControlsViewProp
               className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-4 space-y-2.5"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426]">
-                  প্রশ্ন #{formatEnNumber(idx + 1)}
+                <span className="text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426] xona-digits">
+                  প্রশ্ন #{formatBnNumber(idx + 1)}
                 </span>
                 <button
                   type="button"

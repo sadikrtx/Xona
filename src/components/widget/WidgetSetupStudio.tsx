@@ -37,6 +37,7 @@ import {
   normalizeWidgetSettings,
 } from '../../lib/publicWidgetSync';
 import { evaluateSimGatewayStatus } from '../../lib/simGatewayUtils';
+import { resolveEffectiveDurationCapSeconds } from '../../lib/securityUtils';
 import type {
   SimGatewayLinkRecord,
   SimGatewayPointerRecord,
@@ -50,9 +51,13 @@ import { SelfServiceSetupWizard } from './SelfServiceSetupWizard';
 import { SimGatewayStudio } from './SimGatewayStudio';
 import { Sip096SetupStudio } from './Sip096SetupStudio';
 
+type NumbersSubtab = 'list' | 'widget' | '096' | 'sim';
+
 interface WidgetSetupStudioProps {
   tenant: TenantRecord | null;
   initialOpenStudio?: boolean;
+  urlSubtab?: string;
+  onSelectSubtab?: (subtab?: NumbersSubtab) => void;
   sipSettings?: SipSettingsRecord | null;
   loadingSip?: boolean;
   simGatewayPointer?: SimGatewayPointerRecord | null;
@@ -97,16 +102,45 @@ const POSITION_OPTIONS: { id: WidgetPositionOption; label: string }[] = [
 export function WidgetSetupStudio({
   tenant,
   initialOpenStudio = false,
+  urlSubtab,
+  onSelectSubtab,
   sipSettings = null,
   loadingSip = false,
   simGatewayPointer = null,
   simGatewayLink = null,
   loadingSimGateway = false,
 }: WidgetSetupStudioProps) {
-  const { workerUrl, siteName } = useSiteSettings();
-  const [channelView, setChannelView] = useState<'list' | 'widget' | 'sip096' | 'sim'>(
+  const { workerUrl, siteName, settingsLoaded } = useSiteSettings();
+  const cleanWorkerUrl = (workerUrl || '').trim().replace(/\/+$/, '');
+  const [localChannelView, setLocalChannelView] = useState<'list' | 'widget' | 'sip096' | 'sim'>(
     initialOpenStudio ? 'widget' : 'list',
   );
+
+  const channelView: 'list' | 'widget' | 'sip096' | 'sim' = onSelectSubtab
+    ? urlSubtab === 'widget'
+      ? 'widget'
+      : urlSubtab === '096' || urlSubtab === 'sip096'
+        ? 'sip096'
+        : urlSubtab === 'sim'
+          ? 'sim'
+          : initialOpenStudio
+            ? 'widget'
+            : 'list'
+    : localChannelView;
+
+  const setChannelView = (next: 'list' | 'widget' | 'sip096' | 'sim') => {
+    if (onSelectSubtab) {
+      if (next === 'list') {
+        onSelectSubtab(undefined);
+      } else if (next === 'sip096') {
+        onSelectSubtab('096');
+      } else {
+        onSelectSubtab(next);
+      }
+    } else {
+      setLocalChannelView(next);
+    }
+  };
 
   const savedWidgetKey = tenant?.widgetKey ?? '';
   const savedOrigins = tenant?.allowedOrigins ?? [];
@@ -145,6 +179,7 @@ export function WidgetSetupStudio({
   const [checkingInstall, setCheckingInstall] = useState(false);
   const [installCheckResult, setInstallCheckResult] = useState<{
     ok: boolean;
+    state?: 'verified' | 'key_mismatch' | 'not_found' | 'cors_manual' | 'error';
     detected?: boolean;
     keyMatchesExpected?: boolean;
     foundKeys?: string[];
@@ -152,6 +187,8 @@ export function WidgetSetupStudio({
     hasWidgetIframeLink?: boolean;
     finalUrl?: string;
     httpStatus?: number;
+    checkedAtLabel?: string;
+    via?: string;
     message?: string;
     error?: string;
   } | null>(null);
@@ -426,44 +463,181 @@ export function WidgetSetupStudio({
   }, [widgetDirectUrl]);
 
   const handleRunInstallCheck = async (overrideUrl?: string, expectedOverride?: string) => {
-    const targetUrl = (overrideUrl ?? checkUrlInput).trim();
-    if (!targetUrl) {
+    const rawTarget = (overrideUrl ?? checkUrlInput).trim();
+    const expectedKey = (expectedOverride ?? savedWidgetKey).trim();
+    const checkedAtLabel = new Intl.DateTimeFormat('bn-BD', {
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(new Date());
+
+    if (!rawTarget) {
       setInstallCheckResult({
         ok: false,
+        state: 'error',
+        checkedAtLabel,
         error: 'যাচাই করতে আপনার ওয়েবসাইটের পূর্ণ https:// ঠিকানা দিন।',
+      });
+      return;
+    }
+
+    const isRelative = rawTarget.startsWith('/');
+    if (!isRelative && !rawTarget.startsWith('https://') && !rawTarget.startsWith('http://')) {
+      setInstallCheckResult({
+        ok: false,
+        state: 'error',
+        checkedAtLabel,
+        error: 'সঠিক URL লিখুন (যেমন: https://yourshop.com)।',
       });
       return;
     }
 
     setCheckingInstall(true);
     setInstallCheckResult(null);
+
+    const inspectHtml = (html: string, finalUrl: string, httpStatus: number, via: string) => {
+      const hasWidgetScript = /widget\.js/i.test(html);
+      const hasWidgetIframeLink = /\/widget\?key=/i.test(html);
+      const keyMatches = new Set<string>();
+      const attrRegex = /data-xona-key=["']([^"']+)["']/gi;
+      let match: RegExpExecArray | null = attrRegex.exec(html);
+      while (match) {
+        if (match[1]?.trim()) keyMatches.add(match[1].trim());
+        match = attrRegex.exec(html);
+      }
+      const queryRegex = /\/widget\?key=([a-zA-Z0-9_-]+)/gi;
+      let qMatch: RegExpExecArray | null = queryRegex.exec(html);
+      while (qMatch) {
+        if (qMatch[1]?.trim()) keyMatches.add(qMatch[1].trim());
+        qMatch = queryRegex.exec(html);
+      }
+      const foundKeys = Array.from(keyMatches);
+      const detected = hasWidgetScript || hasWidgetIframeLink || foundKeys.length > 0;
+      const keyMatchesExpected = expectedKey
+        ? foundKeys.includes(expectedKey)
+        : detected;
+
+      if (detected && keyMatchesExpected) {
+        setInstallCheckResult({
+          ok: true,
+          state: 'verified',
+          detected: true,
+          keyMatchesExpected: true,
+          foundKeys,
+          hasWidgetScript,
+          hasWidgetIframeLink,
+          finalUrl,
+          httpStatus,
+          checkedAtLabel,
+          via,
+          message: 'যাচাই সফল! আপনার ওয়েবসাইটে উইজেট স্ক্রিপ্ট ও সঠিক Key শনাক্ত হয়েছে।',
+        });
+      } else if (detected) {
+        setInstallCheckResult({
+          ok: true,
+          state: 'key_mismatch',
+          detected: true,
+          keyMatchesExpected: false,
+          foundKeys,
+          hasWidgetScript,
+          hasWidgetIframeLink,
+          finalUrl,
+          httpStatus,
+          checkedAtLabel,
+          via,
+          message: 'উইজেট স্ক্রিপ্ট পাওয়া গেছে, তবে আপনার বর্তমান উইজেট Key-এর সাথে মেলেনি।',
+        });
+      } else {
+        setInstallCheckResult({
+          ok: true,
+          state: 'not_found',
+          detected: false,
+          keyMatchesExpected: false,
+          foundKeys: [],
+          hasWidgetScript: false,
+          hasWidgetIframeLink: false,
+          finalUrl,
+          httpStatus,
+          checkedAtLabel,
+          via,
+          message: 'পেজটি পড়া গেছে, তবে Xona উইজেট স্ক্রিপ্ট বা লিংক এখনো বসানো হয়নি।',
+        });
+      }
+    };
+
     try {
-      const response = await fetch('/api/check-widget', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          url: targetUrl,
-          expectedWidgetKey: expectedOverride ?? savedWidgetKey,
-        }),
-      });
-      const data = (await response.json()) as {
-        ok: boolean;
-        detected?: boolean;
-        keyMatchesExpected?: boolean;
-        foundKeys?: string[];
-        hasWidgetScript?: boolean;
-        hasWidgetIframeLink?: boolean;
-        finalUrl?: string;
-        httpStatus?: number;
-        message?: string;
-        error?: string;
-      };
-      setInstallCheckResult(data);
-    } catch {
-      setInstallCheckResult({
-        ok: false,
-        error: 'ইনস্টল চেকার সার্ভারে সংযোগ করা যায়নি। কিছুক্ষণ পর আবার চেষ্টা করুন।',
-      });
+      // 1) Try Worker install checker if configured (works on static Firebase Hosting)
+      const endpointsToTry: { url: string; via: string }[] = [];
+      if (cleanWorkerUrl && !isRelative) {
+        endpointsToTry.push({ url: `${cleanWorkerUrl}/check-widget`, via: 'Worker স্ক্যানার' });
+      }
+      endpointsToTry.push({ url: '/api/check-widget', via: 'সার্ভার স্ক্যানার' });
+
+      for (const ep of endpointsToTry) {
+        try {
+          const response = await fetch(ep.url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              url: rawTarget,
+              expectedWidgetKey: expectedKey,
+            }),
+          });
+          const ct = response.headers.get('content-type') || '';
+          if (response.ok && ct.includes('application/json')) {
+            const data = (await response.json()) as {
+              ok: boolean;
+              detected?: boolean;
+              keyMatchesExpected?: boolean;
+              foundKeys?: string[];
+              hasWidgetScript?: boolean;
+              hasWidgetIframeLink?: boolean;
+              finalUrl?: string;
+              httpStatus?: number;
+              message?: string;
+              error?: string;
+            };
+            const state =
+              data.ok && data.detected && data.keyMatchesExpected
+                ? 'verified'
+                : data.ok && data.detected
+                  ? 'key_mismatch'
+                  : data.ok
+                    ? 'not_found'
+                    : 'error';
+            setInstallCheckResult({
+              ...data,
+              state,
+              checkedAtLabel,
+              via: ep.via,
+            });
+            return;
+          }
+        } catch {
+          // Try next verification method
+        }
+      }
+
+      // 2) Direct browser HTML fetch (works for same-origin /widget-test.html and CORS-enabled sites)
+      try {
+        const directRes = await fetch(rawTarget, { method: 'GET' });
+        const html = await directRes.text();
+        inspectHtml(html, directRes.url || rawTarget, directRes.status, 'সরাসরি পেজ স্ক্যান');
+        return;
+      } catch {
+        // 3) Honest CORS / firewall state with manual verification instructions
+        setInstallCheckResult({
+          ok: false,
+          state: 'cors_manual',
+          finalUrl: rawTarget,
+          checkedAtLabel,
+          via: 'ব্রাউজার যাচাই',
+          message:
+            'টার্গেট ওয়েবসাইটের CORS বা ফায়ারওয়ালের কারণে ব্রাউজার থেকে সরাসরি HTML পড়া যায়নি।',
+          error: expectedKey
+            ? `ম্যানুয়াল যাচাই: আপনার ওয়েবসাইট খুলে View Source (Ctrl+U) চাপুন এবং “${expectedKey}” খুঁজুন, অথবা নিচে ডানে/বামে Xona কল বাটন দেখা যাচ্ছে কি না নিশ্চিত করুন।`
+            : 'ম্যানুয়াল যাচাই: আপনার ওয়েবসাইট খুলে View Source-এ widget.js স্ক্রিপ্টটি আছে কি না দেখুন।',
+        });
+      }
     } finally {
       setCheckingInstall(false);
     }
@@ -1058,42 +1232,57 @@ export function WidgetSetupStudio({
               </div>
             </div>
 
-            {!workerUrl ? (
+            {settingsLoaded && !cleanWorkerUrl ? (
               <div
                 role="status"
                 className="rounded-2xl border border-[#E9A426]/45 bg-[#E9A426]/12 px-4 py-4 flex items-start gap-3 text-sm text-[#8F5F09] dark:text-[#F6CB73]"
               >
                 <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5" strokeWidth={1.9} />
                 <p className="font-medium">
-                  সার্ভিস এখনো চালু হয়নি, অ্যাডমিনের সাথে যোগাযোগ করুন।
+                  সুপার অ্যাডমিন সেটিংসে Worker URL এখনো যুক্ত করা হয়নি।
                 </p>
               </div>
             ) : !savedWidgetKey ? (
-              <div className="rounded-2xl border border-dashed border-[#0E6B5C]/22 dark:border-[#FAF6F0]/14 px-4 py-4 text-sm text-[#4C7169] dark:text-[#B9CFC9]">
-                এম্বেড কোড পেতে উপরে “উইজেট চালু করুন” বাটনে চাপুন।
+              <div className="rounded-2xl border border-dashed border-[#0E6B5C]/22 dark:border-[#FAF6F0]/14 px-4 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+                <span>Worker সক্রিয় আছে — এম্বেড কোড পেতে এক ক্লিকে উইজেট Key চালু করুন।</span>
+                <button
+                  type="button"
+                  disabled={generatingKey}
+                  onClick={() => void handleGenerateOrRegenerateKey()}
+                  className="xona-btn-primary px-4 py-2 text-xs shrink-0 cursor-pointer"
+                >
+                  {generatingKey ? 'চালু হচ্ছে...' : 'উইজেট চালু করুন'}
+                </button>
               </div>
             ) : (
               <div className="space-y-3">
                 <pre className="rounded-2xl border border-[#FAF6F0]/12 bg-[#06231E] text-[#FAF6F0] p-4 text-xs font-mono overflow-x-auto leading-relaxed select-all whitespace-pre-wrap break-all">
                   <code>{embedCode}</code>
                 </pre>
-                <button
-                  type="button"
-                  onClick={() => void copyText(embedCode, 'embed')}
-                  className="xona-btn-secondary px-5 py-2 text-xs sm:text-sm cursor-pointer"
-                >
-                  {copiedEmbed ? (
-                    <>
-                      <Check className="h-4 w-4 text-[#2FBF71]" strokeWidth={2.3} />
-                      <span>কোড কপি হয়েছে</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-4 w-4" strokeWidth={1.9} />
-                      <span>এম্বেড কোড কপি করুন</span>
-                    </>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void copyText(embedCode, 'embed')}
+                    className="xona-btn-secondary px-5 py-2 text-xs sm:text-sm cursor-pointer"
+                  >
+                    {copiedEmbed ? (
+                      <>
+                        <Check className="h-4 w-4 text-[#2FBF71]" strokeWidth={2.3} />
+                        <span>কোড কপি হয়েছে</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-4 w-4" strokeWidth={1.9} />
+                        <span>এম্বেড কোড কপি করুন</span>
+                      </>
+                    )}
+                  </button>
+                  {cleanWorkerUrl && (
+                    <span className="text-[11px] font-semibold text-[#2FBF71]">
+                      Worker সংযুক্ত · এম্বেডের জন্য প্রস্তুত
+                    </span>
                   )}
-                </button>
+                </div>
               </div>
             )}
           </section>
@@ -1250,39 +1439,43 @@ export function WidgetSetupStudio({
               <div
                 role="status"
                 className={`rounded-2xl border p-4 text-xs sm:text-sm space-y-1.5 ${
-                  installCheckResult.ok && installCheckResult.detected && installCheckResult.keyMatchesExpected
+                  installCheckResult.state === 'verified'
                     ? 'border-[#2FBF71]/40 bg-[#2FBF71]/12 text-[#177442] dark:text-[#7CE8AB]'
-                    : installCheckResult.ok && installCheckResult.detected
+                    : installCheckResult.state === 'key_mismatch' ||
+                        installCheckResult.state === 'cors_manual'
                       ? 'border-[#E9A426]/45 bg-[#E9A426]/12 text-[#704A03] dark:text-[#FBE2A8]'
                       : 'border-[#E4572E]/40 bg-[#E4572E]/10 text-[#B53714] dark:text-[#FFB09A]'
                 }`}
               >
-                {installCheckResult.ok && installCheckResult.detected ? (
-                  <>
-                    <p className="font-bold">
-                      {installCheckResult.keyMatchesExpected
-                        ? 'চমৎকার! আপনার ওয়েবসাইটে উইজেট স্ক্রিপ্ট সঠিকভাবে শনাক্ত হয়েছে।'
-                        : 'উইজেট স্ক্রিপ্ট পাওয়া গেছে, তবে আপনার বর্তমান উইজেট Key-র সাথে মেলেনি।'}
-                    </p>
-                    {Array.isArray(installCheckResult.foundKeys) && installCheckResult.foundKeys.length > 0 && (
-                      <p className="font-mono text-xs opacity-90">
-                        শনাক্তকৃত Key: {installCheckResult.foundKeys.join(', ')}
-                      </p>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <p className="font-bold">
-                      {installCheckResult.message ||
-                        installCheckResult.error ||
-                        'এই পেজে এখনো Xona উইজেট স্ক্রিপ্ট বা লিংক শনাক্ত করা যায়নি।'}
-                    </p>
-                    {!installCheckResult.message && !installCheckResult.error && (
-                      <p className="opacity-90">
-                        নিশ্চিত করুন কোডটি &lt;/body&gt;-এর আগে বসানো হয়েছে এবং ক্যাশ পরিষ্কার করে আবার চেষ্টা করুন।
-                      </p>
-                    )}
-                  </>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-bold">
+                    {installCheckResult.message ||
+                      installCheckResult.error ||
+                      'এই পেজে এখনো Xona উইজেট স্ক্রিপ্ট বা লিংক শনাক্ত করা যায়নি।'}
+                  </p>
+                  {(installCheckResult.via || installCheckResult.checkedAtLabel) && (
+                    <span className="text-[11px] font-semibold opacity-80 xona-digits">
+                      {[installCheckResult.via, installCheckResult.checkedAtLabel]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  )}
+                </div>
+
+                {installCheckResult.state === 'cors_manual' && installCheckResult.error && (
+                  <p className="text-xs opacity-95 leading-relaxed">{installCheckResult.error}</p>
+                )}
+
+                {installCheckResult.state === 'not_found' && (
+                  <p className="opacity-90 text-xs">
+                    নিশ্চিত করুন কোডটি &lt;/body&gt;-এর আগে বসানো হয়েছে এবং ক্যাশ পরিষ্কার করে আবার চেষ্টা করুন।
+                  </p>
+                )}
+
+                {Array.isArray(installCheckResult.foundKeys) && installCheckResult.foundKeys.length > 0 && (
+                  <p className="font-mono text-xs opacity-90 break-all">
+                    শনাক্তকৃত Key: {installCheckResult.foundKeys.join(', ')}
+                  </p>
                 )}
               </div>
             )}
@@ -1586,6 +1779,14 @@ export function WidgetSetupStudio({
                 botName={botName}
                 welcomeText={welcomeText}
                 mode="tenant-test"
+                maxCapSeconds={resolveEffectiveDurationCapSeconds(
+                  tenant?.abuseSettings?.maxCallDurationMinutes,
+                )}
+                disabledReason={
+                  (tenant?.minutesBalance ?? 0) <= 0
+                    ? 'মিনিট ব্যালান্স ০ — টেস্ট কল করতে বিলিং থেকে মিনিট যোগ করুন।'
+                    : null
+                }
                 onClose={() => setPreviewCallOpen(false)}
               />
             </motion.div>

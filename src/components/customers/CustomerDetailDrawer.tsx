@@ -1,16 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Ban,
   Bot,
+  Check,
   ChevronDown,
   ChevronUp,
   Clock,
+  Loader2,
   MapPin,
   Megaphone,
   MessageCircle,
   PhoneCall,
   Plus,
-  Save,
+  RotateCcw,
   Send,
   Tag,
   Trash2,
@@ -29,11 +32,12 @@ import {
 } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import {
-  formatCallTime,
+  formatBanglaDateTimeWithSeparator,
   formatDurationDigits,
   formatShortBanglaDate,
   formatSourceLabel,
   getCallDate,
+  getCallOutcomeBadgeMeta,
   parseDateValue,
   parseTranscriptLines,
 } from '../../lib/callHistoryUtils';
@@ -65,6 +69,11 @@ interface CustomerDetailDrawerProps {
   onDeleted: (customerId: string, feedbackText: string) => void;
 }
 
+type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
+
+const DRAWER_INPUT_CLASS =
+  'w-full rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FAF6F0] dark:bg-[#06231E] px-3 py-2 text-[#06231E] dark:text-[#FAF6F0] placeholder:italic placeholder:text-[#6E8B84]/70 dark:placeholder:text-[#8FB0A8]/45 focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]';
+
 export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
   customer,
   tenantId,
@@ -81,12 +90,17 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
   const [addressInput, setAddressInput] = useState('');
   const [tagsList, setTagsList] = useState<string[]>([]);
   const [newTagInput, setNewTagInput] = useState('');
-  const [savingMeta, setSavingMeta] = useState(false);
-  const [metaSavedFeedback, setMetaSavedFeedback] = useState<string | null>(null);
+
+  // Unified autosave state for profile fields, tags, and DNC toggle
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
+  const [saveErrorMsg, setSaveErrorMsg] = useState<string | null>(null);
+  const [togglingDnc, setTogglingDnc] = useState(false);
 
   const [notes, setNotes] = useState<CustomerNoteRecord[]>([]);
   const [noteInput, setNoteInput] = useState('');
   const [savingNote, setSavingNote] = useState(false);
+  const [noteFeedback, setNoteFeedback] = useState<string | null>(null);
+  const [noteError, setNoteError] = useState<string | null>(null);
 
   const [callTimeline, setCallTimeline] = useState<TenantCallRecord[]>([]);
   const [loadingCalls, setLoadingCalls] = useState(false);
@@ -99,30 +113,132 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
 
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deletingCard, setDeletingCard] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  const activeCustomerIdRef = useRef<string | null>(null);
+  const lastSavedProfileRef = useRef<{
+    name: string;
+    preferredTime: string;
+    address: string;
+  }>({ name: '', preferredTime: '', address: '' });
+  const autosaveTimerRef = useRef<number | null>(null);
+
+  // Sync local inputs only when switching to a different customer (never clobber mid-typing edits)
   useEffect(() => {
-    if (!customer) return;
-    setNameInput(customer.name || '');
-    setPreferredTimeInput(customer.preferredTime || '');
-    setAddressInput(customer.address || '');
-    setTagsList(Array.isArray(customer.tags) ? customer.tags : []);
-    setNewTagInput('');
-    setMetaSavedFeedback(null);
-    setConfirmDeleteOpen(false);
-    setCampaignPickerOpen(false);
-    setCampaignFeedback(null);
-    setExpandedCallId(null);
+    if (!customer) {
+      activeCustomerIdRef.current = null;
+      return;
+    }
+
+    if (activeCustomerIdRef.current !== customer.id) {
+      activeCustomerIdRef.current = customer.id;
+      const initialName = customer.name || '';
+      const initialPref = customer.preferredTime || '';
+      const initialAddr = customer.address || '';
+      setNameInput(initialName);
+      setPreferredTimeInput(initialPref);
+      setAddressInput(initialAddr);
+      lastSavedProfileRef.current = {
+        name: initialName,
+        preferredTime: initialPref,
+        address: initialAddr,
+      };
+      setTagsList(Array.isArray(customer.tags) ? customer.tags : []);
+      setNewTagInput('');
+      setSaveStatus('idle');
+      setSaveErrorMsg(null);
+      setNoteInput('');
+      setNoteFeedback(null);
+      setNoteError(null);
+      setConfirmDeleteOpen(false);
+      setDeleteError(null);
+      setCampaignPickerOpen(false);
+      setCampaignFeedback(null);
+      setExpandedCallId(null);
+    } else if (Array.isArray(customer.tags)) {
+      // Keep tags synced if updated from another tab/user
+      setTagsList(customer.tags);
+    }
   }, [customer]);
+
+  const customerId = customer?.id ?? null;
+
+  const persistProfileFields = useCallback(
+    async (
+      nextValues: { name: string; preferredTime: string; address: string },
+      force = false,
+    ) => {
+      if (!customerId || !tenantId) return;
+      const prev = lastSavedProfileRef.current;
+      const unchanged =
+        nextValues.name.trim() === prev.name.trim() &&
+        nextValues.preferredTime.trim() === prev.preferredTime.trim() &&
+        nextValues.address.trim() === prev.address.trim();
+      if (!force && unchanged) return;
+
+      setSaveStatus('saving');
+      setSaveErrorMsg(null);
+      try {
+        await updateCustomerCrmFields(db, tenantId, customerId, {
+          name: nextValues.name,
+          preferredTime: nextValues.preferredTime,
+          address: nextValues.address,
+        });
+        lastSavedProfileRef.current = {
+          name: nextValues.name,
+          preferredTime: nextValues.preferredTime,
+          address: nextValues.address,
+        };
+        setSaveStatus('saved');
+      } catch (err) {
+        console.error('Update customer fields error:', err);
+        setSaveStatus('error');
+        setSaveErrorMsg('তথ্য সেভ করা যায়নি। পুনরায় চেষ্টা করুন।');
+      }
+    },
+    [customerId, tenantId],
+  );
+
+  // Debounced autosave (750ms) when text fields change
+  useEffect(() => {
+    if (!customerId || activeCustomerIdRef.current !== customerId) return;
+    const prev = lastSavedProfileRef.current;
+    const dirty =
+      nameInput.trim() !== prev.name.trim() ||
+      preferredTimeInput.trim() !== prev.preferredTime.trim() ||
+      addressInput.trim() !== prev.address.trim();
+
+    if (!dirty) return;
+
+    if (autosaveTimerRef.current) {
+      window.clearTimeout(autosaveTimerRef.current);
+    }
+    autosaveTimerRef.current = window.setTimeout(() => {
+      autosaveTimerRef.current = null;
+      void persistProfileFields({
+        name: nameInput,
+        preferredTime: preferredTimeInput,
+        address: addressInput,
+      });
+    }, 750);
+
+    return () => {
+      if (autosaveTimerRef.current) {
+        window.clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+    };
+  }, [addressInput, customerId, nameInput, persistProfileFields, preferredTimeInput]);
 
   // Listen to notes subcollection for active customer
   useEffect(() => {
-    if (!customer || !tenantId) {
+    if (!customerId || !tenantId) {
       setNotes([]);
       return;
     }
 
     const q = query(
-      collection(db, 'tenants', tenantId, 'customers', customer.id, 'notes'),
+      collection(db, 'tenants', tenantId, 'customers', customerId, 'notes'),
       orderBy('createdAt', 'desc'),
       limit(40),
     );
@@ -141,11 +257,12 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
       },
     );
     return () => unsub();
-  }, [customer, tenantId]);
+  }, [customerId, tenantId]);
 
   // Load chronological call timeline matching this customer's normalized phone variants
+  const customerPhone = customer?.normalizedPhone ?? null;
   useEffect(() => {
-    if (!customer || !tenantId) {
+    if (!customerPhone || !tenantId) {
       setCallTimeline([]);
       return;
     }
@@ -155,7 +272,7 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
 
     const loadCalls = async () => {
       try {
-        const variants = buildPhoneQueryVariants(customer.normalizedPhone);
+        const variants = buildPhoneQueryVariants(customerPhone);
         const snap = await getDocs(
           query(
             collection(db, 'tenants', tenantId, 'calls'),
@@ -187,7 +304,7 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [customer, tenantId]);
+  }, [customerPhone, tenantId]);
 
   // Load campaigns lazily when owner opens campaign picker
   useEffect(() => {
@@ -223,25 +340,44 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
   const firstCallDate = parseDateValue(customer.firstCallAt);
   const lastCallDate = parseDateValue(customer.lastCallAt);
 
-  const handleSaveMetadata = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (savingMeta) return;
-    setSavingMeta(true);
-    setMetaSavedFeedback(null);
-    try {
-      await updateCustomerCrmFields(db, tenantId, customer.id, {
-        name: nameInput,
-        tags: tagsList,
-        preferredTime: preferredTimeInput,
-        address: addressInput,
-      });
-      setMetaSavedFeedback('তথ্য সেভ হয়েছে');
-    } catch (err) {
-      console.error('Update customer fields error:', err);
-      setMetaSavedFeedback('সেভ করা যায়নি');
-    } finally {
-      setSavingMeta(false);
+  const flushProfileAutosave = () => {
+    if (autosaveTimerRef.current) {
+      window.clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
     }
+    void persistProfileFields({
+      name: nameInput,
+      preferredTime: preferredTimeInput,
+      address: addressInput,
+    });
+  };
+
+  const handleRetrySave = () => {
+    if (autosaveTimerRef.current) {
+      window.clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    setSaveStatus('saving');
+    setSaveErrorMsg(null);
+    void updateCustomerCrmFields(db, tenantId, customer.id, {
+      name: nameInput,
+      preferredTime: preferredTimeInput,
+      address: addressInput,
+      tags: tagsList,
+    })
+      .then(() => {
+        lastSavedProfileRef.current = {
+          name: nameInput,
+          preferredTime: preferredTimeInput,
+          address: addressInput,
+        };
+        setSaveStatus('saved');
+      })
+      .catch((err) => {
+        console.error('Retry customer save error:', err);
+        setSaveStatus('error');
+        setSaveErrorMsg('তথ্য সেভ করা যায়নি। পুনরায় চেষ্টা করুন।');
+      });
   };
 
   const handleAddTag = async () => {
@@ -250,33 +386,56 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
       setNewTagInput('');
       return;
     }
+    const previous = tagsList;
     const updated = [...tagsList, clean].slice(0, 20);
     setTagsList(updated);
     setNewTagInput('');
+    setSaveStatus('saving');
+    setSaveErrorMsg(null);
     try {
       await updateCustomerCrmFields(db, tenantId, customer.id, { tags: updated });
-    } catch {
-      // handled on manual save
+      setSaveStatus('saved');
+    } catch (err) {
+      console.error('Add tag error:', err);
+      setTagsList(previous);
+      setSaveStatus('error');
+      setSaveErrorMsg('ট্যাগ সংরক্ষণ করা যায়নি। পুনরায় চেষ্টা করুন।');
     }
   };
 
   const handleRemoveTag = async (tagToRemove: string) => {
+    const previous = tagsList;
     const updated = tagsList.filter((t) => t !== tagToRemove);
     setTagsList(updated);
+    setSaveStatus('saving');
+    setSaveErrorMsg(null);
     try {
       await updateCustomerCrmFields(db, tenantId, customer.id, { tags: updated });
-    } catch {
-      // ignore
+      setSaveStatus('saved');
+    } catch (err) {
+      console.error('Remove tag error:', err);
+      setTagsList(previous);
+      setSaveStatus('error');
+      setSaveErrorMsg('ট্যাগ সরানো যায়নি। পুনরায় চেষ্টা করুন।');
     }
   };
 
   const handleToggleDnc = async () => {
+    if (togglingDnc) return;
+    setTogglingDnc(true);
+    setSaveStatus('saving');
+    setSaveErrorMsg(null);
     try {
       await updateCustomerCrmFields(db, tenantId, customer.id, {
         doNotCall: !customer.doNotCall,
       });
+      setSaveStatus('saved');
     } catch (err) {
       console.error('Failed toggling DNC:', err);
+      setSaveStatus('error');
+      setSaveErrorMsg('কল নিষেধ স্ট্যাটাস আপডেট করা যায়নি। পুনরায় চেষ্টা করুন।');
+    } finally {
+      setTogglingDnc(false);
     }
   };
 
@@ -284,6 +443,8 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
     e.preventDefault();
     if (!noteInput.trim() || savingNote) return;
     setSavingNote(true);
+    setNoteFeedback(null);
+    setNoteError(null);
     try {
       await addCustomerNote(db, {
         tenantId,
@@ -293,8 +454,10 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
         authorName: actorName,
       });
       setNoteInput('');
+      setNoteFeedback('নোট সংরক্ষিত হয়েছে');
     } catch (err) {
       console.error('Add note failed:', err);
+      setNoteError('নোট সেভ করা যায়নি। পুনরায় চেষ্টা করুন।');
     } finally {
       setSavingNote(false);
     }
@@ -352,6 +515,7 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
   const handleConfirmDelete = async () => {
     if (deletingCard) return;
     setDeletingCard(true);
+    setDeleteError(null);
     try {
       const res = await deleteCustomerCardOnly(db, tenantId, customer, anonymiseCallsOnDelete);
       const msg = anonymiseCallsOnDelete
@@ -360,6 +524,7 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
       onDeleted(customer.id, msg);
     } catch (err) {
       console.error('Delete customer card error:', err);
+      setDeleteError('কাস্টমার কার্ড মুছে ফেলা যায়নি। পুনরায় চেষ্টা করুন।');
       setDeletingCard(false);
     }
   };
@@ -378,7 +543,7 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-lg font-extrabold tracking-tight truncate">
-                {customer.name || 'নাম অজানা কাস্টমার'}
+                {nameInput.trim() || customer.name || 'নাম অজানা কাস্টমার'}
               </h2>
               {customer.doNotCall && (
                 <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-[#E4572E]/15 text-[#B53714] dark:text-[#FF9E82]">
@@ -386,7 +551,7 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
                 </span>
               )}
             </div>
-            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#355952] dark:text-[#A3C2BB] tabular-nums">
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#355952] dark:text-[#A3C2BB] xona-digits">
               <span className="font-mono font-bold text-[#06231E] dark:text-[#FAF6F0]">
                 {customer.normalizedPhone}
               </span>
@@ -414,25 +579,25 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
           <div className="grid grid-cols-4 gap-2 rounded-2xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#0B2823] p-3 text-center">
             <div>
               <div className="text-[11px] text-[#355952] dark:text-[#96B9B2]">মোট কল</div>
-              <div className="text-base font-extrabold tabular-nums">
+              <div className="text-base font-extrabold xona-digits">
                 {toBanglaNumber(customer.totalCalls || 0)}
               </div>
             </div>
             <div>
               <div className="text-[11px] text-[#355952] dark:text-[#96B9B2]">কনফার্ম</div>
-              <div className="text-base font-extrabold tabular-nums text-[#1D884F] dark:text-[#6EE7A8]">
+              <div className="text-base font-extrabold xona-digits text-[#1D884F] dark:text-[#6EE7A8]">
                 {toBanglaNumber(customer.confirmedOrders || 0)}
               </div>
             </div>
             <div>
               <div className="text-[11px] text-[#355952] dark:text-[#96B9B2]">বাতিল</div>
-              <div className="text-base font-extrabold tabular-nums text-[#B53714] dark:text-[#FF9E82]">
+              <div className="text-base font-extrabold xona-digits text-[#B53714] dark:text-[#FF9E82]">
                 {toBanglaNumber(customer.cancelledOrders || 0)}
               </div>
             </div>
             <div>
               <div className="text-[11px] text-[#355952] dark:text-[#96B9B2]">মোট অর্ডার</div>
-              <div className="text-base font-extrabold tabular-nums text-[#9A650B] dark:text-[#E9A426]">
+              <div className="text-base font-extrabold xona-digits text-[#9A650B] dark:text-[#E9A426]">
                 {formatBdtCompact(customer.totalValueBdt || 0)}
               </div>
             </div>
@@ -444,7 +609,9 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
               <button
                 type="button"
                 disabled={customer.doNotCall}
-                onClick={() => onDialAction(customer.normalizedPhone, customer.name, 'ai')}
+                onClick={() =>
+                  onDialAction(customer.normalizedPhone, nameInput.trim() || customer.name, 'ai')
+                }
                 className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] disabled:opacity-45 text-[#FAF6F0] text-xs font-bold transition-colors"
               >
                 <Bot className="w-4 h-4 shrink-0" />
@@ -453,7 +620,9 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
 
               <button
                 type="button"
-                onClick={() => onDialAction(customer.normalizedPhone, customer.name, 'staff')}
+                onClick={() =>
+                  onDialAction(customer.normalizedPhone, nameInput.trim() || customer.name, 'staff')
+                }
                 className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-[#0E6B5C] text-[#0E6B5C] dark:text-[#7CEAD0] hover:bg-[#0E6B5C]/10 text-xs font-bold transition-colors"
               >
                 <PhoneCall className="w-4 h-4 shrink-0" />
@@ -476,14 +645,19 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
 
               <button
                 type="button"
-                onClick={handleToggleDnc}
-                className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border text-xs font-bold transition-colors ${
+                disabled={togglingDnc}
+                onClick={() => void handleToggleDnc()}
+                className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border text-xs font-bold transition-colors disabled:opacity-50 ${
                   customer.doNotCall
                     ? 'border-[#2FBF71] bg-[#2FBF71]/14 text-[#187A45] dark:text-[#6EE7A8]'
                     : 'border-[#E4572E]/50 text-[#B53714] dark:text-[#FF9E82] hover:bg-[#E4572E]/10'
                 }`}
               >
-                <Ban className="w-4 h-4 shrink-0" />
+                {togglingDnc ? (
+                  <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+                ) : (
+                  <Ban className="w-4 h-4 shrink-0" />
+                )}
                 <span>{customer.doNotCall ? 'কল চালু করুন' : 'কল করবেন না'}</span>
               </button>
             </div>
@@ -521,7 +695,7 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
                             key={camp.id}
                             type="button"
                             disabled={addingToCampaignId === camp.id}
-                            onClick={() => handleAddCustomerToCampaign(camp)}
+                            onClick={() => void handleAddCustomerToCampaign(camp)}
                             className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#0E6B5C]/10 flex items-center justify-between text-xs font-semibold transition-colors"
                           >
                             <span className="truncate">{camp.name}</span>
@@ -538,21 +712,60 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
             )}
           </div>
 
-          {/* Editable Metadata & Tags */}
+          {/* Unified Autosave Metadata & Tags */}
           <form
-            onSubmit={handleSaveMetadata}
+            onSubmit={(e) => {
+              e.preventDefault();
+              flushProfileAutosave();
+            }}
             className="rounded-2xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#0B2823] p-4 space-y-3"
           >
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-xs font-extrabold uppercase tracking-wide text-[#355952] dark:text-[#A3C2BB]">
                 কাস্টমারের তথ্য ও ট্যাগ
               </h3>
-              {metaSavedFeedback && (
-                <span className="text-xs font-bold text-[#1D884F] dark:text-[#6EE7A8]">
-                  {metaSavedFeedback}
-                </span>
-              )}
+
+              {/* Single transparent autosave status indicator */}
+              <div role="status" aria-live="polite" className="flex items-center gap-1.5 text-[11px] font-bold">
+                {saveStatus === 'saving' && (
+                  <span className="inline-flex items-center gap-1 text-[#355952] dark:text-[#A3C2BB]">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    সেভ হচ্ছে...
+                  </span>
+                )}
+                {saveStatus === 'saved' && (
+                  <span className="inline-flex items-center gap-1 text-[#1D884F] dark:text-[#6EE7A8]">
+                    <Check className="w-3.5 h-3.5" />
+                    স্বয়ংক্রিয়ভাবে সংরক্ষিত
+                  </span>
+                )}
+                {saveStatus === 'idle' && (
+                  <span className="font-medium text-[#6E8B84] dark:text-[#8FB0A8]">
+                    পরিবর্তন স্বয়ংক্রিয়ভাবে সেভ হয়
+                  </span>
+                )}
+                {saveStatus === 'error' && (
+                  <button
+                    type="button"
+                    onClick={handleRetrySave}
+                    className="inline-flex items-center gap-1 text-[#B53714] dark:text-[#FF9E82] hover:underline"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    পুনরায় চেষ্টা করুন
+                  </button>
+                )}
+              </div>
             </div>
+
+            {saveStatus === 'error' && saveErrorMsg && (
+              <div
+                role="alert"
+                className="flex items-center gap-2 rounded-xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-3 py-2 text-xs font-semibold text-[#B53714] dark:text-[#FF9E82]"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{saveErrorMsg}</span>
+              </div>
+            )}
 
             <div className="space-y-2.5">
               <div>
@@ -563,8 +776,9 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
                   type="text"
                   value={nameInput}
                   onChange={(e) => setNameInput(e.target.value)}
-                  placeholder="কাস্টমারের নাম লিখুন"
-                  className="w-full rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FAF6F0] dark:bg-[#06231E] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
+                  onBlur={flushProfileAutosave}
+                  placeholder="নাম লেখা নেই — এখানে লিখুন..."
+                  className={`${DRAWER_INPUT_CLASS} text-sm`}
                 />
               </div>
 
@@ -578,8 +792,9 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
                     type="text"
                     value={preferredTimeInput}
                     onChange={(e) => setPreferredTimeInput(e.target.value)}
-                    placeholder="যেমন: বিকাল ৫টা - ৮টা"
-                    className="w-full rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FAF6F0] dark:bg-[#06231E] px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
+                    onBlur={flushProfileAutosave}
+                    placeholder="উদাহরণ: বিকাল ৫টা–৮টা"
+                    className={`${DRAWER_INPUT_CLASS} text-xs`}
                   />
                 </div>
                 <div>
@@ -591,13 +806,14 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
                     type="text"
                     value={addressInput}
                     onChange={(e) => setAddressInput(e.target.value)}
-                    placeholder="ডেলিভারি ঠিকানা"
-                    className="w-full rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FAF6F0] dark:bg-[#06231E] px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
+                    onBlur={flushProfileAutosave}
+                    placeholder="ডেলিভারি ঠিকানা লিখুন..."
+                    className={`${DRAWER_INPUT_CLASS} text-xs`}
                   />
                 </div>
               </div>
 
-              {/* Tags */}
+              {/* Tags (same unified autosave model) */}
               <div>
                 <label className="flex items-center gap-1 text-[11px] font-bold text-[#355952] dark:text-[#96B9B2] mb-1.5">
                   <Tag className="w-3 h-3" />
@@ -612,7 +828,7 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
                       <span>#{tag}</span>
                       <button
                         type="button"
-                        onClick={() => handleRemoveTag(tag)}
+                        onClick={() => void handleRemoveTag(tag)}
                         className="hover:text-[#E4572E]"
                         aria-label={`${tag} মুছুন`}
                       >
@@ -621,7 +837,9 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
                     </span>
                   ))}
                   {tagsList.length === 0 && (
-                    <span className="text-[11px] text-[#7D928C]">কোনো ট্যাগ যোগ করা হয়নি</span>
+                    <span className="text-[11px] italic text-[#6E8B84] dark:text-[#8FB0A8]">
+                      কোনো ট্যাগ যোগ করা হয়নি
+                    </span>
                   )}
                 </div>
 
@@ -636,13 +854,13 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
                         void handleAddTag();
                       }
                     }}
-                    placeholder="নতুন ট্যাগ (যেমন: VIP)"
-                    className="flex-1 rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FAF6F0] dark:bg-[#06231E] px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
+                    placeholder="নতুন ট্যাগ লিখুন (যেমন: VIP)..."
+                    className={`${DRAWER_INPUT_CLASS} flex-1 py-1.5 text-xs`}
                   />
                   <button
                     type="button"
                     onClick={() => void handleAddTag()}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#F2ECE1] dark:bg-[#17463E] text-xs font-bold hover:bg-[#0E6B5C] hover:text-[#FAF6F0] transition-colors"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#F2ECE1] dark:bg-[#17463E] text-xs font-bold hover:bg-[#0E6B5C] hover:text-[#FAF6F0] transition-colors shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     ট্যাগ
@@ -650,45 +868,62 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
                 </div>
               </div>
             </div>
-
-            <div className="flex justify-end pt-1">
-              <button
-                type="submit"
-                disabled={savingMeta}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] disabled:opacity-50 text-[#FAF6F0] text-xs font-bold transition-colors"
-              >
-                <Save className="w-3.5 h-3.5" />
-                {savingMeta ? 'সেভ হচ্ছে...' : 'তথ্য সেভ করুন'}
-              </button>
-            </div>
           </form>
 
           {/* Staff Notes */}
           <div className="rounded-2xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#0B2823] p-4 space-y-3">
-            <h3 className="text-xs font-extrabold uppercase tracking-wide text-[#355952] dark:text-[#A3C2BB]">
-              স্টাফ নোট ({toBanglaNumber(notes.length)})
-            </h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-extrabold uppercase tracking-wide text-[#355952] dark:text-[#A3C2BB] xona-digits">
+                স্টাফ নোট ({toBanglaNumber(notes.length)})
+              </h3>
+              {noteFeedback && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#1D884F] dark:text-[#6EE7A8]">
+                  <Check className="w-3.5 h-3.5" />
+                  {noteFeedback}
+                </span>
+              )}
+            </div>
 
-            <form onSubmit={handleAddNote} className="flex items-center gap-2">
+            {noteError && (
+              <div
+                role="alert"
+                className="flex items-center gap-2 rounded-xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-3 py-2 text-xs font-semibold text-[#B53714] dark:text-[#FF9E82]"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{noteError}</span>
+              </div>
+            )}
+
+            <form onSubmit={(e) => void handleAddNote(e)} className="flex items-center gap-2">
               <input
                 type="text"
                 value={noteInput}
-                onChange={(e) => setNoteInput(e.target.value)}
-                placeholder="কাস্টমার সম্পর্কে নোট লিখুন..."
-                className="flex-1 rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FAF6F0] dark:bg-[#06231E] px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
+                onChange={(e) => {
+                  setNoteInput(e.target.value);
+                  if (noteFeedback) setNoteFeedback(null);
+                  if (noteError) setNoteError(null);
+                }}
+                placeholder="কাস্টমার সম্পর্কে নতুন নোট লিখুন..."
+                className={`${DRAWER_INPUT_CLASS} flex-1 text-xs`}
               />
               <button
                 type="submit"
                 disabled={!noteInput.trim() || savingNote}
-                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#E9A426] hover:bg-[#D99117] disabled:opacity-50 text-[#06231E] text-xs font-extrabold transition-colors"
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#E9A426] hover:bg-[#D99117] disabled:opacity-50 text-[#06231E] text-xs font-extrabold transition-colors shrink-0"
               >
-                <Send className="w-3.5 h-3.5" />
+                {savingNote ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Send className="w-3.5 h-3.5" />
+                )}
                 যোগ
               </button>
             </form>
 
             {notes.length === 0 ? (
-              <p className="text-xs text-[#7D928C]">এখনো কোনো নোট লেখা হয়নি।</p>
+              <p className="text-xs italic text-[#6E8B84] dark:text-[#8FB0A8]">
+                এখনো কোনো নোট লেখা হয়নি।
+              </p>
             ) : (
               <div className="space-y-2 max-h-48 overflow-y-auto">
                 {notes.map((n) => {
@@ -699,8 +934,8 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
                       className="rounded-xl bg-[#FAF6F0] dark:bg-[#06231E] px-3 py-2 border border-[#D8CBBB]/60 dark:border-[#17463E]"
                     >
                       <p className="text-xs leading-relaxed whitespace-pre-wrap">{n.text}</p>
-                      <div className="mt-1 text-[10px] text-[#355952] dark:text-[#96B9B2]">
-                        {n.authorName} · {formatShortBanglaDate(dt)} {formatCallTime(dt)}
+                      <div className="mt-1 text-[10px] text-[#355952] dark:text-[#96B9B2] xona-digits">
+                        {n.authorName} · {formatBanglaDateTimeWithSeparator(dt)}
                       </div>
                     </div>
                   );
@@ -711,7 +946,7 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
 
           {/* Chronological Call Timeline */}
           <div className="space-y-2.5">
-            <h3 className="text-xs font-extrabold uppercase tracking-wide text-[#355952] dark:text-[#A3C2BB]">
+            <h3 className="text-xs font-extrabold uppercase tracking-wide text-[#355952] dark:text-[#A3C2BB] xona-digits">
               কলের ইতিহাস ({toBanglaNumber(callTimeline.length)})
             </h3>
 
@@ -732,6 +967,7 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
                   const cDate = getCallDate(call);
                   const turns = parseTranscriptLines(call.transcript);
                   const isExpanded = expandedCallId === call.id;
+                  const outcomeMeta = getCallOutcomeBadgeMeta(call);
                   return (
                     <div
                       key={call.id}
@@ -739,16 +975,29 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="text-xs font-bold">
+                          <div className="text-xs font-bold xona-digits">
                             {formatSourceLabel(call.source, call.isTest)}{' '}
                             <span className="font-normal text-[#355952] dark:text-[#96B9B2]">
-                              · {formatShortBanglaDate(cDate)} {formatCallTime(cDate)}
+                              · {formatBanglaDateTimeWithSeparator(cDate)}
                             </span>
                           </div>
-                          <div className="text-[11px] text-[#355952] dark:text-[#A3C2BB] tabular-nums mt-0.5">
-                            সময়কাল {formatDurationDigits(call.durationSeconds)}
-                            {call.status ? ` · ${call.status}` : ''}
-                            {call.outcome ? ` · ${call.outcome}` : ''}
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#355952] dark:text-[#A3C2BB] xona-digits mt-0.5">
+                            <span>সময়কাল {formatDurationDigits(call.durationSeconds)}</span>
+                            <span>·</span>
+                            <span
+                              className={`font-bold ${
+                                outcomeMeta.category === 'confirmed'
+                                  ? 'text-[#1D884F] dark:text-[#6EE7A8]'
+                                  : outcomeMeta.category === 'cancelled' ||
+                                      outcomeMeta.category === 'missed'
+                                    ? 'text-[#B53714] dark:text-[#FF9E82]'
+                                    : outcomeMeta.category === 'handoff'
+                                      ? 'text-[#9A650B] dark:text-[#E9A426]'
+                                      : 'text-[#0E6B5C] dark:text-[#7CEAD0]'
+                              }`}
+                            >
+                              {outcomeMeta.label}
+                            </span>
                           </div>
                         </div>
 
@@ -802,7 +1051,10 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
             {!confirmDeleteOpen ? (
               <button
                 type="button"
-                onClick={() => setConfirmDeleteOpen(true)}
+                onClick={() => {
+                  setDeleteError(null);
+                  setConfirmDeleteOpen(true);
+                }}
                 className="inline-flex items-center gap-1.5 text-xs font-bold text-[#B53714] dark:text-[#FF9E82] hover:underline"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -816,10 +1068,15 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
                     ? 'সেটিংস অনুযায়ী কল হিস্ট্রিতে কাস্টমারের নাম গোপন ("অজ্ঞাত কাস্টমার") করা হবে।'
                     : 'কল হিস্ট্রি আগের মতোই অক্ষত থাকবে।'}
                 </p>
+                {deleteError && (
+                  <p role="alert" className="text-xs font-bold text-[#B53714] dark:text-[#FF9E82]">
+                    {deleteError}
+                  </p>
+                )}
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={handleConfirmDelete}
+                    onClick={() => void handleConfirmDelete()}
                     disabled={deletingCard}
                     className="px-3.5 py-2 rounded-xl bg-[#E4572E] text-white text-xs font-bold disabled:opacity-50"
                   >
@@ -827,7 +1084,10 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setConfirmDeleteOpen(false)}
+                    onClick={() => {
+                      setConfirmDeleteOpen(false);
+                      setDeleteError(null);
+                    }}
                     className="px-3.5 py-2 rounded-xl text-xs font-bold text-[#355952] dark:text-[#B9CFC9]"
                   >
                     বাতিল

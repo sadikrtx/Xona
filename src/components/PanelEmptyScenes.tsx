@@ -74,122 +74,41 @@ export function LiveCallsScene() {
   );
 }
 
-/* 2. কল হিস্ট্রি — Stacked recording rows with waveform silhouettes */
+/* 2. কল হিস্ট্রি — Clean Bangla state */
 export function CallHistoryScene() {
-  const silhouettes = [
-    { bars: [10, 18, 14, 24, 16, 12, 22, 18, 10, 15, 20, 12, 8], opacity: 'opacity-80' },
-    { bars: [8, 14, 20, 12, 18, 24, 14, 10, 16, 12, 18, 10, 14], opacity: 'opacity-55' },
-    { bars: [12, 10, 16, 20, 10, 14, 18, 12, 22, 14, 10, 16, 9], opacity: 'opacity-35' },
-  ];
-
   return (
-    <section className="space-y-8">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <div className="inline-flex items-center gap-2 text-[#0E6B5C] dark:text-[#E9A426] mb-2">
-            <History className="h-4 w-4" strokeWidth={1.8} />
-            <ComingSoonNote />
-          </div>
-          <h2 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            কল হিস্ট্রি ও রেকর্ডিং আর্কাইভ
-          </h2>
-          <p className="mt-2 text-sm sm:text-base text-[#355952] dark:text-[#B9CFC9] max-w-xl">
-            সম্পন্ন হওয়া প্রতিটি কলের অডিও রেকর্ডিং, বাংলা সারাংশ ও সময়কাল এখানে সারিবদ্ধভাবে সংরক্ষিত থাকবে।
-          </p>
-        </div>
+    <section className="xona-glass p-8 sm:p-10 text-center space-y-4">
+      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#0E6B5C]/12 text-[#0E6B5C] dark:text-[#E9A426]">
+        <History className="h-6 w-6" strokeWidth={1.8} />
       </div>
-
-      {/* Stacked recording rows with waveform silhouettes */}
-      <div className="space-y-3.5">
-        {silhouettes.map((row, idx) => (
-          <div
-            key={idx}
-            aria-hidden="true"
-            className={`xona-glass p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${row.opacity}`}
-          >
-            <div className="flex items-center gap-3.5">
-              <div className="h-10 w-10 rounded-full border border-[#0E6B5C]/25 dark:border-[#FAF6F0]/15 bg-[#0E6B5C]/10 dark:bg-[#06231E]/70 shrink-0" />
-              <div className="space-y-2">
-                <div className="h-3 w-36 rounded-full bg-[#0E6B5C]/20 dark:bg-[#FAF6F0]/15" />
-                <div className="h-2.5 w-24 rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10" />
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1.5 h-8 px-3">
-              {row.bars.map((h, bIdx) => (
-                <span
-                  key={bIdx}
-                  className="w-1 rounded-full bg-[#0E6B5C]/35 dark:bg-[#E9A426]/40"
-                  style={{ height: `${h}px` }}
-                />
-              ))}
-            </div>
-
-            <div className="hidden sm:block h-3 w-16 rounded-full bg-[#0E6B5C]/15 dark:bg-[#FAF6F0]/12" />
-          </div>
-        ))}
+      <div className="space-y-2 max-w-xl mx-auto">
+        <ComingSoonNote />
+        <h2 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+          কল হিস্ট্রি ও রেকর্ডিং আর্কাইভ
+        </h2>
+        <p className="text-sm sm:text-base text-[#355952] dark:text-[#B9CFC9]">
+          সম্পন্ন হওয়া প্রতিটি কলের অডিও রেকর্ডিং, বাংলা সারাংশ ও সময়কাল এখানে সারিবদ্ধভাবে সংরক্ষিত থাকবে।
+        </p>
       </div>
     </section>
   );
 }
 
-/* 3. জ্ঞান — Open-book / FAQ card stack */
+/* 3. জ্ঞান — Clean Bangla state */
 export function KnowledgeScene() {
   return (
-    <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-      {/* Left 5 cols: Editorial intro */}
-      <div className="lg:col-span-5">
-        <div className="inline-flex items-center gap-2 text-[#0E6B5C] dark:text-[#E9A426] mb-3">
-          <BookOpen className="h-4 w-4" strokeWidth={1.8} />
-          <ComingSoonNote />
-        </div>
-        <h2 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0] leading-snug">
+    <section className="xona-glass p-8 sm:p-10 text-center space-y-4">
+      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:text-[#E9A426]">
+        <BookOpen className="h-6 w-6" strokeWidth={1.8} />
+      </div>
+      <div className="space-y-2 max-w-xl mx-auto">
+        <ComingSoonNote />
+        <h2 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
           ব্যবসার জ্ঞানভাণ্ডার ও প্রশ্নোত্তর
         </h2>
-        <p className="mt-3 text-sm sm:text-base text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
+        <p className="text-sm sm:text-base text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
           আপনার পণ্যের তালিকা, ডেলিভারি চার্জ, রিটার্ন নীতি এবং সাধারণ প্রশ্নোত্তর এখানে যোগ করলে AI সেসব জেনে কাস্টমারকে নির্ভুল উত্তর দেবে।
         </p>
-      </div>
-
-      {/* Right 7 cols: Layered open-book / angled FAQ stack visual */}
-      <div className="lg:col-span-7 relative py-6 sm:py-10 flex items-center justify-center">
-        <div className="relative w-full max-w-md">
-          {/* Back angled sheet */}
-          <div
-            aria-hidden="true"
-            className="absolute inset-x-4 -top-4 h-full rounded-[20px] border border-[#E9A426]/25 bg-[#E9A426]/[0.06] -rotate-2"
-          />
-          {/* Middle angled sheet */}
-          <div
-            aria-hidden="true"
-            className="absolute inset-x-2 -top-2 h-full rounded-[20px] border border-[#0E6B5C]/25 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.08] dark:bg-[#0A2E27]/75 rotate-1"
-          />
-          {/* Front open-book card */}
-          <div className="relative xona-glass p-6 sm:p-7">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 sm:divide-x divide-[#0E6B5C]/12 dark:divide-[#FAF6F0]/10">
-              <div className="space-y-3">
-                <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                  পণ্য ও মূল্য তালিকা
-                </p>
-                <div className="space-y-2" aria-hidden="true">
-                  <div className="h-2.5 w-full rounded-full bg-[#0E6B5C]/18 dark:bg-[#FAF6F0]/15" />
-                  <div className="h-2.5 w-4/5 rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10" />
-                  <div className="h-2.5 w-3/5 rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10" />
-                </div>
-              </div>
-              <div className="sm:pl-5 space-y-3">
-                <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                  সাধারণ প্রশ্নোত্তর (FAQ)
-                </p>
-                <div className="space-y-2" aria-hidden="true">
-                  <div className="h-2.5 w-11/12 rounded-full bg-[#0E6B5C]/18 dark:bg-[#FAF6F0]/15" />
-                  <div className="h-2.5 w-3/4 rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10" />
-                  <div className="h-2.5 w-5/6 rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10" />
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
       </div>
     </section>
   );
@@ -410,50 +329,21 @@ export function BillingScene({ minutesBalance }: { minutesBalance: number }) {
   );
 }
 
-/* 7. রিপোর্ট — Faint architectural chart outlines */
+/* 7. রিপোর্ট — Clean Bangla state */
 export function ReportsScene() {
-  const barHeights = [36, 58, 44, 72, 50, 84, 62];
-
   return (
-    <section className="space-y-8">
-      <div className="max-w-xl">
-        <div className="inline-flex items-center gap-2 text-[#0E6B5C] dark:text-[#E9A426] mb-2">
-          <BarChart3 className="h-4 w-4" strokeWidth={1.8} />
-          <ComingSoonNote />
-        </div>
+    <section className="xona-glass p-8 sm:p-10 text-center space-y-4">
+      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:text-[#E9A426]">
+        <BarChart3 className="h-6 w-6" strokeWidth={1.8} />
+      </div>
+      <div className="space-y-2 max-w-xl mx-auto">
+        <ComingSoonNote />
         <h2 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
           কল বিশ্লেষণ ও রিপোর্ট
         </h2>
-        <p className="mt-2 text-sm sm:text-base text-[#355952] dark:text-[#B9CFC9]">
+        <p className="text-sm sm:text-base text-[#355952] dark:text-[#B9CFC9]">
           দৈনিক কলের সংখ্যা, অর্ডার কনফার্মেশন হার এবং গড় কথোপকথনের সময় এখানে গ্রাফ আকারে দেখা যাবে।
         </p>
-      </div>
-
-      {/* Faint chart outlines */}
-      <div className="xona-glass p-6 sm:p-8" aria-hidden="true">
-        <div className="relative h-56 flex items-end justify-between gap-3 sm:gap-5 px-2 pt-8 border-b border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14">
-          {/* Horizontal faint dashed guide lines */}
-          <div className="pointer-events-none absolute inset-x-0 top-6 border-t border-dashed border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10" />
-          <div className="pointer-events-none absolute inset-x-0 top-1/2 border-t border-dashed border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10" />
-
-          {barHeights.map((pct, i) => (
-            <div key={i} className="flex-1 flex flex-col items-center justify-end h-full">
-              <div
-                className="w-full max-w-[48px] rounded-t-xl border border-dashed border-[#0E6B5C]/30 dark:border-[#E9A426]/30 bg-[#0E6B5C]/[0.04] dark:bg-[#E9A426]/[0.04]"
-                style={{ height: `${pct}%` }}
-              />
-            </div>
-          ))}
-        </div>
-        <div className="mt-4 flex items-center justify-between text-xs text-[#60827A] dark:text-[#B9CFC9]/60">
-          <span>শনি</span>
-          <span>রবি</span>
-          <span>সোম</span>
-          <span>মঙ্গল</span>
-          <span>বুধ</span>
-          <span>বৃহঃ</span>
-          <span>শুক্র</span>
-        </div>
       </div>
     </section>
   );
@@ -515,28 +405,18 @@ export function TenantSettingsScene({ tenant }: { tenant: TenantRecord | null })
 /* Super Admin Empty Scenes */
 export function AdminBillingScene() {
   return (
-    <section className="space-y-6">
-      <div>
-        <div className="inline-flex items-center gap-2 text-[#0E6B5C] dark:text-[#E9A426] mb-2">
-          <CreditCard className="h-4 w-4" strokeWidth={1.8} />
-          <ComingSoonNote />
-        </div>
+    <section className="xona-glass p-8 sm:p-10 text-center space-y-4">
+      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:text-[#E9A426]">
+        <CreditCard className="h-6 w-6" strokeWidth={1.8} />
+      </div>
+      <div className="space-y-2 max-w-xl mx-auto">
+        <ComingSoonNote />
         <h2 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
           মিনিট ও বিলিং নিয়ন্ত্রণ
         </h2>
-        <p className="mt-2 text-sm sm:text-base text-[#355952] dark:text-[#B9CFC9] max-w-xl">
+        <p className="text-sm sm:text-base text-[#355952] dark:text-[#B9CFC9]">
           সকল কাস্টমারের মিনিট টপ-আপ, পেমেন্ট ভেরিফিকেশন এবং ইনভয়েস লগ এখানে পরিচালিত হবে।
         </p>
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4" aria-hidden="true">
-        {['মোট টপ-আপ লেজার', 'অপেক্ষমাণ পেমেন্ট', 'মাসিক মিনিট ব্যবহার'].map((title) => (
-          <div key={title} className="xona-glass p-6 space-y-4">
-            <p className="text-xs font-medium text-[#42665E] dark:text-[#B9CFC9]">{title}</p>
-            <div className="h-7 w-24 rounded-lg bg-[#0E6B5C]/15 dark:bg-[#FAF6F0]/10" />
-            <div className="h-2 w-full rounded-full bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8" />
-          </div>
-        ))}
       </div>
     </section>
   );

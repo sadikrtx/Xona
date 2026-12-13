@@ -184,6 +184,9 @@ export function PolicyPage({ type }: { type: PolicyPageType }) {
         <div className="mx-auto max-w-5xl px-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs sm:text-sm text-[#42665E] dark:text-[#B9CFC9]">
           <span>© ২০২৬ {siteName}। সর্বস্বত্ব সংরক্ষিত।</span>
           <div className="flex flex-wrap items-center gap-5">
+            <Link to="/status" className="hover:text-[#0E6B5C] dark:hover:text-[#E9A426]">
+              সিস্টেম স্ট্যাটাস
+            </Link>
             <Link to="/privacy" className="hover:text-[#0E6B5C] dark:hover:text-[#E9A426]">
               গোপনীয়তা নীতি
             </Link>

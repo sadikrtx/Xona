@@ -1,9 +1,10 @@
-import { Printer, ShieldCheck, X } from 'lucide-react';
+import { Download, Printer, ShieldCheck, X } from 'lucide-react';
 import {
-  formatBdt,
-  formatEnDateTime,
-  formatEnNumber,
-  formatValidityLabel,
+  downloadOrderInvoiceHtml,
+  formatBnBdt,
+  formatBnDateTime,
+  formatBnNumber,
+  formatBnValidityLabel,
   getOrderStatusMeta,
 } from '../../lib/billingUtils';
 import type { BillingOrderRecord, TenantRecord } from '../../types/xona';
@@ -29,17 +30,21 @@ export function BillingReceiptModal({
       ? order.creditedMinutes
       : order.planSnapshot?.totalMinutes || 0;
 
+  const handleDownloadInvoice = () => {
+    downloadOrderInvoiceHtml(order, tenant);
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#06231E]/80 backdrop-blur-sm p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#06231E]/80 backdrop-blur-sm p-3 sm:p-4"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="xona-print-receipt w-full max-w-lg rounded-[24px] border border-[#0E6B5C]/25 dark:border-[#FAF6F0]/16 bg-[#FAF6F0] dark:bg-[#0A2E27] p-6 sm:p-8 shadow-2xl space-y-6 text-[#06231E] dark:text-[#FAF6F0]"
+        className="xona-print-receipt w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-[24px] border border-[#0E6B5C]/25 dark:border-[#FAF6F0]/16 bg-[#FAF6F0] dark:bg-[#0A2E27] p-5 sm:p-8 shadow-2xl space-y-5 text-[#06231E] dark:text-[#FAF6F0]"
       >
         {/* Top Row */}
-        <div className="flex items-start justify-between gap-4 pb-5 border-b border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12">
+        <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12">
           <div>
             <p className="font-wordmark text-2xl font-bold tracking-tight">
               <span className="text-[#E9A426]">X</span>ona
@@ -52,8 +57,16 @@ export function BillingReceiptModal({
           <div className="flex items-center gap-2 no-print">
             <button
               type="button"
+              onClick={handleDownloadInvoice}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#0E6B5C]/25 dark:border-[#FAF6F0]/20 px-3.5 py-2 text-xs font-semibold text-[#0E6B5C] dark:text-[#FAF6F0] hover:border-[#E9A426] cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" strokeWidth={2} />
+              <span>ইনভয়েস ডাউনলোড</span>
+            </button>
+            <button
+              type="button"
               onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#0E6B5C] text-[#FAF6F0] px-4 py-2 text-xs font-semibold hover:brightness-110 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#0E6B5C] text-[#FAF6F0] px-3.5 py-2 text-xs font-semibold hover:brightness-110 cursor-pointer"
             >
               <Printer className="h-3.5 w-3.5 text-[#E9A426]" strokeWidth={2} />
               <span>প্রিন্ট / PDF</span>
@@ -79,8 +92,8 @@ export function BillingReceiptModal({
           </div>
           <div className="text-right">
             <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">পরিশোধিত মূল্য</p>
-            <p className="font-mono text-2xl font-extrabold tabular-nums">
-              {formatBdt(order.amountBdt)}
+            <p className="text-2xl font-extrabold xona-digits tabular-nums">
+              {formatBnBdt(order.amountBdt)}
             </p>
           </div>
         </div>
@@ -106,18 +119,18 @@ export function BillingReceiptModal({
           </div>
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">অর্ডার তৈরি</span>
-            <span className="font-mono text-xs">{formatEnDateTime(order.createdAt)}</span>
+            <span className="text-xs tabular-nums">{formatBnDateTime(order.createdAt)}</span>
           </div>
           {order.paidAt && (
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">পরিশোধ নিশ্চিত</span>
-              <span className="font-mono text-xs">{formatEnDateTime(order.paidAt)}</span>
+              <span className="text-xs tabular-nums">{formatBnDateTime(order.paidAt)}</span>
             </div>
           )}
           {order.expiresAt && (
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">প্যাকেজের মেয়াদ শেষ</span>
-              <span className="font-mono text-xs">{formatEnDateTime(order.expiresAt)}</span>
+              <span className="text-xs tabular-nums">{formatBnDateTime(order.expiresAt)}</span>
             </div>
           )}
         </div>
@@ -127,30 +140,30 @@ export function BillingReceiptModal({
           <div className="flex items-center justify-between gap-2">
             <span className="font-semibold">{order.planSnapshot.name}</span>
             <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-              {formatValidityLabel(order.planSnapshot.validityDays)}
+              {formatBnValidityLabel(order.planSnapshot.validityDays)}
             </span>
           </div>
 
           <div className="flex items-center justify-between text-xs text-[#355952] dark:text-[#B9CFC9]">
             <span>মূল মিনিট</span>
-            <span className="font-mono tabular-nums">
-              {formatEnNumber(order.planSnapshot.minutes)} মিনিট
+            <span className="tabular-nums font-semibold">
+              {formatBnNumber(order.planSnapshot.minutes)} মিনিট
             </span>
           </div>
 
           {order.planSnapshot.bonusMinutes > 0 && (
             <div className="flex items-center justify-between text-xs text-[#0E6B5C] dark:text-[#E9A426]">
               <span>বোনাস মিনিট</span>
-              <span className="font-mono tabular-nums">
-                +{formatEnNumber(order.planSnapshot.bonusMinutes)} মিনিট
+              <span className="tabular-nums font-semibold">
+                +{formatBnNumber(order.planSnapshot.bonusMinutes)} মিনিট
               </span>
             </div>
           )}
 
           <div className="pt-2.5 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex items-center justify-between font-bold">
             <span>মোট ক্রেডিট মিনিট</span>
-            <span className="font-mono text-base text-[#0E6B5C] dark:text-[#E9A426] tabular-nums">
-              {formatEnNumber(totalMinutes)} মিনিট
+            <span className="text-base text-[#0E6B5C] dark:text-[#E9A426] tabular-nums">
+              {formatBnNumber(totalMinutes)} মিনিট
             </span>
           </div>
         </div>
@@ -160,17 +173,24 @@ export function BillingReceiptModal({
           <div className="text-xs text-[#4C7169] dark:text-[#B9CFC9] space-y-1">
             {order.paymentRef && (
               <p>
-                PayVerify রেফারেন্স: <span className="font-mono text-[#06231E] dark:text-[#FAF6F0]">{order.paymentRef}</span>
+                PayVerify রেফারেন্স:{' '}
+                <span className="font-mono text-[#06231E] dark:text-[#FAF6F0]">
+                  {order.paymentRef}
+                </span>
               </p>
             )}
             {order.tenantTrxNote && (
               <p>
-                প্রেরিত TrxID নোট: <span className="font-mono text-[#06231E] dark:text-[#FAF6F0]">{order.tenantTrxNote}</span>
+                প্রেরিত TrxID নোট:{' '}
+                <span className="font-mono text-[#06231E] dark:text-[#FAF6F0]">
+                  {order.tenantTrxNote}
+                </span>
               </p>
             )}
             {order.manualNote && (
               <p>
-                ম্যানুয়াল নোট: <span className="text-[#06231E] dark:text-[#FAF6F0]">{order.manualNote}</span>
+                ম্যানুয়াল নোট:{' '}
+                <span className="text-[#06231E] dark:text-[#FAF6F0]">{order.manualNote}</span>
               </p>
             )}
           </div>

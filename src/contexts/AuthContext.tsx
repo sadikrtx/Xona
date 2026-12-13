@@ -8,48 +8,92 @@ import {
   type User,
 } from 'firebase/auth';
 import {
+  collection,
   doc,
   getDoc,
+  getDocs,
+  limit,
   onSnapshot,
+  query,
+  runTransaction,
   serverTimestamp,
   updateDoc,
   writeBatch,
+  type Firestore,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  adminAuth,
+  adminDb,
+  auth,
+  db,
+  handleFirestoreError,
+  OperationType,
+} from '../lib/firebase';
+import {
+  DEFAULT_TRIAL_MINUTES,
+  hashSecretCode,
+  verifyTotpCode,
+} from '../lib/securityUtils';
 import { ensureOwnerStaffRecord } from '../lib/staffUtils';
-import type { StaffMemberRecord, TenantRecord, UserLinkRecord } from '../types/xona';
+import type { StaffMemberRecord, TenantRecord, UserLinkRecord, UserTotpRecord } from '../types/xona';
 import { useSiteSettings } from './SiteSettingsContext';
 
-export type PortalMode = 'merchant' | 'admin';
+const LEGACY_PORTAL_STORAGE_KEY = 'xona-portal-session';
+const MERCHANT_TOTP_SESSION_KEY = 'xona-totp-verified';
+const ADMIN_TOTP_SESSION_KEY = 'xona-admin-totp-verified';
 
-const PORTAL_STORAGE_KEY = 'xona-portal-session';
-
-function readStoredPortalMode(uid?: string | null): PortalMode | null {
-  if (!uid || typeof window === 'undefined') return null;
+function readStoredTotpVerified(storageKey: string, uid?: string | null): boolean {
+  if (!uid || typeof window === 'undefined') return false;
   try {
-    const raw = window.sessionStorage.getItem(PORTAL_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { uid?: unknown; mode?: unknown };
-    if (parsed.uid === uid && (parsed.mode === 'merchant' || parsed.mode === 'admin')) {
-      return parsed.mode;
-    }
-    return null;
+    return window.sessionStorage.getItem(storageKey) === uid;
   } catch {
-    return null;
+    return false;
   }
 }
 
-function writeStoredPortalMode(uid: string | null | undefined, mode: PortalMode | null) {
+function writeStoredTotpVerified(
+  storageKey: string,
+  uid: string | null | undefined,
+  verified: boolean,
+) {
   if (typeof window === 'undefined') return;
   try {
-    if (!uid || !mode) {
-      window.sessionStorage.removeItem(PORTAL_STORAGE_KEY);
+    if (!uid || !verified) {
+      window.sessionStorage.removeItem(storageKey);
       return;
     }
-    window.sessionStorage.setItem(PORTAL_STORAGE_KEY, JSON.stringify({ uid, mode }));
+    window.sessionStorage.setItem(storageKey, uid);
   } catch {
     // Ignore storage unavailability
   }
+}
+
+async function resolveConfiguredTrialMinutes(): Promise<number> {
+  try {
+    const siteSnap = await getDoc(doc(db, 'settings', 'site'));
+    if (siteSnap.exists()) {
+      const configured = Number(siteSnap.data()?.trialMinutes);
+      if (Number.isFinite(configured) && configured >= 0 && configured <= 60) {
+        return Math.round(configured);
+      }
+    }
+  } catch {
+    // Fall through to launch doc / default
+  }
+
+  try {
+    const launchSnap = await getDoc(doc(db, 'settings', 'launch'));
+    if (launchSnap.exists()) {
+      const configured = Number(launchSnap.data()?.trialMinutes);
+      if (Number.isFinite(configured) && configured >= 0 && configured <= 60) {
+        return Math.round(configured);
+      }
+    }
+  } catch {
+    // Fall through to default
+  }
+
+  return DEFAULT_TRIAL_MINUTES;
 }
 
 interface SignUpInput {
@@ -61,34 +105,59 @@ interface SignUpInput {
   password: string;
 }
 
-interface AuthResult {
+interface MerchantAuthResult {
+  totpRequired?: boolean;
+}
+
+interface AdminAuthResult {
   isSuperAdmin: boolean;
   deniedAdmin?: boolean;
+  totpRequired?: boolean;
 }
 
 interface AuthContextValue {
+  // Merchant / Staff session (strictly bound to default Firebase App `auth` + `db`)
   user: User | null;
   authReady: boolean;
   profileLoading: boolean;
-  isSuperAdmin: boolean;
-  portalMode: PortalMode | null;
-  wrongPortalNotice: string | null;
-  adminLoginNotice: string | null;
   isStaff: boolean;
   userLink: UserLinkRecord | null;
   tenant: TenantRecord | null;
   staffProfile: StaffMemberRecord | null;
   firestoreError: string | null;
+  totpEnabled: boolean;
+  totpVerified: boolean;
+  totpRequired: boolean;
+  totpConfigLoading: boolean;
+  verifyTotpForSession: (code: string) => Promise<boolean>;
+  markTotpVerifiedForSession: (uid: string) => void;
   retryProfile: () => void;
-  setPortalModeForSession: (mode: PortalMode) => void;
-  showWrongPortalNotice: (msg: string) => void;
-  clearWrongPortalNotice: () => void;
+  sendPasswordReset: (email: string) => Promise<void>;
+  signUp: (input: SignUpInput) => Promise<MerchantAuthResult>;
+  signIn: (email: string, password: string) => Promise<MerchantAuthResult>;
+  logOut: () => Promise<void>;
+
+  // Isolated Super Admin session (strictly bound to secondary `adminAuth` + `adminDb`)
+  adminUser: User | null;
+  adminAuthReady: boolean;
+  adminProfileLoading: boolean;
+  isSuperAdmin: boolean;
+  adminLoginNotice: string | null;
+  adminTotpEnabled: boolean;
+  adminTotpVerified: boolean;
+  adminTotpRequired: boolean;
+  adminTotpConfigLoading: boolean;
+  verifyAdminTotpForSession: (code: string) => Promise<boolean>;
+  markAdminTotpVerifiedForSession: (uid: string) => void;
   clearAdminLoginNotice: () => void;
   rejectUnauthorizedAdmin: (msg?: string) => Promise<void>;
-  sendPasswordReset: (email: string) => Promise<void>;
-  signUp: (input: SignUpInput) => Promise<AuthResult>;
-  signIn: (email: string, password: string, targetPortal?: PortalMode) => Promise<AuthResult>;
-  logOut: () => Promise<void>;
+  signInAdmin: (email: string, password: string) => Promise<AdminAuthResult>;
+  sendAdminPasswordReset: (email: string) => Promise<void>;
+  logOutAdmin: () => Promise<void>;
+
+  // Cross-portal notice (for informational display only; never triggers redirects or logouts)
+  wrongPortalNotice: string | null;
+  clearWrongPortalNotice: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -101,11 +170,14 @@ function generateTenantId(): string {
   return `tn_${Date.now().toString(36)}_${rand}`;
 }
 
-async function checkIsSuperAdmin(email?: string | null): Promise<boolean> {
+async function checkIsSuperAdminOnDb(
+  targetDb: Firestore,
+  email?: string | null,
+): Promise<boolean> {
   if (!email) return false;
   const normalized = email.trim().toLowerCase();
   try {
-    const snap = await getDoc(doc(db, 'settings', 'superAdmins'));
+    const snap = await getDoc(doc(targetDb, 'settings', 'superAdmins'));
     if (!snap.exists()) return false;
     const data = snap.data();
     if (!Array.isArray(data?.emails)) return false;
@@ -118,42 +190,95 @@ async function checkIsSuperAdmin(email?: string | null): Promise<boolean> {
   }
 }
 
+async function verifyTotpRecord(params: {
+  targetDb: Firestore;
+  uid: string;
+  rawCode: string;
+}): Promise<{ ok: boolean; disabledInDb?: boolean }> {
+  const totpRef = doc(params.targetDb, 'users', params.uid, 'private', 'totp');
+  const snap = await getDoc(totpRef);
+  if (!snap.exists()) {
+    return { ok: true, disabledInDb: true };
+  }
+  const data = snap.data() as Partial<UserTotpRecord>;
+  if (data.enabled !== true || !data.secret) {
+    return { ok: true, disabledInDb: true };
+  }
+
+  const clean = params.rawCode.trim();
+  const okTotp = await verifyTotpCode(data.secret, clean, Date.now(), 1);
+  if (okTotp) {
+    return { ok: true };
+  }
+
+  const hashedList = Array.isArray(data.hashedBackupCodes) ? data.hashedBackupCodes : [];
+  if (hashedList.length > 0 && clean.length >= 6) {
+    const candidateHash = await hashSecretCode(clean);
+    const matchIdx = hashedList.indexOf(candidateHash);
+    if (matchIdx !== -1) {
+      const remaining = hashedList.filter((_, idx) => idx !== matchIdx);
+      await updateDoc(totpRef, {
+        hashedBackupCodes: remaining,
+        updatedAt: serverTimestamp(),
+      });
+      return { ok: true };
+    }
+  }
+  return { ok: false };
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const { ensureSiteSettingsExists } = useSiteSettings();
+
+  // ---- Merchant / Staff State ----
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [profileLoading, setProfileLoading] = useState(false);
-  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
-  const [portalMode, setPortalMode] = useState<PortalMode | null>(null);
-  const [wrongPortalNotice, setWrongPortalNotice] = useState<string | null>(null);
-  const [adminLoginNotice, setAdminLoginNotice] = useState<string | null>(null);
   const [userLink, setUserLink] = useState<UserLinkRecord | null>(null);
   const [tenant, setTenant] = useState<TenantRecord | null>(null);
   const [staffProfile, setStaffProfile] = useState<StaffMemberRecord | null>(null);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
+  const [totpEnabled, setTotpEnabled] = useState(false);
+  const [totpVerified, setTotpVerified] = useState(false);
+  const [totpConfigLoading, setTotpConfigLoading] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
 
-  const pendingPortalRef = useRef<PortalMode | null>(null);
+  // ---- Isolated Super Admin State ----
+  const [adminUser, setAdminUser] = useState<User | null>(null);
+  const [adminAuthReady, setAdminAuthReady] = useState(false);
+  const [adminProfileLoading, setAdminProfileLoading] = useState(false);
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
+  const [adminLoginNotice, setAdminLoginNotice] = useState<string | null>(null);
+  const [adminTotpEnabled, setAdminTotpEnabled] = useState(false);
+  const [adminTotpVerified, setAdminTotpVerified] = useState(false);
+  const [adminTotpConfigLoading, setAdminTotpConfigLoading] = useState(false);
+
+  const [wrongPortalNotice, setWrongPortalNotice] = useState<string | null>(null);
+
   const adminCheckInFlightRef = useRef(false);
+
+  // Clean up any legacy shared-portal session flag so stale browser state never loops
+  useEffect(() => {
+    try {
+      window.sessionStorage.removeItem(LEGACY_PORTAL_STORAGE_KEY);
+    } catch {
+      // Ignore storage unavailability
+    }
+  }, []);
 
   const retryProfile = useCallback(() => {
     setFirestoreError(null);
     setReloadTick((prev) => prev + 1);
   }, []);
 
-  const setPortalModeForSession = useCallback(
-    (mode: PortalMode) => {
-      const uid = auth.currentUser?.uid ?? user?.uid;
-      if (uid) {
-        writeStoredPortalMode(uid, mode);
-      }
-      setPortalMode(mode);
-    },
-    [user?.uid],
-  );
+  const markTotpVerifiedForSession = useCallback((uid: string) => {
+    writeStoredTotpVerified(MERCHANT_TOTP_SESSION_KEY, uid, true);
+    setTotpVerified(true);
+  }, []);
 
-  const showWrongPortalNotice = useCallback((msg: string) => {
-    setWrongPortalNotice(msg);
+  const markAdminTotpVerifiedForSession = useCallback((uid: string) => {
+    writeStoredTotpVerified(ADMIN_TOTP_SESSION_KEY, uid, true);
+    setAdminTotpVerified(true);
   }, []);
 
   const clearWrongPortalNotice = useCallback(() => {
@@ -164,29 +289,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAdminLoginNotice(null);
   }, []);
 
+  // Rejects an unauthorized user from ONLY adminAuth — NEVER touches merchant `auth`
   const rejectUnauthorizedAdmin = useCallback(async (msg?: string) => {
     const notice =
       msg ||
       'এই অ্যাকাউন্টটি সুপার অ্যাডমিন অনুমোদিত নয়। কেবল অনুমোদিত অ্যাডমিন ইমেইল প্রবেশ করতে পারবে।';
     setAdminLoginNotice(notice);
-    pendingPortalRef.current = null;
     adminCheckInFlightRef.current = false;
-    writeStoredPortalMode(null, null);
-    setPortalMode(null);
+    writeStoredTotpVerified(ADMIN_TOTP_SESSION_KEY, null, false);
     setIsSuperAdmin(false);
-    setUserLink(null);
-    setTenant(null);
-    setStaffProfile(null);
-    setFirestoreError(null);
-    await signOut(auth);
+    setAdminTotpEnabled(false);
+    setAdminTotpVerified(false);
+    await signOut(adminAuth);
   }, []);
 
+  // 1) Merchant / Staff Firebase Auth Listener (`auth` + `db`)
   useEffect(() => {
     let unsubscribeUserDoc: (() => void) | null = null;
     let unsubscribeTenant: (() => void) | null = null;
     let unsubscribeStaffSelf: (() => void) | null = null;
+    let unsubscribeTotp: (() => void) | null = null;
     let currentTenantId: string | null = null;
     let setupCheckedForTenantId: string | null = null;
+    let trialBackfillCheckedForTenantId: string | null = null;
     let ownerStaffEnsuredForTenantId: string | null = null;
     let active = true;
 
@@ -203,8 +328,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         unsubscribeStaffSelf();
         unsubscribeStaffSelf = null;
       }
+      if (unsubscribeTotp) {
+        unsubscribeTotp();
+        unsubscribeTotp = null;
+      }
       currentTenantId = null;
       setupCheckedForTenantId = null;
+      trialBackfillCheckedForTenantId = null;
       ownerStaffEnsuredForTenantId = null;
     };
 
@@ -217,9 +347,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const message = error instanceof Error ? error.message : String(error);
       console.warn(`Firestore listener error on ${path}:`, message);
       const lower = message.toLowerCase();
-      if (lower.includes('permission denied on the service') || errCode === 'unavailable' || lower.includes('offline')) {
+      if (
+        lower.includes('permission denied on the service') ||
+        errCode === 'unavailable' ||
+        lower.includes('offline')
+      ) {
         setFirestoreError(
-          'Firestore ডাটাবেসে সংযোগ পাওয়া যায়নি। Firebase Console (xonacall) থেকে Firestore Database (default) তৈরি, Cloud Firestore API সক্রিয়, এবং API Key-তে সীমাবদ্ধতা নেই কিনা নিশ্চিত করুন।',
+          'Firestore ডাটাবেসে সংযোগ পাওয়া যায়নি। Firebase Console (xonacall) থেকে Firestore Database (default) তৈরি, Cloud Firestore API সক্রিয়, এবং API Key-তে সীমদ্ধতা নেই কিনা নিশ্চিত করুন।',
         );
       } else if (
         errCode === 'permission-denied' ||
@@ -243,8 +377,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setFirestoreError(null);
 
       if (!firebaseUser) {
-        setIsSuperAdmin(false);
-        setPortalMode(null);
+        writeStoredTotpVerified(MERCHANT_TOTP_SESSION_KEY, null, false);
+        setTotpEnabled(false);
+        setTotpVerified(false);
+        setTotpConfigLoading(false);
         setUserLink(null);
         setTenant(null);
         setStaffProfile(null);
@@ -254,42 +390,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       setProfileLoading(true);
+      setTotpConfigLoading(true);
+      setTotpVerified(readStoredTotpVerified(MERCHANT_TOTP_SESSION_KEY, firebaseUser.uid));
+
+      unsubscribeTotp = onSnapshot(
+        doc(db, 'users', firebaseUser.uid, 'private', 'totp'),
+        (totpSnap) => {
+          if (!active) return;
+          if (totpSnap.exists()) {
+            const tData = totpSnap.data() as Partial<UserTotpRecord>;
+            const enabled = tData.enabled === true && Boolean(tData.secret);
+            setTotpEnabled(enabled);
+          } else {
+            setTotpEnabled(false);
+          }
+          setTotpConfigLoading(false);
+        },
+        () => {
+          if (!active) return;
+          setTotpEnabled(false);
+          setTotpConfigLoading(false);
+        },
+      );
 
       try {
         void ensureSiteSettingsExists();
-
-        const superAdmin = await checkIsSuperAdmin(firebaseUser.email);
-        if (!active) return;
-
-        // If an admin sign-in attempt is rejecting a non-admin right now, abort cleanly
-        if (adminCheckInFlightRef.current && pendingPortalRef.current === 'admin' && !superAdmin) {
-          setIsSuperAdmin(false);
-          setProfileLoading(false);
-          setAuthReady(true);
-          return;
-        }
-
-        setIsSuperAdmin(superAdmin);
-
-        const storedMode = readStoredPortalMode(firebaseUser.uid);
-        if (pendingPortalRef.current) {
-          const decided: PortalMode =
-            pendingPortalRef.current === 'admin' && !superAdmin
-              ? 'merchant'
-              : pendingPortalRef.current;
-          writeStoredPortalMode(firebaseUser.uid, decided);
-          setPortalMode(decided);
-          pendingPortalRef.current = null;
-        } else if (storedMode) {
-          const safeStored: PortalMode =
-            storedMode === 'admin' && !superAdmin ? 'merchant' : storedMode;
-          if (safeStored !== storedMode) {
-            writeStoredPortalMode(firebaseUser.uid, safeStored);
-          }
-          setPortalMode(safeStored);
-        } else {
-          setPortalMode(null);
-        }
 
         const userDocPath = `users/${firebaseUser.uid}`;
         unsubscribeUserDoc = onSnapshot(
@@ -397,6 +522,44 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                         );
                       }
                     }
+
+                    // Idempotent one-time trial credit for existing 0-minute tenants with no billing orders
+                    if (
+                      trialBackfillCheckedForTenantId !== data.tenantId &&
+                      data.ownerUid === firebaseUser.uid &&
+                      data.trialGranted !== true &&
+                      Math.max(0, Number(data.minutesBalance) || 0) === 0
+                    ) {
+                      trialBackfillCheckedForTenantId = data.tenantId;
+                      void (async () => {
+                        try {
+                          const ordersSnap = await getDocs(
+                            query(collection(db, 'tenants', data.tenantId, 'billingOrders'), limit(1)),
+                          );
+                          if (!ordersSnap.empty) return;
+                          const trialMins = await resolveConfiguredTrialMinutes();
+                          if (trialMins <= 0) return;
+
+                          const tRef = doc(db, 'tenants', data.tenantId);
+                          await runTransaction(db, async (tx) => {
+                            const latestSnap = await tx.get(tRef);
+                            if (!latestSnap.exists()) return;
+                            const latest = latestSnap.data() as TenantRecord;
+                            if (latest.trialGranted === true) return;
+                            if (Math.max(0, Number(latest.minutesBalance) || 0) > 0) return;
+                            tx.update(tRef, {
+                              minutesBalance: trialMins,
+                              trialGranted: true,
+                              trialGrantedAt: serverTimestamp(),
+                              trialMinutesCredited: trialMins,
+                              plan: latest.plan || 'trial',
+                            });
+                          });
+                        } catch (err) {
+                          console.warn('Trial minute idempotent backfill skipped:', err);
+                        }
+                      })();
+                    }
                   } else {
                     setTenant(null);
                   }
@@ -419,7 +582,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           },
         );
       } catch (err) {
-        console.warn('Auth profile load error:', err);
+        console.warn('Merchant auth profile load error:', err);
         if (active) {
           setProfileLoading(false);
           setAuthReady(true);
@@ -434,6 +597,88 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [ensureSiteSettingsExists, reloadTick]);
 
+  // 2) Completely Separate Super Admin Firebase Auth Listener (`adminAuth` + `adminDb`)
+  useEffect(() => {
+    let unsubscribeAdminTotp: (() => void) | null = null;
+    let active = true;
+
+    const cleanupAdminListeners = () => {
+      if (unsubscribeAdminTotp) {
+        unsubscribeAdminTotp();
+        unsubscribeAdminTotp = null;
+      }
+    };
+
+    const unsubscribeAdminAuth = onAuthStateChanged(adminAuth, async (firebaseAdmin) => {
+      cleanupAdminListeners();
+      if (!active) return;
+
+      setAdminUser(firebaseAdmin);
+
+      if (!firebaseAdmin) {
+        writeStoredTotpVerified(ADMIN_TOTP_SESSION_KEY, null, false);
+        setIsSuperAdmin(false);
+        setAdminTotpEnabled(false);
+        setAdminTotpVerified(false);
+        setAdminTotpConfigLoading(false);
+        setAdminProfileLoading(false);
+        setAdminAuthReady(true);
+        return;
+      }
+
+      setAdminProfileLoading(true);
+      setAdminTotpConfigLoading(true);
+      setAdminTotpVerified(readStoredTotpVerified(ADMIN_TOTP_SESSION_KEY, firebaseAdmin.uid));
+
+      unsubscribeAdminTotp = onSnapshot(
+        doc(adminDb, 'users', firebaseAdmin.uid, 'private', 'totp'),
+        (totpSnap) => {
+          if (!active) return;
+          if (totpSnap.exists()) {
+            const tData = totpSnap.data() as Partial<UserTotpRecord>;
+            setAdminTotpEnabled(tData.enabled === true && Boolean(tData.secret));
+          } else {
+            setAdminTotpEnabled(false);
+          }
+          setAdminTotpConfigLoading(false);
+        },
+        () => {
+          if (!active) return;
+          setAdminTotpEnabled(false);
+          setAdminTotpConfigLoading(false);
+        },
+      );
+
+      try {
+        const superAdmin = await checkIsSuperAdminOnDb(adminDb, firebaseAdmin.email);
+        if (!active) return;
+
+        if (adminCheckInFlightRef.current && !superAdmin) {
+          setIsSuperAdmin(false);
+          setAdminProfileLoading(false);
+          setAdminAuthReady(true);
+          return;
+        }
+
+        setIsSuperAdmin(superAdmin);
+        setAdminProfileLoading(false);
+        setAdminAuthReady(true);
+      } catch {
+        if (active) {
+          setIsSuperAdmin(false);
+          setAdminProfileLoading(false);
+          setAdminAuthReady(true);
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribeAdminAuth();
+      cleanupAdminListeners();
+    };
+  }, []);
+
   const signUp = useCallback(
     async ({
       name,
@@ -442,35 +687,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       businessType,
       email,
       password,
-    }: SignUpInput): Promise<AuthResult> => {
+    }: SignUpInput): Promise<MerchantAuthResult> => {
       const cleanName = name.trim().slice(0, 100);
       const cleanBusiness = businessName.trim().slice(0, 120);
       const cleanPhone = phone.trim().slice(0, 30);
       const cleanBusinessType = businessType.trim().slice(0, 80);
       const cleanEmail = email.trim().toLowerCase().slice(0, 254);
 
-      pendingPortalRef.current = 'merchant';
-      setAdminLoginNotice(null);
-
-      let initialTrialMinutes = 5;
-      try {
-        const launchSnap = await getDoc(doc(db, 'settings', 'launch'));
-        if (launchSnap.exists()) {
-          const configured = Number(launchSnap.data()?.trialMinutes);
-          if (Number.isFinite(configured) && configured >= 0 && configured <= 60) {
-            initialTrialMinutes = Math.round(configured);
-          }
-        }
-      } catch {
-        initialTrialMinutes = 5;
-      }
-
+      const initialTrialMinutes = await resolveConfiguredTrialMinutes();
       const credential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
       const uid = credential.user.uid;
       const tenantId = generateTenantId();
-
-      writeStoredPortalMode(uid, 'merchant');
-      setPortalMode('merchant');
 
       const batch = writeBatch(db);
       const tenantRef = doc(db, 'tenants', tenantId);
@@ -486,6 +713,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         ...(cleanPhone ? { phone: cleanPhone } : {}),
         plan: 'trial' as const,
         minutesBalance: initialTrialMinutes,
+        trialGranted: initialTrialMinutes > 0,
+        ...(initialTrialMinutes > 0
+          ? {
+              trialGrantedAt: serverTimestamp(),
+              trialMinutesCredited: initialTrialMinutes,
+            }
+          : {}),
         status: 'active' as const,
         todayCalls: 0,
         totalCalls: 0,
@@ -516,56 +750,132 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       await ensureSiteSettingsExists();
+      writeStoredTotpVerified(MERCHANT_TOTP_SESSION_KEY, uid, true);
+      setTotpVerified(true);
 
-      const superAdmin = await checkIsSuperAdmin(cleanEmail);
-      setIsSuperAdmin(superAdmin);
-
-      return { isSuperAdmin: superAdmin, deniedAdmin: false };
+      return { totpRequired: false };
     },
     [ensureSiteSettingsExists],
   );
 
+  const verifyTotpForSession = useCallback(async (rawCode: string): Promise<boolean> => {
+    const activeUser = auth.currentUser;
+    if (!activeUser) return false;
+    const res = await verifyTotpRecord({
+      targetDb: db,
+      uid: activeUser.uid,
+      rawCode,
+    });
+    if (res.disabledInDb) {
+      setTotpEnabled(false);
+    }
+    if (res.ok) {
+      setTotpVerified(true);
+      writeStoredTotpVerified(MERCHANT_TOTP_SESSION_KEY, activeUser.uid, true);
+    }
+    return res.ok;
+  }, []);
+
+  const verifyAdminTotpForSession = useCallback(async (rawCode: string): Promise<boolean> => {
+    const activeAdmin = adminAuth.currentUser;
+    if (!activeAdmin) return false;
+    const res = await verifyTotpRecord({
+      targetDb: adminDb,
+      uid: activeAdmin.uid,
+      rawCode,
+    });
+    if (res.disabledInDb) {
+      setAdminTotpEnabled(false);
+    }
+    if (res.ok) {
+      setAdminTotpVerified(true);
+      writeStoredTotpVerified(ADMIN_TOTP_SESSION_KEY, activeAdmin.uid, true);
+    }
+    return res.ok;
+  }, []);
+
+  // Merchant Sign-In (never touches adminAuth)
   const signIn = useCallback(
-    async (
-      email: string,
-      password: string,
-      targetPortal: PortalMode = 'merchant',
-    ): Promise<AuthResult> => {
+    async (email: string, password: string): Promise<MerchantAuthResult> => {
       const cleanEmail = email.trim().toLowerCase();
-      pendingPortalRef.current = targetPortal;
-      adminCheckInFlightRef.current = targetPortal === 'admin';
       setWrongPortalNotice(null);
+
+      const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+      writeStoredTotpVerified(MERCHANT_TOTP_SESSION_KEY, null, false);
+      setTotpVerified(false);
+
+      // Verify this account has a valid merchant/staff profile in Firestore
+      const userSnap = await getDoc(doc(db, 'users', cred.user.uid));
+      if (!userSnap.exists()) {
+        await signOut(auth);
+        throw new Error('no_merchant_profile');
+      }
+
+      let requiresTotp = false;
+      try {
+        const totpSnap = await getDoc(doc(db, 'users', cred.user.uid, 'private', 'totp'));
+        if (totpSnap.exists()) {
+          const tData = totpSnap.data() as Partial<UserTotpRecord>;
+          requiresTotp = tData.enabled === true && Boolean(tData.secret);
+        }
+      } catch {
+        requiresTotp = false;
+      }
+
+      setTotpEnabled(requiresTotp);
+      if (!requiresTotp) {
+        setTotpVerified(true);
+        writeStoredTotpVerified(MERCHANT_TOTP_SESSION_KEY, cred.user.uid, true);
+      }
+
+      return { totpRequired: requiresTotp };
+    },
+    [],
+  );
+
+  // Super Admin Sign-In (uses ONLY isolated adminAuth/adminDb; never signs out merchant `auth`)
+  const signInAdmin = useCallback(
+    async (email: string, password: string): Promise<AdminAuthResult> => {
+      const cleanEmail = email.trim().toLowerCase();
+      adminCheckInFlightRef.current = true;
       setAdminLoginNotice(null);
 
       try {
-        const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
-        const superAdmin = await checkIsSuperAdmin(cleanEmail);
+        const cred = await signInWithEmailAndPassword(adminAuth, cleanEmail, password);
+        writeStoredTotpVerified(ADMIN_TOTP_SESSION_KEY, null, false);
+        setAdminTotpVerified(false);
 
-        if (targetPortal === 'admin') {
-          if (!superAdmin) {
-            await rejectUnauthorizedAdmin(
-              'এই অ্যাকাউন্টটি সুপার অ্যাডমিন অনুমোদিত নয়। কেবল অনুমোদিত অ্যাডমিন ইমেইল প্রবেশ করতে পারবে।',
-            );
-            return { isSuperAdmin: false, deniedAdmin: true };
-          }
-          writeStoredPortalMode(cred.user.uid, 'admin');
-          setPortalMode('admin');
-          setIsSuperAdmin(true);
-          adminCheckInFlightRef.current = false;
-          pendingPortalRef.current = null;
-          return { isSuperAdmin: true, deniedAdmin: false };
+        const superAdmin = await checkIsSuperAdminOnDb(adminDb, cleanEmail);
+        if (!superAdmin) {
+          await rejectUnauthorizedAdmin(
+            'এই অ্যাকাউন্টটি সুপার অ্যাডমিন অনুমোদিত নয়। কেবল অনুমোদিত অ্যাডমিন ইমেইল প্রবেশ করতে পারবে।',
+          );
+          return { isSuperAdmin: false, deniedAdmin: true };
         }
 
-        // Merchant portal entry: even an allow-listed owner stays strictly in merchant mode
-        writeStoredPortalMode(cred.user.uid, 'merchant');
-        setPortalMode('merchant');
-        setIsSuperAdmin(superAdmin);
+        setIsSuperAdmin(true);
+
+        let requiresTotp = false;
+        try {
+          const totpSnap = await getDoc(doc(adminDb, 'users', cred.user.uid, 'private', 'totp'));
+          if (totpSnap.exists()) {
+            const tData = totpSnap.data() as Partial<UserTotpRecord>;
+            requiresTotp = tData.enabled === true && Boolean(tData.secret);
+          }
+        } catch {
+          requiresTotp = false;
+        }
+
+        setAdminTotpEnabled(requiresTotp);
+        if (!requiresTotp) {
+          setAdminTotpVerified(true);
+          writeStoredTotpVerified(ADMIN_TOTP_SESSION_KEY, cred.user.uid, true);
+        }
+
         adminCheckInFlightRef.current = false;
-        pendingPortalRef.current = null;
-        return { isSuperAdmin: superAdmin, deniedAdmin: false };
+        return { isSuperAdmin: true, deniedAdmin: false, totpRequired: requiresTotp };
       } catch (err) {
         adminCheckInFlightRef.current = false;
-        pendingPortalRef.current = null;
         throw err;
       }
     },
@@ -577,22 +887,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await sendPasswordResetEmail(auth, cleanEmail);
   }, []);
 
+  const sendAdminPasswordReset = useCallback(async (email: string) => {
+    const cleanEmail = email.trim().toLowerCase();
+    await sendPasswordResetEmail(adminAuth, cleanEmail);
+  }, []);
+
+  // Merchant Sign-Out (isolated — never signs out adminAuth)
   const logOut = useCallback(async () => {
-    pendingPortalRef.current = null;
-    adminCheckInFlightRef.current = false;
-    writeStoredPortalMode(null, null);
+    writeStoredTotpVerified(MERCHANT_TOTP_SESSION_KEY, null, false);
     await signOut(auth);
-    setPortalMode(null);
-    setIsSuperAdmin(false);
+    setTotpEnabled(false);
+    setTotpVerified(false);
     setWrongPortalNotice(null);
-    setAdminLoginNotice(null);
     setUserLink(null);
     setTenant(null);
     setStaffProfile(null);
     setFirestoreError(null);
   }, []);
 
+  // Admin Sign-Out (isolated — never signs out merchant auth)
+  const logOutAdmin = useCallback(async () => {
+    adminCheckInFlightRef.current = false;
+    writeStoredTotpVerified(ADMIN_TOTP_SESSION_KEY, null, false);
+    await signOut(adminAuth);
+    setIsSuperAdmin(false);
+    setAdminTotpEnabled(false);
+    setAdminTotpVerified(false);
+    setAdminLoginNotice(null);
+  }, []);
+
   const isStaff = userLink?.role === 'staff';
+  const totpRequired = Boolean(user && totpEnabled && !totpVerified);
+  const adminTotpRequired = Boolean(adminUser && isSuperAdmin && adminTotpEnabled && !adminTotpVerified);
 
   return (
     <AuthContext.Provider
@@ -600,25 +926,42 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         authReady,
         profileLoading,
-        isSuperAdmin,
-        portalMode,
-        wrongPortalNotice,
-        adminLoginNotice,
         isStaff,
         userLink,
         tenant,
         staffProfile,
         firestoreError,
+        totpEnabled,
+        totpVerified,
+        totpRequired,
+        totpConfigLoading,
+        verifyTotpForSession,
+        markTotpVerifiedForSession,
         retryProfile,
-        setPortalModeForSession,
-        showWrongPortalNotice,
-        clearWrongPortalNotice,
-        clearAdminLoginNotice,
-        rejectUnauthorizedAdmin,
         sendPasswordReset,
         signUp,
         signIn,
         logOut,
+
+        adminUser,
+        adminAuthReady,
+        adminProfileLoading,
+        isSuperAdmin,
+        adminLoginNotice,
+        adminTotpEnabled,
+        adminTotpVerified,
+        adminTotpRequired,
+        adminTotpConfigLoading,
+        verifyAdminTotpForSession,
+        markAdminTotpVerifiedForSession,
+        clearAdminLoginNotice,
+        rejectUnauthorizedAdmin,
+        signInAdmin,
+        sendAdminPasswordReset,
+        logOutAdmin,
+
+        wrongPortalNotice,
+        clearWrongPortalNotice,
       }}
     >
       {children}

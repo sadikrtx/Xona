@@ -1,13 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowUpRight,
+  Banknote,
   Check,
   CheckCircle2,
   Clock,
   CreditCard,
   History,
+  Layers,
   Loader2,
   Minus,
   Plus,
+  RotateCcw,
   Search,
   ShieldAlert,
   SlidersHorizontal,
@@ -26,19 +30,23 @@ import {
   query,
 } from 'firebase/firestore';
 import { useAuth } from '../../contexts/AuthContext';
+import { useSiteSettings } from '../../contexts/SiteSettingsContext';
+import { computeAdminRevenueSummary } from '../../lib/adminAuditUtils';
 import {
-  formatBdt,
-  formatEnDateTime,
-  formatEnNumber,
+  formatBnBdt,
+  formatBnDateTime,
+  formatBnNumber,
   getAuditActionMeta,
   getOrderStatusMeta,
   manualAdjustTenantMinutesTx,
   manualApproveOrderTx,
+  manualRefundOrderTx,
   manualRejectOrderTx,
 } from '../../lib/billingUtils';
 import { parseDateValue } from '../../lib/callHistoryUtils';
-import { db } from '../../lib/firebase';
+import { adminDb as db } from '../../lib/firebase';
 import type {
+  AdminTabId,
   BillingAuditRecord,
   BillingOrderRecord,
   BillingOrderStatus,
@@ -47,6 +55,7 @@ import type {
 
 interface AdminBillingOrdersViewProps {
   tenants: TenantRecord[];
+  onNavigateTab?: (tab: AdminTabId) => void;
 }
 
 type StatusFilter = 'all' | BillingOrderStatus;
@@ -56,6 +65,7 @@ const STATUS_FILTERS: { id: StatusFilter; label: string }[] = [
   { id: 'pending', label: 'অপেক্ষমাণ' },
   { id: 'paid', label: 'পরিশোধিত' },
   { id: 'manual-approved', label: 'ম্যানুয়াল অনুমোদিত' },
+  { id: 'refunded', label: 'রিফান্ডকৃত' },
   { id: 'expired', label: 'মেয়াদ শেষ' },
   { id: 'rejected', label: 'প্রত্যাখ্যাত' },
   { id: 'failed', label: 'ব্যর্থ' },
@@ -118,12 +128,18 @@ function parseOrderDoc(
     reviewedByUid: typeof data.reviewedByUid === 'string' ? data.reviewedByUid : null,
     reviewedByEmail: typeof data.reviewedByEmail === 'string' ? data.reviewedByEmail : null,
     reviewedAt: (data.reviewedAt as BillingOrderRecord['reviewedAt']) ?? null,
+    refundedAt: (data.refundedAt as BillingOrderRecord['refundedAt']) ?? null,
+    refundedMinutes: Number(data.refundedMinutes) || 0,
     isManual: data.isManual === true,
   };
 }
 
-export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps) {
-  const { user } = useAuth();
+export function AdminBillingOrdersView({
+  tenants,
+  onNavigateTab,
+}: AdminBillingOrdersViewProps) {
+  const { adminUser: user } = useAuth();
+  const { activePlans, plansLoaded } = useSiteSettings();
 
   const [orders, setOrders] = useState<BillingOrderRecord[]>([]);
   const [loadingOrders, setLoadingOrders] = useState(true);
@@ -142,6 +158,13 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
   const [reviewNote, setReviewNote] = useState('');
   const [submittingReview, setSubmittingReview] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
+
+  // Paid / Approved Order Refund Modal
+  const [refundOrder, setRefundOrder] = useState<BillingOrderRecord | null>(null);
+  const [refundReason, setRefundReason] = useState('');
+  const [refundDeductMinutes, setRefundDeductMinutes] = useState(true);
+  const [submittingRefund, setSubmittingRefund] = useState(false);
+  const [refundError, setRefundError] = useState<string | null>(null);
 
   // Manual Tenant Balance Adjustment Studio
   const [adjustTenantId, setAdjustTenantId] = useState<string>('');
@@ -266,6 +289,7 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
       pending: 0,
       paid: 0,
       'manual-approved': 0,
+      refunded: 0,
       expired: 0,
       rejected: 0,
       failed: 0,
@@ -277,6 +301,8 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
     }
     return counts;
   }, [orders]);
+
+  const revenueSummary = useMemo(() => computeAdminRevenueSummary(orders), [orders]);
 
   const filteredOrders = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -362,6 +388,46 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
     }
   };
 
+  const openRefundModal = (order: BillingOrderRecord) => {
+    setRefundOrder(order);
+    setRefundReason('');
+    setRefundDeductMinutes(true);
+    setRefundError(null);
+  };
+
+  const handleConfirmRefund = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!refundOrder || !user?.uid || !user?.email) return;
+
+    setRefundError(null);
+    const cleanReason = refundReason.trim();
+    if (cleanReason.length < 3) {
+      setRefundError('রিফান্ডের কারণ (কমপক্ষে ৩ অক্ষর) লিখুন।');
+      return;
+    }
+
+    setSubmittingRefund(true);
+    try {
+      await manualRefundOrderTx(db, {
+        tenantId: refundOrder.tenantId,
+        orderId: refundOrder.orderId,
+        reason: cleanReason,
+        deductMinutes: refundDeductMinutes,
+        actorUid: user.uid,
+        actorEmail: user.email,
+      });
+      setRefundOrder(null);
+      setRefundReason('');
+      setReloadNonce((n) => n + 1);
+    } catch (err) {
+      setRefundError(
+        err instanceof Error ? err.message : 'রিফান্ড সম্পন্ন করা যায়নি। আবার চেষ্টা করুন।',
+      );
+    } finally {
+      setSubmittingRefund(false);
+    }
+  };
+
   const handleManualBalanceAdjust = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedAdjustTenant || !user?.uid || !user?.email) return;
@@ -370,12 +436,12 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
     setAdjustSuccess(null);
 
     if (parsedAdjustMinutes <= 0) {
-      setAdjustError('সঠিক মিনিটের সংখ্যা (1 বা তার বেশি) লিখুন।');
+      setAdjustError('সঠিক মিনিটের সংখ্যা (১ বা তার বেশি) লিখুন।');
       return;
     }
     if (adjustMode === 'deduct' && parsedAdjustMinutes > currentTenantBalance) {
       setAdjustError(
-        `বর্তমান ব্যালান্সের (${formatEnNumber(currentTenantBalance)} মিনিট) চেয়ে বেশি কর্তন করা যাবে না।`,
+        `বর্তমান ব্যালান্সের (${formatBnNumber(currentTenantBalance)} মিনিট) চেয়ে বেশি কর্তন করা যাবে না।`,
       );
       return;
     }
@@ -397,7 +463,7 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
       setAdjustMinutes('');
       setAdjustReason('');
       setAdjustSuccess(
-        `ম্যানুয়াল আপডেট সম্পন্ন: ${selectedAdjustTenant.businessName} (${formatEnNumber(res.balanceBefore)} → ${formatEnNumber(res.balanceAfter)} মিনিট)`,
+        `ম্যানুয়াল আপডেট সম্পন্ন: ${selectedAdjustTenant.businessName} (${formatBnNumber(res.balanceBefore)} → ${formatBnNumber(res.balanceAfter)} মিনিট)`,
       );
     } catch (err) {
       setAdjustError(
@@ -409,12 +475,12 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
   };
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] tabular-nums">
-            মোট অর্ডার: {formatEnNumber(orders.length)}টি · অপেক্ষমাণ: {formatEnNumber(statusCounts.pending)}টি
+          <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] xona-digits tabular-nums">
+            মোট অর্ডার: {formatBnNumber(orders.length)}টি · অপেক্ষমাণ: {formatBnNumber(statusCounts.pending)}টি · রিফান্ড: {formatBnNumber(statusCounts.refunded)}টি
           </p>
           <h1 className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
             রিচার্জ অর্ডার ও মিনিট নিয়ন্ত্রণ
@@ -434,6 +500,87 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
             className="xona-input pl-10 py-2.5 text-sm"
           />
         </div>
+      </div>
+
+      {/* Revenue Summary Strip (A4) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="xona-glass p-4">
+          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] inline-flex items-center gap-1.5">
+            <Banknote className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
+            <span>নিট আয়</span>
+          </p>
+          <p className="mt-1 font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits tabular-nums">
+            {formatBnBdt(revenueSummary.netRevenueBdt)}
+          </p>
+          <p className="mt-0.5 text-[11px] text-[#2FBF71] font-semibold xona-digits">
+            অনুমোদিত: {formatBnNumber(revenueSummary.creditedOrdersCount)}টি অর্ডার
+          </p>
+        </div>
+
+        <div className="xona-glass p-4">
+          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] inline-flex items-center gap-1.5">
+            <Wallet className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
+            <span>বিক্রিত মিনিট</span>
+          </p>
+          <p className="mt-1 font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits tabular-nums">
+            {formatBnNumber(revenueSummary.minutesSoldTotal)} মি.
+          </p>
+          <p className="mt-0.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+            অটো: {formatBnNumber(revenueSummary.paidOrdersCount)} · ম্যানুয়াল: {formatBnNumber(revenueSummary.manualApprovedCount)}
+          </p>
+        </div>
+
+        <div className="xona-glass p-4">
+          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] inline-flex items-center gap-1.5">
+            <Clock className="h-3.5 w-3.5 text-[#E9A426]" />
+            <span>অপেক্ষমাণ অর্ডার</span>
+          </p>
+          <p className="mt-1 font-serif-bn text-2xl font-bold text-[#E9A426] xona-digits tabular-nums">
+            {formatBnBdt(revenueSummary.pendingAmountBdt)}
+          </p>
+          <p className="mt-0.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+            {formatBnNumber(revenueSummary.pendingOrdersCount)}টি যাচাই বাকি
+          </p>
+        </div>
+
+        <div className="xona-glass p-4">
+          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] inline-flex items-center gap-1.5">
+            <RotateCcw className="h-3.5 w-3.5 text-[#E4572E]" />
+            <span>রিফান্ড হিসাব</span>
+          </p>
+          <p className="mt-1 font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits tabular-nums">
+            {formatBnBdt(revenueSummary.refundedRevenueBdt)}
+          </p>
+          <p className="mt-0.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+            {formatBnNumber(revenueSummary.refundedOrdersCount)}টি · কর্তিত {formatBnNumber(revenueSummary.minutesRefundedTotal)} মি.
+          </p>
+        </div>
+      </div>
+
+      {/* Canonical Active Packages Persistence Verification Bar */}
+      <div className="rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.05] dark:bg-[#0A2E27]/65 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2 min-w-0">
+          <Layers className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426] shrink-0" />
+          <p className="text-[#2C4E47] dark:text-[#B9CFC9] xona-digits">
+            ক্যানোনিকাল <span className="font-mono">plans</span> কালেকশনে সক্রিয় প্যাকেজ:{' '}
+            <strong className="text-[#06231E] dark:text-[#FAF6F0]">
+              {plansLoaded ? `${formatBnNumber(activePlans.length)}টি` : 'যাচাই হচ্ছে...'}
+            </strong>
+            {plansLoaded && activePlans.length > 0
+              ? ` (${activePlans.map((p) => `${p.name} ${formatBnBdt(p.priceBdt)}`).join(' · ')})`
+              : ''}
+          </p>
+        </div>
+        {onNavigateTab && (
+          <button
+            type="button"
+            onClick={() => onNavigateTab('plans')}
+            className="inline-flex items-center gap-1 font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer shrink-0"
+          >
+            <span>প্ল্যান এডিটর</span>
+            <ArrowUpRight className="h-3.5 w-3.5" />
+          </button>
+        )}
       </div>
 
       {/* Top Layout: Orders Room (8 cols) + Manual Minute Adjustment Studio (4 cols) */}
@@ -456,8 +603,8 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
                   }`}
                 >
                   <span>{flt.label}</span>
-                  <span className="font-mono text-[11px] opacity-80 tabular-nums">
-                    ({formatEnNumber(statusCounts[flt.id])})
+                  <span className="text-[11px] opacity-80 xona-digits tabular-nums">
+                    ({formatBnNumber(statusCounts[flt.id])})
                   </span>
                 </button>
               );
@@ -471,10 +618,9 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
           )}
 
           {loadingOrders ? (
-            <div className="space-y-3">
-              <div className="h-32 rounded-[20px] bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
-              <div className="h-32 rounded-[20px] bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
-              <div className="h-32 rounded-[20px] bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+            <div className="xona-glass p-10 flex items-center justify-center gap-2.5 text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+              <Loader2 className="h-5 w-5 animate-spin text-[#0E6B5C] dark:text-[#E9A426]" />
+              <span>অর্ডার তালিকা লোড হচ্ছে...</span>
             </div>
           ) : filteredOrders.length === 0 ? (
             <div className="xona-glass p-10 text-center space-y-2.5">
@@ -531,8 +677,11 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
                             <span className={`h-2 w-2 rounded-full ${statusDotClass}`} />
                             <span>{meta.label}</span>
                           </span>
-                          {(ord.isManual || ord.status === 'manual-approved' || ord.status === 'rejected') && (
-                            <span className="font-mono text-[11px] font-semibold text-[#D99117] dark:text-[#E9A426] border border-[#E9A426]/40 rounded-md px-1.5 py-0.5">
+                          {(ord.isManual ||
+                            ord.status === 'manual-approved' ||
+                            ord.status === 'rejected' ||
+                            ord.status === 'refunded') && (
+                            <span className="text-[11px] font-semibold text-[#D99117] dark:text-[#E9A426] border border-[#E9A426]/40 rounded-md px-1.5 py-0.5">
                               ম্যানুয়াল
                             </span>
                           )}
@@ -548,31 +697,31 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
                         )}
                       </div>
 
-                      <div className="sm:text-right shrink-0 space-y-0.5 tabular-nums">
-                        <p className="font-mono text-xl font-extrabold text-[#06231E] dark:text-[#FAF6F0]">
-                          {formatBdt(ord.amountBdt)}
+                      <div className="sm:text-right shrink-0 space-y-0.5 xona-digits tabular-nums">
+                        <p className="text-xl font-extrabold text-[#06231E] dark:text-[#FAF6F0]">
+                          {formatBnBdt(ord.amountBdt)}
                         </p>
-                        <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] font-mono">
-                          {ord.planSnapshot.name} · {formatEnNumber(ord.planSnapshot.totalMinutes)} মিনিট
+                        <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                          {ord.planSnapshot.name} · {formatBnNumber(ord.planSnapshot.totalMinutes)} মিনিট
                         </p>
                       </div>
                     </div>
 
                     {/* Metadata line */}
                     <div className="pt-3 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-[#355952] dark:text-[#B9CFC9]">
-                      <div className="space-y-1">
-                        <p>
-                          অর্ডার সময়: <span className="font-mono">{formatEnDateTime(ord.createdAt)}</span>
-                        </p>
-                        {ord.paidAt && (
-                          <p>
-                            পরিশোধের সময়: <span className="font-mono">{formatEnDateTime(ord.paidAt)}</span>
+                      <div className="space-y-1 xona-digits">
+                        <p>অর্ডার সময়: {formatBnDateTime(ord.createdAt)}</p>
+                        {ord.paidAt && <p>পরিশোধের সময়: {formatBnDateTime(ord.paidAt)}</p>}
+                        {ord.refundedAt && (
+                          <p className="text-[#E4572E] font-semibold">
+                            রিফান্ডের সময়: {formatBnDateTime(ord.refundedAt)}
+                            {(ord.refundedMinutes ?? 0) > 0
+                              ? ` (কর্তিত ${formatBnNumber(ord.refundedMinutes ?? 0)} মি.)`
+                              : ''}
                           </p>
                         )}
-                        {ord.expiresAt && (
-                          <p>
-                            মেয়াদ শেষ: <span className="font-mono">{formatEnDateTime(ord.expiresAt)}</span>
-                          </p>
+                        {ord.expiresAt && ord.status === 'pending' && (
+                          <p>মেয়াদ শেষ: {formatBnDateTime(ord.expiresAt)}</p>
                         )}
                       </div>
 
@@ -590,7 +739,10 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
                         )}
                         {ord.manualNote && (
                           <p>
-                            ম্যানুয়াল নোট: <strong className="text-[#06231E] dark:text-[#FAF6F0]">{ord.manualNote}</strong>
+                            অ্যাডমিন নোট:{' '}
+                            <strong className="text-[#06231E] dark:text-[#FAF6F0]">
+                              {ord.manualNote}
+                            </strong>
                           </p>
                         )}
                       </div>
@@ -610,10 +762,26 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
                         <button
                           type="button"
                           onClick={() => openReviewModal(ord, 'approve')}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#0E6B5C] text-[#FAF6F0] px-4 py-2 text-xs font-semibold hover:brightness-110 transition-all cursor-pointer"
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#0E6B5C] text-[#FAF6F0] px-4 py-2 text-xs font-semibold hover:brightness-110 transition-all cursor-pointer xona-digits"
                         >
                           <CheckCircle2 className="h-3.5 w-3.5 text-[#E9A426]" strokeWidth={2} />
-                          <span>ম্যানুয়াল অনুমোদন ({formatEnNumber(ord.planSnapshot.totalMinutes)} মিনিট)</span>
+                          <span>
+                            ম্যানুয়াল অনুমোদন ({formatBnNumber(ord.planSnapshot.totalMinutes)} মিনিট)
+                          </span>
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Paid / Approved Refund Action */}
+                    {(ord.status === 'paid' || ord.status === 'manual-approved') && (
+                      <div className="pt-2 flex flex-wrap items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openRefundModal(ord)}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-[#E4572E]/35 px-3.5 py-2 text-xs font-semibold text-[#E4572E] hover:bg-[#E4572E]/10 transition-colors cursor-pointer"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" strokeWidth={2} />
+                          <span>রিফান্ড প্রক্রিয়া</span>
                         </button>
                       </div>
                     )}
@@ -666,7 +834,7 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
                   >
                     {tenants.map((t) => (
                       <option key={t.tenantId} value={t.tenantId}>
-                        {t.businessName} ({formatEnNumber(t.minutesBalance)} মিনিট)
+                        {t.businessName} ({formatBnNumber(t.minutesBalance)} মিনিট)
                       </option>
                     ))}
                   </select>
@@ -675,8 +843,8 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
                 {selectedAdjustTenant && (
                   <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.05] dark:bg-[#06231E]/65 px-4 py-3 flex items-center justify-between text-xs">
                     <span className="text-[#4C7169] dark:text-[#B9CFC9]">বর্তমান ব্যালান্স</span>
-                    <span className="font-mono text-base font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
-                      {formatEnNumber(currentTenantBalance)} মিনিট
+                    <span className="text-base font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits tabular-nums">
+                      {formatBnNumber(currentTenantBalance)} মিনিট
                     </span>
                   </div>
                 )}
@@ -749,13 +917,13 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
                   <div className="rounded-xl border border-[#E9A426]/30 bg-[#E9A426]/[0.08] px-3.5 py-2.5 text-xs flex items-center justify-between">
                     <span className="text-[#4C7169] dark:text-[#B9CFC9]">পরিবর্তন পর ব্যালান্স:</span>
                     <span
-                      className={`font-mono font-bold tabular-nums ${
+                      className={`font-bold xona-digits tabular-nums ${
                         previewAfterBalance < 0
                           ? 'text-[#E4572E]'
                           : 'text-[#06231E] dark:text-[#FAF6F0]'
                       }`}
                     >
-                      {formatEnNumber(currentTenantBalance)} → {formatEnNumber(previewAfterBalance)} মিনিট
+                      {formatBnNumber(currentTenantBalance)} → {formatBnNumber(previewAfterBalance)} মিনিট
                     </span>
                   </div>
                 )}
@@ -811,15 +979,15 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
               </p>
             </div>
           </div>
-          <span className="font-mono text-xs text-[#4C7169] dark:text-[#B9CFC9] tabular-nums">
-            সর্বশেষ {formatEnNumber(audits.length)}টি রেকর্ড
+          <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits tabular-nums">
+            সর্বশেষ {formatBnNumber(audits.length)}টি রেকর্ড
           </span>
         </div>
 
         {loadingAudits ? (
-          <div className="space-y-2.5">
-            <div className="h-16 rounded-xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
-            <div className="h-16 rounded-xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+          <div className="py-8 flex items-center justify-center gap-2 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            <span>অডিট লগ লোড হচ্ছে...</span>
           </div>
         ) : audits.length === 0 ? (
           <div className="py-8 text-center text-sm text-[#4C7169] dark:text-[#B9CFC9]">
@@ -836,7 +1004,7 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
                 >
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="font-mono text-[11px] font-semibold text-[#D99117] dark:text-[#E9A426] border border-[#E9A426]/40 rounded-md px-1.5 py-0.5">
+                      <span className="text-[11px] font-semibold text-[#D99117] dark:text-[#E9A426] border border-[#E9A426]/40 rounded-md px-1.5 py-0.5">
                         ম্যানুয়াল
                       </span>
                       <span className="font-semibold text-[#06231E] dark:text-[#FAF6F0]">
@@ -864,14 +1032,14 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
                         <UserCheck className="h-3.5 w-3.5" strokeWidth={1.8} />
                         <span>{item.actorEmail}</span>
                       </span>
-                      <span className="inline-flex items-center gap-1 font-mono">
+                      <span className="inline-flex items-center gap-1 xona-digits">
                         <Clock className="h-3.5 w-3.5" strokeWidth={1.8} />
-                        <span>{formatEnDateTime(item.createdAt)}</span>
+                        <span>{formatBnDateTime(item.createdAt)}</span>
                       </span>
                     </div>
                   </div>
 
-                  <div className="md:text-right shrink-0 font-mono tabular-nums space-y-0.5">
+                  <div className="md:text-right shrink-0 xona-digits tabular-nums space-y-0.5">
                     <p
                       className={`text-sm font-bold ${
                         item.deltaMinutes > 0
@@ -882,13 +1050,13 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
                       }`}
                     >
                       {item.deltaMinutes > 0
-                        ? `+${formatEnNumber(item.deltaMinutes)} মিনিট`
+                        ? `+${formatBnNumber(item.deltaMinutes)} মিনিট`
                         : item.deltaMinutes < 0
-                          ? `${formatEnNumber(item.deltaMinutes)} মিনিট`
-                          : '0 মিনিট'}
+                          ? `${formatBnNumber(item.deltaMinutes)} মিনিট`
+                          : '০ মিনিট'}
                     </p>
                     <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                      {formatEnNumber(item.balanceBefore)} → {formatEnNumber(item.balanceAfter)} মিনিট
+                      {formatBnNumber(item.balanceBefore)} → {formatBnNumber(item.balanceAfter)} মিনিট
                     </p>
                   </div>
                 </div>
@@ -935,9 +1103,9 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
               <p className="font-semibold text-[#06231E] dark:text-[#FAF6F0]">
                 {reviewAction.order.tenantName || tenantMap.get(reviewAction.order.tenantId)?.businessName || 'ব্যবসা'}
               </p>
-              <p className="font-mono text-[#355952] dark:text-[#B9CFC9]">
-                {reviewAction.order.planSnapshot.name} · {formatBdt(reviewAction.order.amountBdt)} ·{' '}
-                {formatEnNumber(reviewAction.order.planSnapshot.totalMinutes)} মিনিট
+              <p className="text-[#355952] dark:text-[#B9CFC9] xona-digits">
+                {reviewAction.order.planSnapshot.name} · {formatBnBdt(reviewAction.order.amountBdt)} ·{' '}
+                {formatBnNumber(reviewAction.order.planSnapshot.totalMinutes)} মিনিট
               </p>
               {reviewAction.order.tenantTrxNote && (
                 <p className="font-mono text-[#0E6B5C] dark:text-[#E9A426]">
@@ -951,10 +1119,10 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
                 <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" strokeWidth={1.9} />
                 <span>
                   অনুমোদন করলে সাথে সাথে ব্যবসার ব্যালান্সে{' '}
-                  <strong className="font-mono">
-                    {formatEnNumber(reviewAction.order.planSnapshot.totalMinutes)} মিনিট
+                  <strong className="xona-digits">
+                    {formatBnNumber(reviewAction.order.planSnapshot.totalMinutes)} মিনিট
                   </strong>{' '}
-                  যোগ হবে এবং অডিট লগ তৈরি হবে।
+                  একবারই ক্রেডিট হবে (ডুপ্লিকেট-নিরাপদ) এবং অডিট লগ তৈরি হবে।
                 </span>
               </div>
             )}
@@ -1019,6 +1187,119 @@ export function AdminBillingOrdersView({ tenants }: AdminBillingOrdersViewProps)
                   <>
                     <XCircle className="h-3.5 w-3.5" strokeWidth={2} />
                     <span>নিশ্চিত প্রত্যাখ্যান</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Paid / Approved Order Refund Modal (Idempotent Transaction) */}
+      {refundOrder && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#06231E]/75 backdrop-blur-sm p-4"
+          onClick={() => !submittingRefund && setRefundOrder(null)}
+        >
+          <form
+            onSubmit={handleConfirmRefund}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-[22px] border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/16 bg-[#FAF6F0] dark:bg-[#0A2E27] p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="font-mono text-xs font-bold text-[#E4572E]">
+                  {refundOrder.orderId} · রিফান্ড নিশ্চিতকরণ
+                </span>
+                <h3 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  অর্ডার রিফান্ড করুন
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={submittingRefund}
+                onClick={() => setRefundOrder(null)}
+                aria-label="বন্ধ করুন"
+                className="rounded-full p-1.5 text-[#4C7169] hover:bg-[#0E6B5C]/10 dark:text-[#B9CFC9] cursor-pointer"
+              >
+                <X className="h-4 w-4" strokeWidth={2} />
+              </button>
+            </div>
+
+            <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.05] dark:bg-[#06231E]/65 p-3.5 text-xs space-y-1">
+              <p className="font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                {refundOrder.tenantName ||
+                  tenantMap.get(refundOrder.tenantId)?.businessName ||
+                  'ব্যবসা'}
+              </p>
+              <p className="text-[#355952] dark:text-[#B9CFC9] xona-digits">
+                {refundOrder.planSnapshot.name} · {formatBnBdt(refundOrder.amountBdt)} · ক্রেডিট:{' '}
+                {formatBnNumber(
+                  refundOrder.creditedMinutes || refundOrder.planSnapshot.totalMinutes,
+                )}{' '}
+                মিনিট
+              </p>
+            </div>
+
+            <label className="flex items-start gap-2.5 rounded-xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 p-3 text-xs cursor-pointer">
+              <input
+                type="checkbox"
+                checked={refundDeductMinutes}
+                onChange={(e) => setRefundDeductMinutes(e.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-[#E4572E] cursor-pointer shrink-0"
+              />
+              <span className="text-[#274640] dark:text-[#FAF6F0]">
+                অব্যবহৃত মিনিট কাস্টমারের ব্যালান্স থেকে সমন্বয়/কর্তন করুন (ব্যালান্স কখনো ০-এর নিচে যাবে না)
+              </span>
+            </label>
+
+            <div>
+              <label
+                htmlFor="manual-refund-reason"
+                className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+              >
+                রিফান্ডের কারণ (অডিট লগে সংরক্ষিত হবে) *
+              </label>
+              <textarea
+                id="manual-refund-reason"
+                rows={3}
+                maxLength={500}
+                value={refundReason}
+                onChange={(e) => setRefundReason(e.target.value)}
+                placeholder="যেমন: কাস্টমারের অনুরোধে বিকাশে সম্পূর্ণ টাকা ফেরত দেওয়া হয়েছে"
+                className="xona-input text-sm resize-none"
+              />
+            </div>
+
+            {refundError && (
+              <p className="text-xs text-[#E4572E]" role="alert">
+                {refundError}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={submittingRefund}
+                onClick={() => setRefundOrder(null)}
+                className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="submit"
+                disabled={submittingRefund}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#E4572E] text-white px-5 py-2 text-xs font-bold hover:brightness-110 cursor-pointer disabled:opacity-60"
+              >
+                {submittingRefund ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
+                    <span>রিফান্ড হচ্ছে...</span>
+                  </>
+                ) : (
+                  <>
+                    <RotateCcw className="h-3.5 w-3.5" strokeWidth={2} />
+                    <span>রিফান্ড নিশ্চিত করুন</span>
                   </>
                 )}
               </button>

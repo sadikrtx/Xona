@@ -20,7 +20,7 @@ export const DEFAULT_LAUNCH_SETTINGS: LaunchSettings = {
   demoCapMinutes: 2,
   demoTenantId: '',
   demoWidgetKey: '',
-  trialMinutes: 5,
+  trialMinutes: 30,
   announcementActive: false,
   announcementText: '',
   maintenanceMode: false,
@@ -114,7 +114,7 @@ export function mergeLaunchSettings(raw?: Partial<LaunchSettings> | null): Launc
     demoTenantId: typeof raw.demoTenantId === 'string' ? raw.demoTenantId.trim() : '',
     demoWidgetKey: typeof raw.demoWidgetKey === 'string' ? raw.demoWidgetKey.trim() : '',
     trialMinutes:
-      Number.isFinite(trial) && trial >= 0 && trial <= 60 ? Math.round(trial) : 5,
+      Number.isFinite(trial) && trial >= 0 && trial <= 60 ? Math.round(trial) : 30,
     announcementActive: raw.announcementActive === true,
     announcementText: typeof raw.announcementText === 'string' ? raw.announcementText.trim() : '',
     maintenanceMode: raw.maintenanceMode === true,

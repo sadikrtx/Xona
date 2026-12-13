@@ -5,6 +5,7 @@ import {
   Check,
   Clock,
   Copy,
+  Crown,
   Download,
   Eye,
   Loader2,
@@ -13,6 +14,7 @@ import {
   PhoneIncoming,
   QrCode,
   Radio,
+  RefreshCw,
   Smartphone,
   Trash2,
   Unlink,
@@ -22,6 +24,7 @@ import {
   Users,
 } from 'lucide-react';
 import {
+  Timestamp,
   addDoc,
   collection,
   doc,
@@ -37,14 +40,18 @@ import { db } from '../../lib/firebase';
 import { evaluateOfficeHours } from '../../lib/handoffUtils';
 import {
   buildInviteUrl,
+  buildSmsShareUrl,
   buildWhatsAppShareUrl,
   ensureOwnerStaffRecord,
+  generateSecureToken,
   getEffectivePresence,
   getStaffInitials,
   getStaffMobileAppStatus,
+  getTimestampMs,
 } from '../../lib/staffUtils';
 import {
   formatBanglaDate,
+  toBanglaNumber,
   type StaffInviteRecord,
   type StaffMemberRecord,
   type TenantRecord,
@@ -77,9 +84,39 @@ export function StaffBoardTabView({
   const [confirmRemoveDeviceUid, setConfirmRemoveDeviceUid] = useState<string | null>(null);
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const [sendingTestRing, setSendingTestRing] = useState(false);
+  const [resendingInviteId, setResendingInviteId] = useState<string | null>(null);
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [invitePhoneMap, setInvitePhoneMap] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (!tenantId || typeof window === 'undefined') return;
+    try {
+      const raw = window.localStorage.getItem(`xona_invite_phones_${tenantId}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          setInvitePhoneMap(parsed as Record<string, string>);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [tenantId]);
+
+  const rememberInvitePhone = (inviteId: string, phone: string) => {
+    if (!tenantId || !phone) return;
+    setInvitePhoneMap((prev) => {
+      const next = { ...prev, [inviteId]: phone };
+      try {
+        window.localStorage.setItem(`xona_invite_phones_${tenantId}`, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -153,39 +190,49 @@ export function StaffBoardTabView({
     [staffList],
   );
 
-  const { onlineMembers, offlineMembers, ringGroupMembers } = useMemo(() => {
+  const ownerMember = useMemo(
+    () => sortedStaff.find((s) => s.role === 'owner') ?? null,
+    [sortedStaff],
+  );
+
+  const teamStaff = useMemo(
+    () => sortedStaff.filter((s) => s.role !== 'owner'),
+    [sortedStaff],
+  );
+
+  const { onlineStaff, offlineStaff, ringGroupMembers } = useMemo(() => {
     const online: StaffMemberRecord[] = [];
     const offline: StaffMemberRecord[] = [];
     const ringMembers: StaffMemberRecord[] = [];
 
     for (const member of sortedStaff) {
+      if (member.active && member.ringGroup) {
+        ringMembers.push(member);
+      }
+    }
+
+    for (const member of teamStaff) {
       const presence = getEffectivePresence(member, nowTick);
       if (presence.isOnline) {
         online.push(member);
       } else {
         offline.push(member);
       }
-      if (member.active && member.ringGroup) {
-        ringMembers.push(member);
-      }
     }
 
     return {
-      onlineMembers: online,
-      offlineMembers: offline,
+      onlineStaff: online,
+      offlineStaff: offline,
       ringGroupMembers: ringMembers,
     };
-  }, [nowTick, sortedStaff]);
+  }, [nowTick, sortedStaff, teamStaff]);
 
-  const pendingInvites = useMemo(
-    () => invites.filter((inv) => inv.status === 'pending'),
+  const visibleInvites = useMemo(
+    () => invites.filter((inv) => inv.status !== 'revoked').slice(0, 12),
     [invites],
   );
 
-  const hasAddedStaff = useMemo(
-    () => sortedStaff.some((s) => s.role === 'staff'),
-    [sortedStaff],
-  );
+  const hasAddedStaff = teamStaff.length > 0;
 
   const officeStatus = useMemo(
     () => evaluateOfficeHours(tenant?.officeHours, new Date(nowTick)),
@@ -279,6 +326,68 @@ export function StaffBoardTabView({
     }
   };
 
+  const handleResendInvite = async (invite: StaffInviteRecord) => {
+    if (!isOwner || !tenantId || resendingInviteId) return;
+    setResendingInviteId(invite.id);
+    try {
+      const newToken = generateSecureToken(28);
+      const newInviteId = `inv_${newToken.slice(0, 20)}`;
+      const newExpiresAt = Timestamp.fromDate(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000));
+
+      const batch = writeBatch(db);
+      if (invite.status === 'pending') {
+        batch.update(doc(db, 'tenants', tenantId, 'staffInvites', invite.id), {
+          status: 'revoked',
+        });
+        batch.update(doc(db, 'publicInvites', invite.token), {
+          status: 'revoked',
+        });
+      }
+      batch.set(doc(db, 'tenants', tenantId, 'staffInvites', newInviteId), {
+        email: invite.email.trim().toLowerCase(),
+        name: invite.name.trim().slice(0, 100),
+        extension: invite.extension,
+        token: newToken,
+        status: 'pending',
+        expiresAt: newExpiresAt,
+        createdAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'publicInvites', newToken), {
+        token: newToken,
+        tenantId,
+        inviteId: newInviteId,
+        businessName: (tenant?.businessName || 'Xona').trim().slice(0, 120),
+        inviteeName: invite.name.trim().slice(0, 100),
+        inviteeEmail: invite.email.trim().toLowerCase(),
+        extension: invite.extension,
+        status: 'pending',
+        expiresAt: newExpiresAt,
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+
+      const oldPhone = invitePhoneMap[invite.id];
+      if (oldPhone) {
+        rememberInvitePhone(newInviteId, oldPhone);
+      }
+
+      const freshUrl = buildInviteUrl(window.location.origin, newToken);
+      try {
+        await navigator.clipboard.writeText(freshUrl);
+        setCopiedToken(newToken);
+        window.setTimeout(() => setCopiedToken(null), 2200);
+      } catch {
+        // ignore clipboard failure
+      }
+      showToast('নতুন ৭ দিনের মেয়াদসহ আমন্ত্রণ পুনরায় তৈরি ও কপি হয়েছে');
+    } catch (err) {
+      console.error('Could not resend invite:', err);
+      showToast('আমন্ত্রণ পুনরায় তৈরি করা যায়নি। আবার চেষ্টা করুন।');
+    } finally {
+      setResendingInviteId(null);
+    }
+  };
+
   const handleCopyInviteLink = async (token: string) => {
     const url = buildInviteUrl(window.location.origin, token);
     try {
@@ -365,7 +474,7 @@ export function StaffBoardTabView({
           </div>
 
           <span className="rounded-full bg-[#E9A426] text-[#06231E] px-2.5 py-1 text-xs font-extrabold tabular-nums shrink-0 shadow-[0_6px_16px_-6px_rgba(233,164,38,0.8)]">
-            {member.extension}
+            {toBanglaNumber(member.extension)}
           </span>
         </div>
 
@@ -587,9 +696,14 @@ export function StaffBoardTabView({
             <>
               <button
                 type="button"
-                disabled={sendingTestRing}
+                disabled={sendingTestRing || !hasAddedStaff}
+                title={
+                  !hasAddedStaff
+                    ? 'টেস্ট রিং পাঠাতে আগে কমপক্ষে ১ জন স্টাফ যোগ করুন।'
+                    : undefined
+                }
                 onClick={() => void handleSendTestRing()}
-                className="xona-btn-secondary px-4 py-2.5 text-xs sm:text-sm cursor-pointer disabled:opacity-55"
+                className="xona-btn-secondary px-4 py-2.5 text-xs sm:text-sm cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 {sendingTestRing ? (
                   <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
@@ -617,13 +731,28 @@ export function StaffBoardTabView({
         </div>
       </header>
 
+      {isOwner && !loadingStaff && !hasAddedStaff && (
+        <div className="rounded-2xl border border-[#E9A426]/40 bg-[#E9A426]/10 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#8F5F09] dark:text-[#FFE09A]">
+          <span>
+            স্টাফ সংখ্যা ০ — টেস্ট রিং পাঠাতে আগে কমপক্ষে ১ জন স্টাফ যোগ করুন।
+          </span>
+          <button
+            type="button"
+            onClick={() => setInviteSheetOpen(true)}
+            className="font-bold underline cursor-pointer"
+          >
+            এখনই স্টাফ যোগ করুন
+          </button>
+        </div>
+      )}
+
       {/* RING-GROUP LANE */}
       <section className="xona-glass p-4 sm:p-5 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2.5">
             <Radio className="h-4 w-4 text-[#E9A426]" strokeWidth={2} />
             <h2 className="font-serif-bn text-base sm:text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              রিং গ্রুপ লেন ({ringGroupMembers.length})
+              রিং গ্রুপ লেন ({toBanglaNumber(ringGroupMembers.length)})
             </h2>
             <span
               className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
@@ -666,7 +795,7 @@ export function StaffBoardTabView({
                       {m.name}
                     </p>
                     <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] whitespace-nowrap">
-                      Ext {m.extension} · {p.label}
+                      Ext {toBanglaNumber(m.extension)} · {p.label}
                     </p>
                   </div>
                 </div>
@@ -676,96 +805,166 @@ export function StaffBoardTabView({
         )}
       </section>
 
-      {/* PENDING INVITES STRIP (Owner only) */}
-      {isOwner && pendingInvites.length > 0 && (
+      {/* INVITES STRIP WITH STATUS & RESEND (Owner only) */}
+      {isOwner && visibleInvites.length > 0 && (
         <section className="space-y-3">
-          <h2 className="font-serif-bn text-base font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            অপেক্ষমাণ আমন্ত্রণ ({pendingInvites.length})
+          <h2 className="font-serif-bn text-base font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+            স্টাফ আমন্ত্রণ ({toBanglaNumber(visibleInvites.length)})
           </h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {pendingInvites.map((inv) => {
+            {visibleInvites.map((inv) => {
               const url = buildInviteUrl(
                 typeof window !== 'undefined' ? window.location.origin : '',
                 inv.token,
               );
               const isCopied = copiedToken === inv.token;
+              const isResending = resendingInviteId === inv.id;
+              const expiresMs = getTimestampMs(inv.expiresAt);
+              const isExpired = inv.status === 'pending' && expiresMs > 0 && expiresMs < nowTick;
+              const savedPhone = invitePhoneMap[inv.id];
+
+              const statusBadge =
+                inv.status === 'accepted'
+                  ? {
+                      label: 'গৃহীত',
+                      cls: 'bg-[#2FBF71]/16 text-[#197B47] dark:text-[#7CE8AB]',
+                    }
+                  : isExpired
+                    ? {
+                        label: 'মেয়াদ শেষ',
+                        cls: 'bg-[#E4572E]/15 text-[#B53714] dark:text-[#FF9E82]',
+                      }
+                    : {
+                        label: 'অপেক্ষমাণ',
+                        cls: 'bg-[#E9A426]/18 text-[#9A650B] dark:text-[#F6CB73]',
+                      };
+
               return (
                 <div
                   key={inv.id}
-                  className="xona-glass px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  className="xona-glass px-4 py-3.5 flex flex-col gap-3"
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0] truncate">
-                        {inv.name}
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0] truncate">
+                          {inv.name}
+                        </p>
+                        <span className="rounded-full bg-[#E9A426] text-[#06231E] px-2 py-0.5 text-[11px] font-bold xona-digits shrink-0">
+                          Ext {toBanglaNumber(inv.extension)}
+                        </span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[11px] font-semibold shrink-0 ${statusBadge.cls}`}
+                        >
+                          {statusBadge.label}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] truncate mt-0.5">
+                        {inv.email}
+                        {savedPhone ? ` · ${toBanglaNumber(savedPhone)}` : ''}
                       </p>
-                      <span className="rounded-full bg-[#E9A426] text-[#06231E] px-2 py-0.5 text-[11px] font-bold tabular-nums shrink-0">
-                        Ext {inv.extension}
-                      </span>
+                      <p className="mt-0.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]/80 xona-digits">
+                        {inv.status === 'accepted'
+                          ? `যোগদান: ${formatBanglaDate(inv.acceptedAt)}`
+                          : `মেয়াদ: ${formatBanglaDate(inv.expiresAt)}`}
+                      </p>
                     </div>
-                    <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] truncate">
-                      {inv.email}
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]/80">
-                      মেয়াদ: {formatBanglaDate(inv.expiresAt)}
-                    </p>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setAppQrTarget({
-                          mode: 'invite',
-                          name: inv.name,
-                          email: inv.email,
-                          extension: inv.extension,
-                          inviteToken: inv.token,
-                        })
-                      }
-                      aria-label="অ্যাপ QR কোড"
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#0E6B5C]/22 dark:border-[#FAF6F0]/18 text-[#0E6B5C] dark:text-[#E9A426] hover:border-[#E9A426] cursor-pointer"
-                    >
-                      <QrCode className="h-3.5 w-3.5" strokeWidth={2} />
-                    </button>
+                  {inv.status === 'pending' && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
+                      <button
+                        type="button"
+                        disabled={isResending}
+                        onClick={() => void handleResendInvite(inv)}
+                        className="inline-flex items-center gap-1 rounded-full border border-[#E9A426]/45 bg-[#E9A426]/12 px-3 py-1.5 text-xs font-semibold text-[#8A5A06] dark:text-[#F6CB73] hover:bg-[#E9A426]/20 cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`h-3 w-3 ${isResending ? 'animate-spin' : ''}`}
+                          strokeWidth={2.2}
+                        />
+                        <span>{isResending ? 'পাঠানো হচ্ছে...' : 'পুনরায় পাঠান'}</span>
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyInviteLink(inv.token)}
-                      className="inline-flex items-center gap-1 rounded-full border border-[#0E6B5C]/22 dark:border-[#FAF6F0]/18 px-3 py-1.5 text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0] hover:border-[#E9A426] cursor-pointer"
-                    >
-                      {isCopied ? (
-                        <Check className="h-3.5 w-3.5 text-[#2FBF71]" strokeWidth={2.2} />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" strokeWidth={1.9} />
+                      {!isExpired && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyInviteLink(inv.token)}
+                            className="inline-flex items-center gap-1 rounded-full border border-[#0E6B5C]/22 dark:border-[#FAF6F0]/18 px-3 py-1.5 text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0] hover:border-[#E9A426] cursor-pointer"
+                          >
+                            {isCopied ? (
+                              <Check className="h-3.5 w-3.5 text-[#2FBF71]" strokeWidth={2.2} />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" strokeWidth={1.9} />
+                            )}
+                            <span>{isCopied ? 'কপি হয়েছে' : 'লিংক'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAppQrTarget({
+                                mode: 'invite',
+                                name: inv.name,
+                                email: inv.email,
+                                phone: savedPhone,
+                                extension: inv.extension,
+                                inviteToken: inv.token,
+                              })
+                            }
+                            aria-label="অ্যাপ QR কোড"
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#0E6B5C]/22 dark:border-[#FAF6F0]/18 text-[#0E6B5C] dark:text-[#E9A426] hover:border-[#E9A426] cursor-pointer"
+                          >
+                            <QrCode className="h-3.5 w-3.5" strokeWidth={2} />
+                          </button>
+
+                          <a
+                            href={buildWhatsAppShareUrl(
+                              tenant?.businessName || 'Xona',
+                              inv.name,
+                              inv.extension,
+                              url,
+                              savedPhone,
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label="WhatsApp-এ শেয়ার করুন"
+                            className="inline-flex items-center gap-1 rounded-full bg-[#2FBF71]/16 px-2.5 py-1.5 text-xs font-semibold text-[#1A7D48] dark:text-[#6EE7A8] hover:bg-[#2FBF71]/25 transition-colors"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" strokeWidth={2} />
+                            <span>WhatsApp</span>
+                          </a>
+
+                          {savedPhone && (
+                            <a
+                              href={buildSmsShareUrl(
+                                tenant?.businessName || 'Xona',
+                                inv.name,
+                                inv.extension,
+                                url,
+                                savedPhone,
+                              )}
+                              aria-label="SMS পাঠান"
+                              className="inline-flex items-center gap-1 rounded-full border border-[#0E6B5C]/22 dark:border-[#FAF6F0]/18 px-2.5 py-1.5 text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0]"
+                            >
+                              <Smartphone className="h-3.5 w-3.5" strokeWidth={2} />
+                              <span>SMS</span>
+                            </a>
+                          )}
+                        </>
                       )}
-                      <span>{isCopied ? 'কপি হয়েছে' : 'লিংক'}</span>
-                    </button>
 
-                    <a
-                      href={buildWhatsAppShareUrl(
-                        tenant?.businessName || 'Xona',
-                        inv.name,
-                        inv.extension,
-                        url,
-                      )}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label="WhatsApp-এ শেয়ার করুন"
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#2FBF71]/16 text-[#1A7D48] dark:text-[#6EE7A8] hover:bg-[#2FBF71]/25 transition-colors"
-                    >
-                      <MessageCircle className="h-4 w-4" strokeWidth={2} />
-                    </a>
-
-                    <button
-                      type="button"
-                      onClick={() => void handleRevokeInvite(inv)}
-                      aria-label="আমন্ত্রণ বাতিল করুন"
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#E4572E]/30 text-[#E4572E] hover:bg-[#E4572E]/10 cursor-pointer"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" strokeWidth={2} />
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleRevokeInvite(inv)}
+                        aria-label="আমন্ত্রণ বাতিল করুন"
+                        className="ml-auto inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#E4572E]/30 text-[#E4572E] hover:bg-[#E4572E]/10 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" strokeWidth={2} />
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -773,74 +972,36 @@ export function StaffBoardTabView({
         </section>
       )}
 
-      {/* PRESENCE BOARD BODY */}
+      {/* PRESENCE BOARD BODY: Owner Card Separated + Team Staff Section */}
       {loadingStaff ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          <div className="h-44 rounded-[20px] bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
-          <div className="h-44 rounded-[20px] bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+        <div className="xona-glass p-8 text-center">
+          <p className="text-sm font-medium text-[#355952] dark:text-[#B9CFC9]">
+            টিম ও স্টাফ তালিকা লোড হচ্ছে...
+          </p>
         </div>
       ) : (
         <div className="space-y-6">
-          {/* Online Section */}
-          <section className="space-y-3">
-            <div className="flex items-center gap-2.5">
-              <span className="h-2.5 w-2.5 rounded-full bg-[#2FBF71] shadow-[0_0_10px_#2FBF71]" />
-              <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                অনলাইন ({onlineMembers.length})
-              </h2>
-              <div className="h-[1px] flex-1 bg-gradient-to-r from-[#0E6B5C]/25 dark:from-[#FAF6F0]/14 to-transparent" />
-            </div>
-
-            {onlineMembers.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-[#0E6B5C]/20 dark:border-[#FAF6F0]/14 px-5 py-6 text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9]">
-                এই মুহূর্তে কোনো সদস্য অনলাইনে নেই।
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                {onlineMembers.map((member) => renderStaffCard(member))}
-              </div>
-            )}
-          </section>
-
-          {/* Offline Section (hidden cleanly if nobody is offline AND no added staff yet) */}
-          {offlineMembers.length > 0 && (
+          {/* Separated Owner Card */}
+          {ownerMember && (
             <section className="space-y-3">
-              <div className="flex items-center gap-2.5">
-                <span className="h-2.5 w-2.5 rounded-full bg-[#7D928C]" />
-                <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                  অফলাইন ({offlineMembers.length})
+              <div className="flex items-center gap-2">
+                <Crown className="h-4 w-4 text-[#E9A426]" strokeWidth={2} />
+                <h2 className="font-serif-bn text-base sm:text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  মালিক অ্যাকাউন্ট (প্রধান এক্সটেনশন)
                 </h2>
-                <div className="h-[1px] flex-1 bg-gradient-to-r from-[#0E6B5C]/20 dark:from-[#FAF6F0]/10 to-transparent" />
+                <div className="h-[1px] flex-1 bg-gradient-to-r from-[#E9A426]/35 to-transparent" />
               </div>
-
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                {offlineMembers.map((member) => renderStaffCard(member))}
+                {renderStaffCard(ownerMember)}
               </div>
             </section>
           )}
 
-          {/* FIRST-RUN EMPTY STATE WHEN ONLY OWNER EXISTS (Distinct greyed avatar-circle constellation scene) */}
-          {!hasAddedStaff && (
-            <section className="xona-glass px-5 py-9 sm:px-10 sm:py-12 text-center space-y-6">
-              <div className="flex items-center justify-center gap-3 sm:gap-5" aria-hidden="true">
-                {[101, 102, 103].map((ext, idx) => (
-                  <div
-                    key={ext}
-                    className={`relative flex flex-col items-center gap-2 ${
-                      idx === 1 ? 'scale-110' : 'opacity-65'
-                    }`}
-                  >
-                    <div className="h-14 w-14 sm:h-16 sm:w-16 rounded-full border-2 border-dashed border-[#0E6B5C]/30 dark:border-[#B9CFC9]/25 bg-[#0E6B5C]/[0.05] dark:bg-[#06231E]/60 flex items-center justify-center">
-                      <Users
-                        className="h-5 w-5 text-[#4C7169]/55 dark:text-[#B9CFC9]/45"
-                        strokeWidth={1.6}
-                      />
-                    </div>
-                    <span className="rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10 px-2 py-0.5 text-[10px] font-bold text-[#4C7169] dark:text-[#B9CFC9]/70 tabular-nums">
-                      {ext}
-                    </span>
-                  </div>
-                ))}
+          {/* Team Staff Section — Empty State ONLY when truly 0 non-owner staff */}
+          {!hasAddedStaff ? (
+            <section className="xona-glass px-5 py-9 sm:px-10 sm:py-12 text-center space-y-5">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/35 text-[#0E6B5C] dark:text-[#E9A426]">
+                <Users className="h-6 w-6" strokeWidth={1.8} />
               </div>
 
               <div className="max-w-md mx-auto space-y-2">
@@ -848,7 +1009,7 @@ export function StaffBoardTabView({
                   আপনার টিমে এখনো কোনো স্টাফ নেই
                 </h2>
                 <p className="text-xs sm:text-sm text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
-                  স্টাফ যোগ করলে প্রত্যেকের আলাদা এক্সটেনশন (101, 102...) তৈরি হবে, লাইভ উপস্থিতি দেখা যাবে এবং কাস্টমারের কল রিং গ্রুপে ভাগ করে দেওয়া যাবে।
+                  স্টাফ যোগ করলে প্রত্যেকের আলাদা এক্সটেনশন (১০১, ১০২...) তৈরি হবে, লাইভ উপস্থিতি দেখা যাবে এবং কাস্টমারের কল রিং গ্রুপে ভাগ করে দেওয়া যাবে।
                 </p>
               </div>
 
@@ -863,6 +1024,46 @@ export function StaffBoardTabView({
                 </button>
               )}
             </section>
+          ) : (
+            <div className="space-y-6">
+              {/* Online Team Staff */}
+              <section className="space-y-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="h-2.5 w-2.5 rounded-full bg-[#2FBF71] shadow-[0_0_10px_#2FBF71]" />
+                  <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+                    অনলাইন স্টাফ ({toBanglaNumber(onlineStaff.length)})
+                  </h2>
+                  <div className="h-[1px] flex-1 bg-gradient-to-r from-[#0E6B5C]/25 dark:from-[#FAF6F0]/14 to-transparent" />
+                </div>
+
+                {onlineStaff.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-[#0E6B5C]/20 dark:border-[#FAF6F0]/14 px-5 py-5 text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+                    এই মুহূর্তে কোনো স্টাফ অনলাইনে নেই।
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {onlineStaff.map((member) => renderStaffCard(member))}
+                  </div>
+                )}
+              </section>
+
+              {/* Offline Team Staff */}
+              {offlineStaff.length > 0 && (
+                <section className="space-y-3">
+                  <div className="flex items-center gap-2.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#7D928C]" />
+                    <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+                      অফলাইন স্টাফ ({toBanglaNumber(offlineStaff.length)})
+                    </h2>
+                    <div className="h-[1px] flex-1 bg-gradient-to-r from-[#0E6B5C]/20 dark:from-[#FAF6F0]/10 to-transparent" />
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {offlineStaff.map((member) => renderStaffCard(member))}
+                  </div>
+                </section>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -874,6 +1075,7 @@ export function StaffBoardTabView({
         businessName={tenant?.businessName || 'Xona'}
         staffList={staffList}
         invites={invites}
+        onInviteCreatedPhone={rememberInvitePhone}
         onClose={() => setInviteSheetOpen(false)}
       />
 

@@ -22,6 +22,7 @@ import {
   query,
   serverTimestamp,
   updateDoc,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   buildWhatsAppAlertHref,
@@ -30,9 +31,10 @@ import {
   resolveAlertSettings,
   shouldFireAlertWithCooldown,
 } from '../../lib/alertsUtils';
+import { formatBanglaDateTimeWithSeparator, parseDateValue } from '../../lib/callHistoryUtils';
 import { db } from '../../lib/firebase';
 import {
-  formatBanglaDateTime,
+  toBanglaNumber,
   type CampaignRecord,
   type IncomingCallRecord,
   type StaffMemberRecord,
@@ -60,6 +62,9 @@ export function OwnerAlertsCenter({
   const [recentCalls, setRecentCalls] = useState<TenantCallRecord[]>([]);
   const [campaigns, setCampaigns] = useState<CampaignRecord[]>([]);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [optimisticAckIds, setOptimisticAckIds] = useState<Set<string>>(new Set());
+  const [markingAll, setMarkingAll] = useState(false);
+  const [ackError, setAckError] = useState<string | null>(null);
   const inFlightKeysRef = useRef<Set<string>>(new Set());
 
   const tenantId = tenant.tenantId;
@@ -81,20 +86,27 @@ export function OwnerAlertsCenter({
     const unsub = onSnapshot(
       q,
       (snap) => {
-        setAlerts(
-          snap.docs.map((d) => {
-            const data = d.data() as Omit<TenantAlertRecord, 'id' | 'createdAtMs'>;
-            const ms =
-              data.createdAt && typeof data.createdAt.toMillis === 'function'
-                ? data.createdAt.toMillis()
-                : Date.now();
-            return {
-              id: d.id,
-              ...data,
-              createdAtMs: ms,
-            };
-          }),
-        );
+        const nextAlerts = snap.docs.map((d) => {
+          const data = d.data() as Omit<TenantAlertRecord, 'id' | 'createdAtMs'>;
+          const ms =
+            data.createdAt && typeof data.createdAt.toMillis === 'function'
+              ? data.createdAt.toMillis()
+              : Date.now();
+          return {
+            id: d.id,
+            ...data,
+            createdAtMs: ms,
+          };
+        });
+        setAlerts(nextAlerts);
+        setOptimisticAckIds((prev) => {
+          if (prev.size === 0) return prev;
+          const next = new Set(prev);
+          for (const a of nextAlerts) {
+            if (a.acknowledged) next.delete(a.id);
+          }
+          return next;
+        });
       },
       () => {
         setAlerts([]);
@@ -177,7 +189,7 @@ export function OwnerAlertsCenter({
     for (const cand of candidates) {
       if (inFlightKeysRef.current.has(cand.dedupeKey)) continue;
 
-      // Also check existing Firestore alerts within cooldown window (cross-device cooldown guard)
+      // Check existing Firestore alerts (including acknowledged ones) within cooldown window
       const cooldownMs = alertCfg.cooldownMinutes * 60 * 1000;
       const recentlySaved = alerts.some(
         (a) =>
@@ -210,21 +222,63 @@ export function OwnerAlertsCenter({
     }
   }, [tenant, staffList, recentCalls, incomingCalls, campaigns, nowTick, alertCfg, alerts, tenantId]);
 
-  const unreadAlerts = useMemo(() => alerts.filter((a) => !a.acknowledged), [alerts]);
+  const effectiveAlerts = useMemo(
+    () =>
+      alerts.map((a) =>
+        optimisticAckIds.has(a.id) ? { ...a, acknowledged: true } : a,
+      ),
+    [alerts, optimisticAckIds],
+  );
+
+  const unreadAlerts = useMemo(
+    () => effectiveAlerts.filter((a) => !a.acknowledged),
+    [effectiveAlerts],
+  );
 
   const handleAcknowledge = async (alertId: string) => {
+    setAckError(null);
+    setOptimisticAckIds((prev) => new Set(prev).add(alertId));
     try {
       await updateDoc(doc(db, 'tenants', tenantId, 'alerts', alertId), {
         acknowledged: true,
       });
     } catch {
-      // Non-blocking
+      setOptimisticAckIds((prev) => {
+        const next = new Set(prev);
+        next.delete(alertId);
+        return next;
+      });
+      setAckError('অ্যালার্ট পঠিত হিসেবে সংরক্ষণ করা যায়নি। পুনরায় চেষ্টা করুন।');
     }
   };
 
   const handleAcknowledgeAll = async () => {
-    for (const a of unreadAlerts) {
-      void handleAcknowledge(a.id);
+    if (unreadAlerts.length === 0 || markingAll) return;
+    setAckError(null);
+    setMarkingAll(true);
+    const targetIds = unreadAlerts.map((a) => a.id);
+    setOptimisticAckIds((prev) => {
+      const next = new Set(prev);
+      for (const id of targetIds) next.add(id);
+      return next;
+    });
+    try {
+      const batch = writeBatch(db);
+      for (const id of targetIds) {
+        batch.update(doc(db, 'tenants', tenantId, 'alerts', id), {
+          acknowledged: true,
+        });
+      }
+      await batch.commit();
+    } catch {
+      setOptimisticAckIds((prev) => {
+        const next = new Set(prev);
+        for (const id of targetIds) next.delete(id);
+        return next;
+      });
+      setAckError('সব অ্যালার্ট পঠিত করতে ব্যর্থ হয়েছে। পুনরায় চেষ্টা করুন।');
+    } finally {
+      setMarkingAll(false);
     }
   };
 
@@ -239,8 +293,8 @@ export function OwnerAlertsCenter({
       >
         <Bell className="h-4 w-4" strokeWidth={1.9} />
         {unreadAlerts.length > 0 && (
-          <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#E4572E] px-1 text-[10px] font-bold text-white tabular-nums">
-            {unreadAlerts.length > 9 ? '9+' : unreadAlerts.length}
+          <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#E4572E] px-1 text-[10px] font-bold text-white xona-digits">
+            {unreadAlerts.length > 9 ? '৯+' : toBanglaNumber(unreadAlerts.length)}
           </span>
         )}
       </button>
@@ -262,8 +316,9 @@ export function OwnerAlertsCenter({
                   <h3 className="font-serif-bn text-base font-bold text-[#06231E] dark:text-[#FAF6F0]">
                     অ্যালার্ট সেন্টার
                   </h3>
-                  <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
-                    কুলডাউন: {alertCfg.cooldownMinutes} মিনিট · স্প্যাম সুরক্ষিত
+                  <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                    কুলডাউন: {toBanglaNumber(alertCfg.cooldownMinutes)} মিনিট · অপঠিত{' '}
+                    {toBanglaNumber(unreadAlerts.length)}টি
                   </p>
                 </div>
 
@@ -271,10 +326,11 @@ export function OwnerAlertsCenter({
                   {unreadAlerts.length > 0 && (
                     <button
                       type="button"
+                      disabled={markingAll}
                       onClick={() => void handleAcknowledgeAll()}
-                      className="rounded-lg px-2 py-1 text-[11px] font-bold text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/10 cursor-pointer"
+                      className="rounded-lg px-2 py-1 text-[11px] font-bold text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/10 cursor-pointer disabled:opacity-50"
                     >
-                      সব বুঝেছি
+                      {markingAll ? 'সেভ হচ্ছে...' : 'সব পঠিত'}
                     </button>
                   )}
                   <button
@@ -299,9 +355,15 @@ export function OwnerAlertsCenter({
                 </div>
               </div>
 
+              {ackError && (
+                <div className="px-4 py-2 bg-[#E4572E]/12 border-b border-[#E4572E]/25 text-[11px] font-semibold text-[#A93111] dark:text-[#FCA58B]">
+                  {ackError}
+                </div>
+              )}
+
               {/* Alerts List */}
               <div className="flex-1 overflow-y-auto divide-y divide-[#0E6B5C]/10 dark:divide-[#FAF6F0]/10">
-                {alerts.length === 0 ? (
+                {effectiveAlerts.length === 0 ? (
                   <div className="px-5 py-10 text-center space-y-1.5">
                     <CheckCircle2
                       className="mx-auto h-6 w-6 text-[#2FBF71]"
@@ -315,7 +377,7 @@ export function OwnerAlertsCenter({
                     </p>
                   </div>
                 ) : (
-                  alerts.map((al) => {
+                  effectiveAlerts.map((al) => {
                     const waHref = alertCfg.whatsappNumber
                       ? buildWhatsAppAlertHref(
                           alertCfg.whatsappNumber,
@@ -327,7 +389,7 @@ export function OwnerAlertsCenter({
                       <div
                         key={al.id}
                         className={`px-4 py-3.5 space-y-2 transition-opacity ${
-                          al.acknowledged ? 'opacity-55' : ''
+                          al.acknowledged ? 'opacity-60' : ''
                         }`}
                       >
                         <div className="flex items-start gap-2.5">
@@ -342,13 +404,13 @@ export function OwnerAlertsCenter({
                           </span>
                           <div className="min-w-0 flex-1 space-y-0.5">
                             <p className="text-xs sm:text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                              {al.title}
+                              {toBanglaNumber(al.title)}
                             </p>
                             <p className="text-xs text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
-                              {al.message}
+                              {toBanglaNumber(al.message)}
                             </p>
-                            <p className="text-[10px] text-[#4C7169] dark:text-[#B9CFC9]/75 tabular-nums">
-                              {formatBanglaDateTime(al.createdAt)}
+                            <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]/80 xona-digits">
+                              {formatBanglaDateTimeWithSeparator(parseDateValue(al.createdAt))}
                             </p>
                           </div>
                         </div>
@@ -370,6 +432,7 @@ export function OwnerAlertsCenter({
                             <button
                               type="button"
                               onClick={() => {
+                                if (!al.acknowledged) void handleAcknowledge(al.id);
                                 setOpen(false);
                                 onNavigateTab(al.actionTab!);
                               }}
@@ -380,14 +443,19 @@ export function OwnerAlertsCenter({
                             </button>
                           )}
 
-                          {!al.acknowledged && (
+                          {al.acknowledged ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#2FBF71]">
+                              <Check className="h-3 w-3" />
+                              <span>পঠিত</span>
+                            </span>
+                          ) : (
                             <button
                               type="button"
                               onClick={() => void handleAcknowledge(al.id)}
                               className="inline-flex items-center gap-1 rounded-lg border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 px-2.5 py-1 text-[11px] font-semibold text-[#355952] dark:text-[#B9CFC9] hover:border-[#2FBF71] cursor-pointer"
                             >
                               <Check className="h-3 w-3" />
-                              <span>বুঝেছি</span>
+                              <span>পঠিত করুন</span>
                             </button>
                           )}
                         </div>

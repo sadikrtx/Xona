@@ -58,6 +58,10 @@ import {
   syncCustomerFromCall,
 } from '../../lib/customerCrmUtils';
 import {
+  isPhoneBlocked,
+  resolveEffectiveDurationCapSeconds,
+} from '../../lib/securityUtils';
+import {
   formatCallDuration,
   toBanglaNumber,
   type CustomerRecognitionInfo,
@@ -109,7 +113,7 @@ export function SoftphoneDialerStage({
   isStaff = false,
 }: SoftphoneDialerStageProps) {
   const { user, userLink, staffProfile } = useAuth();
-  const { workerUrl, siteName } = useSiteSettings();
+  const { workerUrl, siteName, settingsLoaded } = useSiteSettings();
 
   const tenantId = tenant?.tenantId ?? '';
   const myUid = user?.uid ?? '';
@@ -359,13 +363,29 @@ export function SoftphoneDialerStage({
     phase === 'connected_ai' ||
     phase === 'supervisor_takeover';
 
+  const effectiveMaxDurationSeconds = useMemo(
+    () => resolveEffectiveDurationCapSeconds(tenant?.abuseSettings?.maxCallDurationMinutes),
+    [tenant?.abuseSettings?.maxCallDurationMinutes],
+  );
+
   useEffect(() => {
     if (!isLiveConnected) return;
     const id = window.setInterval(() => {
-      setElapsedSeconds((prev) => prev + 1);
+      setElapsedSeconds((prev) => {
+        const next = prev + 1;
+        if (
+          activeModeRef.current === 'ai' &&
+          typeof effectiveMaxDurationSeconds === 'number' &&
+          effectiveMaxDurationSeconds > 0 &&
+          next >= effectiveMaxDurationSeconds
+        ) {
+          void controllerRef.current?.hangup();
+        }
+        return next;
+      });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [isLiveConnected]);
+  }, [effectiveMaxDurationSeconds, isLiveConnected]);
 
   // Cleanup on unmount / page unload
   useEffect(() => {
@@ -528,6 +548,11 @@ export function SoftphoneDialerStage({
       return;
     }
 
+    if (isPhoneBlocked(phoneRes.normalized, tenant?.abuseSettings?.blockedPhones)) {
+      setPhoneError('এই নাম্বারটি নিরাপত্তার কারণে ব্লক তালিকায় (অপব্যবহার সুরক্ষা) রাখা হয়েছে।');
+      return;
+    }
+
     const latestRec =
       recognizedCustomer?.normalizedPhone === phoneRes.normalized
         ? recognizedCustomer
@@ -620,12 +645,21 @@ export function SoftphoneDialerStage({
       return;
     }
 
+    if (isPhoneBlocked(phoneRes.normalized, tenant?.abuseSettings?.blockedPhones)) {
+      setPhoneError('এই নাম্বারটি নিরাপত্তার কারণে ব্লক তালিকায় (অপব্যবহার সুরক্ষা) রাখা হয়েছে।');
+      return;
+    }
+
     const latestRec =
       recognizedCustomer?.normalizedPhone === phoneRes.normalized
         ? recognizedCustomer
         : await lookupCustomerRecognition(db, tenantId, phoneRes.normalized);
 
     if (dialMode === 'ai') {
+      if ((tenant?.minutesBalance ?? 0) <= 0) {
+        setPhoneError('মিনিট ব্যালান্স ০ — বিলিং থেকে মিনিট যোগ করে AI কল করুন।');
+        return;
+      }
       if (!tenant?.widgetKey || !workerUrl) {
         setPhoneError('AI আউটবাউন্ড কলের জন্য ওয়েবসাইট উইজেট ও সার্ভিস চালু থাকতে হবে।');
         return;
@@ -844,11 +878,17 @@ export function SoftphoneDialerStage({
   }, [finishedSummary?.reasonMessage, held, phase, phaseDetail, siteName]);
 
   const aiUnavailableReason = useMemo(() => {
-    if (!workerUrl) return 'AI সার্ভিস এখনো চালু হয়নি, অ্যাডমিনের সাথে যোগাযোগ করুন।';
-    if (!tenant?.widgetKey)
+    if ((tenant?.minutesBalance ?? 0) <= 0) {
+      return 'মিনিট ব্যালান্স ০ — AI কল শুরু করতে বিলিং থেকে মিনিট যোগ করুন।';
+    }
+    if (settingsLoaded && !workerUrl) {
+      return 'AI সার্ভিস এখনো চালু হয়নি, অ্যাডমিনের সাথে যোগাযোগ করুন।';
+    }
+    if (!tenant?.widgetKey) {
       return 'AI আউটবাউন্ড কলের জন্য নাম্বার ট্যাব থেকে ওয়েবসাইট উইজেট চালু থাকতে হবে।';
+    }
     return null;
-  }, [tenant?.widgetKey, workerUrl]);
+  }, [settingsLoaded, tenant?.minutesBalance, tenant?.widgetKey, workerUrl]);
 
   const inCallView = phase !== 'idle' && phase !== 'ended' && phase !== 'error';
   const simInFlightView = Boolean(activeSimCmdId);
@@ -905,26 +945,48 @@ export function SoftphoneDialerStage({
         </span>
       </div>
 
-      {/* Honest Disabled Reason Banner (096 or SIM depending on selected mode) */}
+      {/* Inline 096 Provisioning Explanation when disabled */}
       {dialMode !== 'sim' && !sipReadyCheck.ready && (
         <div
           role="status"
-          className="rounded-2xl border border-[#E9A426]/45 bg-[#E9A426]/12 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-[#8F5F09] dark:text-[#F6CB73]"
+          className="rounded-2xl border border-[#E9A426]/45 bg-[#E9A426]/10 px-4 py-4 sm:px-5 space-y-3 text-xs sm:text-sm text-[#704A03] dark:text-[#F6CB73]"
         >
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5 text-[#E9A426]" strokeWidth={1.9} />
-            <p className="leading-relaxed font-medium">{sipReadyCheck.reason}</p>
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5 text-[#E9A426]" strokeWidth={1.9} />
+              <div className="space-y-1">
+                <p className="font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  ০৯৬ আউটবাউন্ড কল এখন নিষ্ক্রিয় — প্রোভিশনিং প্রয়োজন
+                </p>
+                <p className="leading-relaxed">{sipReadyCheck.reason}</p>
+              </div>
+            </div>
+            {!isStaff && (
+              <button
+                type="button"
+                onClick={() => onNavigateTab('numbers')}
+                className="xona-btn-secondary px-4 py-2 text-xs shrink-0 self-start cursor-pointer"
+              >
+                <span>০৯৬ সেটআপে যান</span>
+                <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
+              </button>
+            )}
           </div>
-          {!isStaff && (
-            <button
-              type="button"
-              onClick={() => onNavigateTab('numbers')}
-              className="xona-btn-secondary px-4 py-2 text-xs shrink-0 self-start sm:self-auto cursor-pointer"
-            >
-              <span>নাম্বার সেটআপে যান</span>
-              <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
-            </button>
-          )}
+
+          <ol className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-[#E9A426]/25 text-[11px] sm:text-xs text-[#355952] dark:text-[#D3E3DE]">
+            <li className="rounded-xl bg-[#FAF6F0]/75 dark:bg-[#06231E]/65 px-3 py-2">
+              <span className="font-bold text-[#0E6B5C] dark:text-[#E9A426] xona-digits">১. </span>
+              অনুমোদিত IPTSP (যেমন Brilliant, AmberIT বা BTCL) থেকে ০৯৬ নাম্বার ও SIP/WSS তথ্য নিন।
+            </li>
+            <li className="rounded-xl bg-[#FAF6F0]/75 dark:bg-[#06231E]/65 px-3 py-2">
+              <span className="font-bold text-[#0E6B5C] dark:text-[#E9A426] xona-digits">২. </span>
+              নাম্বার ট্যাবে SIP হোস্ট, WSS URL ও ক্রেডেনশিয়াল সেভ করে কানেকশন টেস্ট করুন।
+            </li>
+            <li className="rounded-xl bg-[#FAF6F0]/75 dark:bg-[#06231E]/65 px-3 py-2">
+              <span className="font-bold text-[#0E6B5C] dark:text-[#E9A426] xona-digits">৩. </span>
+              সক্রিয় না হওয়া পর্যন্ত ওয়েব উইজেট (লাইভ ট্যাব) অথবা পেয়ার্ড SIM গেটওয়ে ব্যবহার করুন।
+            </li>
+          </ol>
         </div>
       )}
 
@@ -1063,16 +1125,15 @@ export function SoftphoneDialerStage({
                     aria-label="কাস্টমারের মোবাইল নাম্বার"
                     className="w-full bg-transparent text-center font-mono text-2xl sm:text-3xl font-bold tracking-wider text-[#FAF6F0] placeholder:text-[#7D928C]/70 focus:outline-none tabular-nums"
                   />
-                  {phoneInput && (
-                    <button
-                      type="button"
-                      onClick={handleBackspace}
-                      aria-label="একটি সংখ্যা মুছুন"
-                      className="ml-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[#B9CFC9] hover:bg-[#FAF6F0]/10 cursor-pointer"
-                    >
-                      <Delete className="h-5 w-5" strokeWidth={1.8} />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={!phoneInput}
+                    onClick={handleBackspace}
+                    aria-label="একটি সংখ্যা মুছুন"
+                    className="ml-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[#B9CFC9] hover:bg-[#FAF6F0]/10 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                  >
+                    <Delete className="h-5 w-5" strokeWidth={1.8} />
+                  </button>
                 </div>
 
                 {phoneError && (
@@ -1215,8 +1276,26 @@ export function SoftphoneDialerStage({
               {dialMode === 'ai' && (
                 <div className="max-w-md mx-auto space-y-3.5 text-left">
                   {aiUnavailableReason && (
-                    <div className="rounded-2xl border border-[#E4572E]/45 bg-[#E4572E]/16 px-4 py-3 text-xs text-[#FFD0C2]">
-                      {aiUnavailableReason}
+                    <div className="rounded-2xl border border-[#E4572E]/45 bg-[#E4572E]/16 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#FFD0C2]">
+                      <span>{aiUnavailableReason}</span>
+                      {!isStaff && (tenant?.minutesBalance ?? 0) <= 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigateTab('billing')}
+                          className="rounded-full bg-[#E9A426] px-3 py-1 font-bold text-[#06231E] cursor-pointer"
+                        >
+                          বিলিং দেখুন
+                        </button>
+                      )}
+                      {!isStaff && (tenant?.minutesBalance ?? 0) > 0 && !tenant?.widgetKey && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigateTab('numbers')}
+                          className="rounded-full bg-[#E9A426] px-3 py-1 font-bold text-[#06231E] cursor-pointer"
+                        >
+                          নাম্বার দেখুন
+                        </button>
+                      )}
                     </div>
                   )}
 

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -16,6 +17,13 @@ import { ThemeToggle } from '../components/ThemeToggle';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
 import { translateAuthError } from '../lib/firebase';
+import {
+  clearLoginFailures,
+  getLockoutState,
+  recordLoginFailure,
+  type LockoutState,
+} from '../lib/securityUtils';
+import { toBanglaNumber } from '../types/xona';
 
 interface AdminLoginPageProps {
   forcedError?: string | null;
@@ -23,13 +31,20 @@ interface AdminLoginPageProps {
 
 export function AdminLoginPage({ forcedError = null }: AdminLoginPageProps) {
   const { siteName } = useSiteSettings();
-  const { signIn, sendPasswordReset, adminLoginNotice, clearAdminLoginNotice } = useAuth();
+  const {
+    user: merchantUser,
+    signInAdmin,
+    sendAdminPasswordReset,
+    adminLoginNotice,
+    clearAdminLoginNotice,
+  } = useAuth();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [lockout, setLockout] = useState<LockoutState>(() => getLockoutState('admin'));
 
   // Inline Forgot Password flow
   const [forgotMode, setForgotMode] = useState(false);
@@ -37,6 +52,18 @@ export function AdminLoginPage({ forcedError = null }: AdminLoginPageProps) {
   const [resetSending, setResetSending] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
   const [resetSuccess, setResetSuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLockout(getLockoutState('admin', email));
+  }, [email]);
+
+  useEffect(() => {
+    if (!lockout.locked) return;
+    const timer = window.setInterval(() => {
+      setLockout(getLockoutState('admin', email));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [lockout.locked, email]);
 
   // Enforce noindex on Super Admin login & portal
   useEffect(() => {
@@ -69,6 +96,15 @@ export function AdminLoginPage({ forcedError = null }: AdminLoginPageProps) {
     setErrorMessage(null);
     clearAdminLoginNotice();
 
+    const activeLock = getLockoutState('admin', email);
+    if (activeLock.locked) {
+      setLockout(activeLock);
+      setErrorMessage(
+        `একাধিক ব্যর্থ প্রচেষ্টার কারণে অ্যাডমিন লগইন সাময়িক স্থগিত। ${toBanglaNumber(activeLock.remainingSeconds)} সেকেন্ড অপেক্ষা করুন।`,
+      );
+      return;
+    }
+
     if (!email.trim()) {
       setErrorMessage('অ্যাডমিন ইমেইল ঠিকানা লিখুন।');
       return;
@@ -80,14 +116,27 @@ export function AdminLoginPage({ forcedError = null }: AdminLoginPageProps) {
 
     setSubmitting(true);
     try {
-      const result = await signIn(email, password, 'admin');
+      const result = await signInAdmin(email, password);
       if (result.deniedAdmin || !result.isSuperAdmin) {
+        const nextLock = recordLoginFailure('admin', email);
+        setLockout(nextLock);
         setErrorMessage(
           'এই অ্যাকাউন্টটি সুপার অ্যাডমিন অনুমোদিত নয়। কেবল অনুমোদিত অ্যাডমিন ইমেইল প্রবেশ করতে পারবে।',
         );
+      } else {
+        clearLoginFailures('admin', email);
+        setLockout(getLockoutState('admin', email));
       }
     } catch (err) {
-      setErrorMessage(translateAuthError(err));
+      const nextLock = recordLoginFailure('admin', email);
+      setLockout(nextLock);
+      if (nextLock.locked) {
+        setErrorMessage(
+          `অতিরিক্ত ভুল প্রচেষ্টার কারণে অ্যাডমিন লগইন সাময়িক ব্লক করা হয়েছে। ${toBanglaNumber(nextLock.remainingSeconds)} সেকেন্ড পর চেষ্টা করুন।`,
+        );
+      } else {
+        setErrorMessage(translateAuthError(err));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -115,7 +164,7 @@ export function AdminLoginPage({ forcedError = null }: AdminLoginPageProps) {
 
     setResetSending(true);
     try {
-      await sendPasswordReset(targetEmail);
+      await sendAdminPasswordReset(targetEmail);
       setResetSuccess(
         `${targetEmail} ঠিকানায় পাসওয়ার্ড রিসেট ইমেইল পাঠানো হয়েছে। আপনার ইনবক্স বা স্প্যাম ফোল্ডার দেখুন।`,
       );
@@ -140,9 +189,9 @@ export function AdminLoginPage({ forcedError = null }: AdminLoginPageProps) {
 
       {/* Minimal Top Bar */}
       <header className="relative z-10 w-full px-4 sm:px-8 h-16 flex items-center justify-between max-w-5xl mx-auto">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
           <BrandWordmark className="text-xl sm:text-2xl" />
-          <span className="h-4 w-[1px] bg-[#FAF6F0]/18" aria-hidden="true" />
+          <span className="h-4 w-[1px] bg-[#FAF6F0]/18 shrink-0" aria-hidden="true" />
           <span className="text-[11px] font-semibold tracking-wide text-[#E9A426] whitespace-nowrap">
             Admin Console
           </span>
@@ -151,8 +200,8 @@ export function AdminLoginPage({ forcedError = null }: AdminLoginPageProps) {
       </header>
 
       {/* Centered Command Crest Login Card */}
-      <main className="relative z-10 flex-1 flex items-center justify-center px-4 py-8">
-        <section className="w-full max-w-[420px] rounded-[24px] border border-[#E9A426]/28 bg-[#0A2E27]/88 backdrop-blur-xl p-6 sm:p-8 shadow-[0_28px_64px_-16px_rgba(0,0,0,0.65)]">
+      <main className="relative z-10 flex-1 flex items-center justify-center px-4 py-6 sm:py-8">
+        <section className="w-full max-w-[420px] rounded-[24px] border border-[#E9A426]/28 bg-[#0A2E27]/88 backdrop-blur-xl p-5 sm:p-8 shadow-[0_28px_64px_-16px_rgba(0,0,0,0.65)]">
           {/* Emblem Header */}
           <div className="flex items-center gap-3.5 pb-5 border-b border-[#FAF6F0]/10">
             <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-[#E9A426]/55 bg-[#E9A426]/14 text-[#E9A426] shadow-[0_0_24px_-6px_rgba(233,164,38,0.65)]">
@@ -169,13 +218,39 @@ export function AdminLoginPage({ forcedError = null }: AdminLoginPageProps) {
             </div>
           </div>
 
+          {merchantUser && (
+            <div className="mt-4 rounded-2xl border border-[#0E6B5C]/55 bg-[#0E6B5C]/22 px-3.5 py-2.5 text-xs text-[#CDE7DF] flex flex-wrap items-center justify-between gap-2">
+              <span className="min-w-0 break-words">
+                আপনার মার্চেন্ট সেশন ({merchantUser.email || 'সক্রিয়'}) আলাদা ও সুরক্ষিত আছে।
+              </span>
+              <Link
+                to="/app"
+                className="shrink-0 font-bold text-[#E9A426] hover:underline whitespace-nowrap"
+              >
+                মার্চেন্ট প্যানেলে ফিরুন →
+              </Link>
+            </div>
+          )}
+
           {!forgotMode ? (
             <>
               <p className="mt-4 text-xs sm:text-sm text-[#B9CFC9] leading-relaxed">
                 কেবল {siteName}-এর অনুমোদিত সুপার অ্যাডমিন ইমেইল দিয়ে কন্ট্রোল সেন্টারে প্রবেশ করা যাবে।
               </p>
 
-              {visibleError && (
+              {lockout.locked && (
+                <div
+                  role="alert"
+                  className="mt-4 rounded-2xl border border-[#E9A426]/55 bg-[#E9A426]/14 px-4 py-3 text-xs sm:text-sm text-[#F8D186] flex items-start gap-2.5"
+                >
+                  <Lock className="h-4 w-4 shrink-0 mt-0.5 text-[#E9A426]" strokeWidth={2} />
+                  <span>
+                    অ্যাডমিন নিরাপত্তা বিরতি: {toBanglaNumber(lockout.remainingSeconds)} সেকেন্ড অপেক্ষা করুন।
+                  </span>
+                </div>
+              )}
+
+              {visibleError && !lockout.locked && (
                 <div
                   role="alert"
                   className="mt-4 rounded-2xl border border-[#E4572E]/50 bg-[#E4572E]/14 px-4 py-3 text-xs sm:text-sm text-[#FFB09A] flex items-start gap-2.5"
@@ -255,13 +330,18 @@ export function AdminLoginPage({ forcedError = null }: AdminLoginPageProps) {
 
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || lockout.locked}
                   className="xona-btn-primary w-full py-3.5 text-sm mt-2 cursor-pointer"
                 >
                   {submitting ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
                       <span>যাচাই করা হচ্ছে...</span>
+                    </>
+                  ) : lockout.locked ? (
+                    <>
+                      <Lock className="h-4 w-4" strokeWidth={2} />
+                      <span>{toBanglaNumber(lockout.remainingSeconds)} সেকেন্ড অপেক্ষা করুন</span>
                     </>
                   ) : (
                     <>

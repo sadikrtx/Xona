@@ -2,15 +2,16 @@ import { isCallMissed } from './analyticsUtils';
 import { getCallTimestampMs } from './callHistoryUtils';
 import { evaluateOfficeHours } from './handoffUtils';
 import { getEffectivePresence } from './staffUtils';
-import type {
-  AlertType,
-  CampaignRecord,
-  IncomingCallRecord,
-  StaffMemberRecord,
-  TenantAlertRecord,
-  TenantAlertSettings,
-  TenantCallRecord,
-  TenantRecord,
+import {
+  toBanglaNumber,
+  type AlertType,
+  type CampaignRecord,
+  type IncomingCallRecord,
+  type StaffMemberRecord,
+  type TenantAlertRecord,
+  type TenantAlertSettings,
+  type TenantCallRecord,
+  type TenantRecord,
 } from '../types/xona';
 
 export const DEFAULT_ALERT_SETTINGS: TenantAlertSettings = {
@@ -107,8 +108,8 @@ export function evaluateOwnerAlerts(input: EvaluateOwnerAlertsInput): EvaluatedA
       alerts.push({
         type: 'missed_spike',
         dedupeKey: 'missed_spike',
-        title: `গত ১ ঘণ্টায় ${missedCallIds.size}টি মিসড কল`,
-        message: `আপনার নির্ধারিত সীমা (${cfg.missedCallThreshold}টি) ছাড়িয়েছে। কল হিস্ট্রি ও কলব্যাক তালিকা দ্রুত দেখুন।`,
+        title: `গত ১ ঘণ্টায় ${toBanglaNumber(missedCallIds.size)}টি মিসড কল`,
+        message: `আপনার নির্ধারিত সীমা (${toBanglaNumber(cfg.missedCallThreshold)}টি) ছাড়িয়েছে। কল হিস্ট্রি ও কলব্যাক তালিকা দ্রুত দেখুন।`,
         severity: 'critical',
         actionTab: 'live-calls',
         actionLabel: 'লাইভ কল দেখুন',
@@ -123,11 +124,14 @@ export function evaluateOwnerAlerts(input: EvaluateOwnerAlertsInput): EvaluatedA
       alerts.push({
         type: 'low_balance',
         dedupeKey: 'low_balance',
-        title: bal <= 0 ? 'মিনিট ব্যালান্স শেষ হয়ে গেছে' : `মিনিট ব্যালান্স কম (${bal} মিনিট)`,
+        title:
+          bal <= 0
+            ? 'মিনিট ব্যালান্স শেষ হয়ে গেছে'
+            : `মিনিট ব্যালান্স কম (${toBanglaNumber(bal)} মিনিট)`,
         message:
           bal <= 0
-            ? 'ব্যালান্স শূন্য হওয়ায় নতুন AI কল বন্ধ আছে। এখনই রিচার্জ করুন।'
-            : `ব্যালান্স ${cfg.lowBalanceThreshold} মিনিটের নিচে নেমে এসেছে। কল চালু রাখতে রিচার্জ করুন।`,
+            ? 'ব্যালান্স শূন্য হওয়ায় নতুন AI কল বন্ধ আছে। বিলিং ট্যাব থেকে রিচার্জ করুন।'
+            : `ব্যালান্স ${toBanglaNumber(cfg.lowBalanceThreshold)} মিনিটের নিচে নেমে এসেছে। কল চালু রাখতে রিচার্জ করুন।`,
         severity: bal <= 0 ? 'critical' : 'warning',
         actionTab: 'billing',
         actionLabel: 'রিচার্জ করুন',

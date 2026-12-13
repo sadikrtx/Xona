@@ -49,6 +49,9 @@ export function buildPublicWidgetPayload(
     .trim()
     .slice(0, 80) || 'AI সহকারী';
 
+  const maxDur = tenant.abuseSettings?.maxCallDurationMinutes;
+  const rateLimit = tenant.abuseSettings?.widgetRateLimitPerMinute;
+
   return {
     widgetKey,
     tenantId: tenant.tenantId,
@@ -57,6 +60,12 @@ export function buildPublicWidgetPayload(
     color: ws.color,
     position: ws.position,
     welcomeText: ws.welcomeText,
+    ...(typeof maxDur === 'number' && Number.isFinite(maxDur) && maxDur >= 1 && maxDur <= 60
+      ? { maxCallDurationMinutes: Math.round(maxDur) }
+      : {}),
+    ...(typeof rateLimit === 'number' && Number.isFinite(rateLimit) && rateLimit >= 1 && rateLimit <= 60
+      ? { widgetRateLimitPerMinute: Math.round(rateLimit) }
+      : {}),
     updatedAt: serverTimestamp(),
   };
 }

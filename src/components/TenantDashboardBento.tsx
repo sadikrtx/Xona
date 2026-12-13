@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   BookOpen,
   CheckCircle2,
   Circle,
   Globe,
+  Loader2,
   Phone,
   PhoneCall,
   PhoneIncoming,
@@ -13,17 +14,26 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
-import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
-import { parseDateValue } from '../lib/callHistoryUtils';
-import { getLocalDateKey } from '../lib/campaignUtils';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import {
-  formatBanglaDate,
+  formatBanglaDateTimeWithSeparator,
+  formatSourceLabel,
+  getCallDate,
+  getSummaryFirstLine,
+  mergeCallTimelines,
+} from '../lib/callHistoryUtils';
+import { getLocalDateKey } from '../lib/campaignUtils';
+import { db } from '../lib/firebase';
+import { isSipSoftphoneReady } from '../lib/sipUtils';
+import {
   formatCallDuration,
   formatTodayBanglaWithWeekday,
   getPlanLabel,
   toBanglaNumber,
-  type CallRecord,
+  type IncomingCallRecord,
+  type SimGatewayLinkRecord,
+  type SipSettingsRecord,
+  type TenantCallRecord,
   type TenantRecord,
   type TenantTabId,
 } from '../types/xona';
@@ -32,30 +42,42 @@ import { VoiceOrb } from './VoiceOrb';
 
 interface TenantDashboardBentoProps {
   tenant: TenantRecord | null;
-  onNavigateTab: (tab: TenantTabId) => void;
+  onNavigateTab: (tab: TenantTabId, subtab?: string) => void;
   isStaff?: boolean;
   onlineStaffCount?: number;
   totalStaffCount?: number;
   pendingCallbackCount?: number;
+  sipSettings?: SipSettingsRecord | null;
+  simGatewayLink?: SimGatewayLinkRecord | null;
+  incomingCalls?: IncomingCallRecord[];
 }
 
-function getHonestSetupStatus(
-  tenant: TenantRecord | null,
-  onlineStaffCount = 0,
-  totalStaffCount = 0,
-  pendingCallbackCount = 0,
-): string {
-  const setup = tenant?.setup;
-  const websiteDone = setup?.websiteConnected === true;
-  const knowledgeDone = setup?.knowledgeAdded === true;
-  const numberDone = setup?.numberConfigured === true;
+function getHonestSetupStatus(params: {
+  tenant: TenantRecord | null;
+  knowledgeDone: boolean;
+  channelDone: boolean;
+  firstCallDone: boolean;
+  onlineStaffCount: number;
+  totalStaffCount: number;
+  pendingCallbackCount: number;
+}): string {
+  const {
+    tenant,
+    knowledgeDone,
+    channelDone,
+    firstCallDone,
+    onlineStaffCount,
+    totalStaffCount,
+    pendingCallbackCount,
+  } = params;
 
   let base = 'আপনার AI কল সেন্টার কল নেওয়ার জন্য প্রস্তুত';
-  if (!websiteDone) base = 'ওয়েবসাইট এখনো জোড়া হয়নি';
-  else if (!knowledgeDone) base = 'ব্যবসার জ্ঞান এখনো যোগ করা হয়নি';
-  else if (!numberDone) base = 'কল নাম্বার এখনো সেট করা হয়নি';
+  if (!knowledgeDone) base = 'ব্যবসার জ্ঞান এখনো যোগ করা হয়নি';
+  else if (!channelDone) base = 'উইজেট বা কল নাম্বার এখনো চালু হয়নি';
   else if ((tenant?.minutesBalance ?? 0) <= 0) {
-    base = 'সেটআপ সম্পন্ন — মিনিট যোগ করলেই কল চালু হবে';
+    base = 'সেটআপ প্রস্তুত — মিনিট যোগ করলেই AI কল চালু হবে';
+  } else if (!firstCallDone) {
+    base = 'সব প্রস্তুত — প্রথম টেস্ট কল করে যাচাই করুন';
   }
 
   const extras: string[] = [];
@@ -76,131 +98,196 @@ export function TenantDashboardBento({
   onlineStaffCount = 0,
   totalStaffCount = 0,
   pendingCallbackCount = 0,
+  sipSettings = null,
+  simGatewayLink = null,
+  incomingCalls = [],
 }: TenantDashboardBentoProps) {
-  const [recentCalls, setRecentCalls] = useState<CallRecord[]>([]);
+  const [tenantCalls, setTenantCalls] = useState<TenantCallRecord[]>([]);
   const [callsLoading, setCallsLoading] = useState(true);
-  const [campaignConfirmedToday, setCampaignConfirmedToday] = useState(0);
+  const [activeKnowledgeCount, setActiveKnowledgeCount] = useState<number | null>(null);
+  const [pendingInviteCount, setPendingInviteCount] = useState(0);
 
   const tenantId = tenant?.tenantId;
 
+  // Read real tenant calls collection (tenants/{tenantId}/calls) — same source as Call History
   useEffect(() => {
     if (!tenantId) {
-      setRecentCalls([]);
+      setTenantCalls([]);
       setCallsLoading(false);
       return;
     }
 
     setCallsLoading(true);
     const callsQuery = query(
-      collection(db, 'calls'),
-      where('tenantId', '==', tenantId),
-      limit(25),
+      collection(db, 'tenants', tenantId, 'calls'),
+      orderBy('startedAt', 'desc'),
+      limit(40),
     );
 
     const unsubscribe = onSnapshot(
       callsQuery,
       (snapshot) => {
-        const docs = snapshot.docs
-          .map((d) => d.data() as CallRecord)
-          .sort((a, b) => {
-            const ta = a.createdAt && typeof a.createdAt.toMillis === 'function' ? a.createdAt.toMillis() : 0;
-            const tb = b.createdAt && typeof b.createdAt.toMillis === 'function' ? b.createdAt.toMillis() : 0;
-            return tb - ta;
-          })
-          .slice(0, 5);
-        setRecentCalls(docs);
+        const docs = snapshot.docs.map((d) => {
+          const data = d.data() as Omit<TenantCallRecord, 'id' | 'tenantId'>;
+          return {
+            id: d.id,
+            tenantId,
+            ...data,
+            durationSeconds: Number(data.durationSeconds) || 0,
+          };
+        });
+        setTenantCalls(docs);
         setCallsLoading(false);
       },
-      (error) => {
+      () => {
+        setTenantCalls([]);
         setCallsLoading(false);
-        handleFirestoreError(error, OperationType.LIST, 'calls');
       },
     );
 
     return () => unsubscribe();
   }, [tenantId]);
 
+  // Read real knowledge items so checklist tick reflects actual saved knowledge
   useEffect(() => {
     if (!tenantId) {
-      setCampaignConfirmedToday(0);
+      setActiveKnowledgeCount(0);
       return;
     }
 
-    const campaignCallsQuery = query(
-      collection(db, 'tenants', tenantId, 'calls'),
-      orderBy('startedAt', 'desc'),
-      limit(100),
+    const knowledgeQuery = query(
+      collection(db, 'tenants', tenantId, 'knowledgeItems'),
+      limit(12),
     );
-
-    const unsubscribe = onSnapshot(
-      campaignCallsQuery,
-      (snapshot) => {
-        const todayKey = getLocalDateKey(new Date());
-        let confirmedCount = 0;
-        for (const docSnap of snapshot.docs) {
-          const data = docSnap.data() as {
-            source?: unknown;
-            outcome?: unknown;
-            startedAt?: unknown;
-            endedAt?: unknown;
-          };
-          if (data.source !== 'campaign' || data.outcome !== 'confirmed') continue;
-          const d =
-            parseDateValue(data.startedAt as CallRecord['createdAt']) ??
-            parseDateValue(data.endedAt as CallRecord['createdAt']);
-          if (d && getLocalDateKey(d) === todayKey) {
-            confirmedCount += 1;
-          }
-        }
-        setCampaignConfirmedToday(confirmedCount);
+    const unsub = onSnapshot(
+      knowledgeQuery,
+      (snap) => {
+        const active = snap.docs.filter((d) => {
+          const data = d.data() as { active?: boolean };
+          return data.active !== false;
+        }).length;
+        setActiveKnowledgeCount(active);
       },
       () => {
-        setCampaignConfirmedToday(0);
+        setActiveKnowledgeCount(0);
       },
     );
-
-    return () => unsubscribe();
+    return () => unsub();
   }, [tenantId]);
+
+  // Read pending staff invites so inviting staff also ticks accurately
+  useEffect(() => {
+    if (!tenantId || isStaff) {
+      setPendingInviteCount(0);
+      return;
+    }
+    const invitesQuery = query(
+      collection(db, 'tenants', tenantId, 'staffInvites'),
+      limit(5),
+    );
+    const unsub = onSnapshot(
+      invitesQuery,
+      (snap) => {
+        setPendingInviteCount(snap.size);
+      },
+      () => {
+        setPendingInviteCount(0);
+      },
+    );
+    return () => unsub();
+  }, [tenantId, isStaff]);
+
+  const mergedCalls = useMemo(
+    () => mergeCallTimelines(tenantCalls, incomingCalls),
+    [tenantCalls, incomingCalls],
+  );
+  const recentCalls = useMemo(() => mergedCalls.slice(0, 5), [mergedCalls]);
+
+  const { liveTodayCalls, campaignConfirmedToday } = useMemo(() => {
+    const todayKey = getLocalDateKey(new Date());
+    let todayCount = 0;
+    let confirmedCount = 0;
+    for (const c of mergedCalls) {
+      const dt = getCallDate(c);
+      if (dt && getLocalDateKey(dt) === todayKey) {
+        todayCount += 1;
+        if (c.source === 'campaign' && c.outcome === 'confirmed') {
+          confirmedCount += 1;
+        }
+      }
+    }
+    return {
+      liveTodayCalls: todayCount,
+      campaignConfirmedToday: confirmedCount,
+    };
+  }, [mergedCalls]);
 
   const businessName = tenant?.businessName || 'আপনার ব্যবসা';
   const minutesBalance = tenant?.minutesBalance ?? 0;
-  const todayCalls = tenant?.todayCalls ?? 0;
-  const totalCalls = tenant?.totalCalls ?? 0;
+  const todayCalls = Math.max(tenant?.todayCalls ?? 0, liveTodayCalls);
+  const totalCalls = Math.max(tenant?.totalCalls ?? 0, mergedCalls.length);
 
-  const websiteDone = tenant?.setup?.websiteConnected === true;
-  const knowledgeDone = tenant?.setup?.knowledgeAdded === true;
-  const numberDone = tenant?.setup?.numberConfigured === true;
-  const channelLiveDone = websiteDone || numberDone;
-  const staffInvitedDone = totalStaffCount > 1;
+  // Real state derivation for every setup checklist item
+  const knowledgeDone =
+    (activeKnowledgeCount !== null && activeKnowledgeCount > 0) ||
+    tenant?.setup?.knowledgeAdded === true;
+  const widgetEnabled =
+    Boolean(tenant?.widgetKey) ||
+    tenant?.setup?.websiteConnected === true;
+  const numberActive =
+    isSipSoftphoneReady(sipSettings).ready ||
+    simGatewayLink?.status === 'active' ||
+    tenant?.setup?.numberConfigured === true;
+  const channelLiveDone = widgetEnabled || numberActive;
+  const staffDone = totalStaffCount > 1 || pendingInviteCount > 0;
   const firstCallDone = totalCalls > 0;
 
   const checklistRows = [
     {
       id: 'knowledge',
-      label: 'জ্ঞান যোগ করুন',
+      label: 'ব্যবসার জ্ঞান যোগ করুন',
+      meta:
+        activeKnowledgeCount && activeKnowledgeCount > 0
+          ? `${toBanglaNumber(activeKnowledgeCount)}টি তথ্য সক্রিয়`
+          : knowledgeDone
+            ? 'যুক্ত আছে'
+            : 'এখনো বাকি',
       done: knowledgeDone,
       target: 'knowledge' as TenantTabId,
       icon: BookOpen,
     },
     {
       id: 'channel',
-      label: 'উইজেট বা নাম্বার লাইভ করুন',
+      label: 'উইজেট বা নাম্বার চালু করুন',
+      meta: widgetEnabled
+        ? 'ওয়েব উইজেট চালু'
+        : numberActive
+          ? 'কল লাইন সক্রিয়'
+          : 'সেটআপ বাকি',
       done: channelLiveDone,
       target: 'numbers' as TenantTabId,
       icon: Globe,
     },
     {
       id: 'staff',
-      label: 'স্টাফ আমন্ত্রণ জানান',
-      done: staffInvitedDone,
+      label: 'স্টাফ যুক্ত করুন',
+      meta:
+        totalStaffCount > 1
+          ? `${toBanglaNumber(totalStaffCount)} জন সদস্য`
+          : pendingInviteCount > 0
+            ? `${toBanglaNumber(pendingInviteCount)}টি আমন্ত্রণ পাঠানো`
+            : 'টিম যোগ করুন',
+      done: staffDone,
       target: 'staff' as TenantTabId,
       icon: Users,
     },
     {
       id: 'first-call',
       label: 'প্রথম কল সম্পন্ন করুন',
+      meta: firstCallDone ? `${toBanglaNumber(totalCalls)}টি কল সম্পন্ন` : 'টেস্ট কল করুন',
       done: firstCallDone,
       target: 'live-calls' as TenantTabId,
+      targetSubtab: 'live',
       icon: Phone,
     },
   ];
@@ -209,12 +296,15 @@ export function TenantDashboardBento({
   const nextIncompleteStep = checklistRows.find((item) => !item.done) ?? null;
 
   const todayFormatted = formatTodayBanglaWithWeekday();
-  const statusLine = getHonestSetupStatus(
+  const statusLine = getHonestSetupStatus({
     tenant,
+    knowledgeDone,
+    channelDone: channelLiveDone,
+    firstCallDone,
     onlineStaffCount,
     totalStaffCount,
     pendingCallbackCount,
-  );
+  });
 
   // Minute gauge circular ring math (r = 52 -> circumference ≈ 326.73)
   const minuteRadius = 52;
@@ -250,7 +340,7 @@ export function TenantDashboardBento({
 
           <div className="relative z-10 flex items-start justify-between gap-4">
             <div className="min-w-0">
-              <p className="text-xs sm:text-sm font-medium text-[#0E6B5C] dark:text-[#E9A426]">
+              <p className="text-xs sm:text-sm font-medium text-[#0E6B5C] dark:text-[#E9A426] xona-digits">
                 {todayFormatted}
               </p>
               <h1 className="mt-2 font-serif-bn text-2xl sm:text-3xl lg:text-[2.15rem] font-bold leading-snug text-[#06231E] dark:text-[#FAF6F0] text-balance">
@@ -268,12 +358,12 @@ export function TenantDashboardBento({
               <div className="sm:hidden shrink-0 scale-75 origin-left -my-2">
                 <VoiceOrb size="sm" mode="active" showWaveform={false} />
               </div>
-              <p className="text-sm font-medium text-[#2C4E47] dark:text-[#FAF6F0]/90">
+              <p className="text-sm font-medium text-[#2C4E47] dark:text-[#FAF6F0]/90 xona-digits">
                 {statusLine}
               </p>
             </div>
             <span className="text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9] whitespace-nowrap shrink-0">
-              প্ল্যান: {tenant ? getPlanLabel(tenant.plan) : 'Trial'}
+              প্ল্যান: {tenant ? getPlanLabel(tenant.plan) : 'ট্রায়াল'}
             </span>
           </div>
         </section>
@@ -291,7 +381,7 @@ export function TenantDashboardBento({
             <svg
               viewBox="0 0 128 128"
               className="h-32 w-32 -rotate-90"
-              aria-label={`মিনিট বাকি ${minutesBalance}`}
+              aria-label={`মিনিট বাকি ${toBanglaNumber(minutesBalance)}`}
             >
               <circle
                 cx="64"
@@ -320,7 +410,7 @@ export function TenantDashboardBento({
             <div className="absolute inset-0 flex flex-col items-center justify-center">
               <CountUpNumber
                 value={minutesBalance}
-                className="font-serif-bn text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]"
+                className="xona-digits text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]"
               />
               <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9] mt-0.5">
                 মিনিট বাকি
@@ -360,9 +450,9 @@ export function TenantDashboardBento({
             <div>
               <CountUpNumber
                 value={todayCalls}
-                className="font-serif-bn text-5xl font-bold text-[#06231E] dark:text-[#FAF6F0]"
+                className="xona-digits text-5xl font-bold text-[#06231E] dark:text-[#FAF6F0]"
               />
-              <p className="mt-1.5 text-xs text-[#4C7169] dark:text-[#B9CFC9] tabular-nums">
+              <p className="mt-1.5 text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
                 মোট কল: {toBanglaNumber(totalCalls)}
               </p>
             </div>
@@ -384,23 +474,23 @@ export function TenantDashboardBento({
           </div>
 
           <div className="mt-5 pt-4 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 text-xs text-[#4C7169] dark:text-[#B9CFC9] space-y-1">
-            <p>
+            <p className="xona-digits">
               {todayCalls === 0
                 ? 'আজ এখনো কোনো কল আসেনি'
                 : `আজ মোট ${toBanglaNumber(todayCalls)}টি কল সম্পন্ন হয়েছে`}
             </p>
-            <p className="text-[#0E6B5C] dark:text-[#E9A426] font-semibold tabular-nums">
+            <p className="text-[#0E6B5C] dark:text-[#E9A426] font-semibold xona-digits">
               আজ অর্ডার কনফার্ম (ক্যাম্পেইন): {toBanglaNumber(campaignConfirmedToday)}টি
             </p>
           </div>
         </section>
 
-        {/* SETUP CHECKLIST TILE WITH PROGRESS RING */}
+        {/* SETUP CHECKLIST TILE WITH REAL STATE TICKS & DEEP LINKS */}
         <section className="lg:col-span-5 xona-glass p-6 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-3 pb-4 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
             <div>
-              <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                ৪ ধাপ
+              <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] xona-digits">
+                ৪ ধাপের প্রস্তুতি
               </p>
               <h2 className="mt-0.5 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
                 সেটআপ চেকলিস্ট
@@ -433,7 +523,7 @@ export function TenantDashboardBento({
                   />
                 )}
               </svg>
-              <span className="absolute text-xs font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+              <span className="absolute text-xs font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
                 {toBanglaNumber(completedSteps)}/{toBanglaNumber(checklistRows.length)}
               </span>
             </div>
@@ -442,7 +532,8 @@ export function TenantDashboardBento({
           <div className="mt-2 divide-y divide-[#0E6B5C]/10 dark:divide-[#FAF6F0]/8">
             {checklistRows.map((row) => {
               const Icon = row.icon;
-              if (isStaff) {
+              const staffBlocked = isStaff && (row.target === 'knowledge' || row.target === 'numbers');
+              if (staffBlocked) {
                 return (
                   <div
                     key={row.id}
@@ -460,15 +551,20 @@ export function TenantDashboardBento({
                           strokeWidth={1.8}
                         />
                       )}
-                      <span
-                        className={`text-sm font-semibold truncate ${
-                          row.done
-                            ? 'text-[#4C7169] dark:text-[#B9CFC9] line-through'
-                            : 'text-[#06231E] dark:text-[#FAF6F0]'
-                        }`}
-                      >
-                        {row.label}
-                      </span>
+                      <div className="min-w-0">
+                        <p
+                          className={`text-sm font-semibold truncate ${
+                            row.done
+                              ? 'text-[#4C7169] dark:text-[#B9CFC9] line-through'
+                              : 'text-[#06231E] dark:text-[#FAF6F0]'
+                          }`}
+                        >
+                          {row.label}
+                        </p>
+                        <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]/80 xona-digits">
+                          {row.meta}
+                        </p>
+                      </div>
                     </div>
                     <Icon className="h-4 w-4 text-[#0E6B5C]/65 dark:text-[#E9A426]/65 shrink-0" strokeWidth={1.8} />
                   </div>
@@ -478,7 +574,7 @@ export function TenantDashboardBento({
                 <button
                   key={row.id}
                   type="button"
-                  onClick={() => onNavigateTab(row.target)}
+                  onClick={() => onNavigateTab(row.target, row.targetSubtab)}
                   className="w-full py-3 flex items-center justify-between gap-3 text-left group hover:bg-[#0E6B5C]/[0.05] dark:hover:bg-[#FAF6F0]/[0.04] -mx-2 px-2 rounded-xl transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-3 min-w-0">
@@ -493,15 +589,20 @@ export function TenantDashboardBento({
                         strokeWidth={1.8}
                       />
                     )}
-                    <span
-                      className={`text-sm font-semibold truncate transition-colors ${
-                        row.done
-                          ? 'text-[#4C7169] dark:text-[#B9CFC9] line-through'
-                          : 'text-[#06231E] dark:text-[#FAF6F0] group-hover:text-[#0E6B5C] dark:group-hover:text-[#E9A426]'
-                      }`}
-                    >
-                      {row.label}
-                    </span>
+                    <div className="min-w-0">
+                      <p
+                        className={`text-sm font-semibold truncate transition-colors ${
+                          row.done
+                            ? 'text-[#4C7169] dark:text-[#B9CFC9] line-through'
+                            : 'text-[#06231E] dark:text-[#FAF6F0] group-hover:text-[#0E6B5C] dark:group-hover:text-[#E9A426]'
+                        }`}
+                      >
+                        {row.label}
+                      </p>
+                      <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]/80 xona-digits">
+                        {row.meta}
+                      </p>
+                    </div>
                   </div>
                   <div className="flex items-center gap-1.5 text-[#0E6B5C] dark:text-[#E9A426] shrink-0">
                     <Icon className="h-4 w-4 opacity-70" strokeWidth={1.8} />
@@ -516,7 +617,7 @@ export function TenantDashboardBento({
             <div className="mt-4 pt-3 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
               <button
                 type="button"
-                onClick={() => onNavigateTab(nextIncompleteStep.target)}
+                onClick={() => onNavigateTab(nextIncompleteStep.target, nextIncompleteStep.targetSubtab)}
                 className="xona-btn-primary w-full justify-between px-4 py-2.5 text-xs sm:text-sm cursor-pointer"
               >
                 <span>পরবর্তী কাজ: {nextIncompleteStep.label}</span>
@@ -533,10 +634,9 @@ export function TenantDashboardBento({
           </h2>
 
           <div className="space-y-2.5 flex-1 flex flex-col justify-center">
-            {/* Action 1: Marigold primary glowing CTA */}
             <button
               type="button"
-              onClick={() => onNavigateTab('live-calls')}
+              onClick={() => onNavigateTab('live-calls', 'live')}
               className="xona-btn-primary w-full justify-between px-4 py-3 text-sm cursor-pointer"
             >
               <span className="inline-flex items-center gap-2.5">
@@ -546,7 +646,6 @@ export function TenantDashboardBento({
               <ArrowUpRight className="h-4 w-4 shrink-0" strokeWidth={2} />
             </button>
 
-            {/* Action 2: Deep teal rich surface button */}
             <button
               type="button"
               onClick={() => onNavigateTab(isStaff ? 'call-history' : 'knowledge')}
@@ -559,7 +658,6 @@ export function TenantDashboardBento({
               <ArrowUpRight className="h-4 w-4 shrink-0 opacity-80" strokeWidth={2} />
             </button>
 
-            {/* Action 3: Subtle hairline bordered button */}
             <button
               type="button"
               onClick={() => onNavigateTab('staff')}
@@ -575,75 +673,82 @@ export function TenantDashboardBento({
         </section>
       </div>
 
-      {/* WIDE RECENT CALLS TILE (reads real calls collection filtered by tenantId, latest 5) */}
+      {/* WIDE RECENT CALLS TILE (reads real tenants/{tenantId}/calls + incomingCalls, zero skeleton duplication) */}
       <section className="xona-glass p-6 sm:p-7">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-5 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
           <div>
             <h2 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
               সাম্প্রতিক কল
             </h2>
-            <p className="text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9] mt-0.5">
-              সর্বশেষ ৫টি কলের তালিকা
+            <p className="text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9] mt-0.5 xona-digits">
+              সর্বশেষ {toBanglaNumber(Math.min(recentCalls.length || 5, 5))}টি কলের তালিকা
             </p>
           </div>
           <button
             type="button"
-            onClick={() => onNavigateTab('call-history')}
+            onClick={() => onNavigateTab('call-history', 'history')}
             className="inline-flex items-center gap-1 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline self-start sm:self-auto cursor-pointer"
           >
-            <span>কল হিস্ট্রি দেখুন</span>
+            <span>সব কল দেখুন</span>
             <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
           </button>
         </div>
 
         {callsLoading ? (
-          <div className="mt-5 space-y-3">
-            <div className="h-14 rounded-2xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
-            <div className="h-14 rounded-2xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+          <div className="py-10 flex items-center justify-center gap-2.5 text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+            <Loader2 className="h-4 w-4 animate-spin text-[#0E6B5C] dark:text-[#E9A426]" />
+            <span>সাম্প্রতিক কল লোড হচ্ছে...</span>
           </div>
         ) : recentCalls.length === 0 ? (
-          /* Designed empty state: stacked recording-row silhouettes with flat waveforms */
-          <div className="mt-6">
-            <div className="space-y-2.5" aria-hidden="true">
-              {[0.72, 0.48, 0.28].map((opacity, idx) => (
-                <div
-                  key={idx}
-                  style={{ opacity }}
-                  className="rounded-2xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#0E6B5C]/[0.03] dark:bg-[#06231E]/55 px-4 py-3.5 flex items-center justify-between gap-4"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="h-8 w-8 rounded-full border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 shrink-0" />
-                    <div className="space-y-1.5">
-                      <div className="h-2.5 w-28 sm:w-36 rounded-full bg-[#0E6B5C]/18 dark:bg-[#FAF6F0]/14" />
-                      <div className="h-2 w-20 rounded-full bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8" />
-                    </div>
-                  </div>
-                  {/* Flat silent waveform line */}
-                  <div className="hidden sm:flex items-center flex-1 max-w-xs px-4">
-                    <div className="h-[1.5px] w-full rounded-full bg-gradient-to-r from-transparent via-[#0E6B5C]/25 dark:via-[#FAF6F0]/22 to-transparent" />
-                  </div>
-                  <div className="h-2.5 w-12 rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10 shrink-0" />
-                </div>
-              ))}
+          <div className="mt-5 py-7 text-center space-y-4">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/35 text-[#0E6B5C] dark:text-[#E9A426]">
+              <PhoneCall className="h-5 w-5" strokeWidth={1.8} />
             </div>
-
-            <div className="mt-6 text-center">
+            <div className="space-y-1">
               <p className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                এখনো কোনো কল হয়নি
+                এখনো কোনো কল রেকর্ড হয়নি
               </p>
-              <p className="mt-1 text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9]">
-                কাস্টমার কল শুরু হলে রেকর্ডিং ও সারাংশসহ সর্বশেষ কলগুলো এখানে চলে আসবে।
+              <p className="text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9] max-w-md mx-auto">
+                লাইভ টেস্ট কল করে আপনার AI রিসেপশনিস্টের উত্তর ও সারাংশ এখনই যাচাই করুন।
               </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => onNavigateTab('live-calls', 'live')}
+                className="xona-btn-primary px-5 py-2.5 text-xs sm:text-sm cursor-pointer"
+              >
+                <PhoneCall className="h-4 w-4" strokeWidth={2} />
+                <span>প্রথম টেস্ট কল করুন</span>
+              </button>
+              {!isStaff && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('numbers')}
+                  className="xona-btn-secondary px-4 py-2.5 text-xs sm:text-sm cursor-pointer"
+                >
+                  <span>উইজেট ও নাম্বার সেটআপ</span>
+                </button>
+              )}
             </div>
           </div>
         ) : (
           <div className="mt-2 divide-y divide-[#0E6B5C]/10 dark:divide-[#FAF6F0]/10">
             {recentCalls.map((call) => {
-              const isOutbound = call.direction === 'outbound';
+              const isOutbound =
+                call.direction === 'outbound' ||
+                call.source === 'campaign' ||
+                call.source === 'sip-outbound' ||
+                call.source === 'sip-ai-outbound';
+              const callDate = getCallDate(call);
+              const firstLine = getSummaryFirstLine(call.summary);
+
               return (
-                <div
-                  key={call.callId}
-                  className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                <button
+                  key={call.id}
+                  type="button"
+                  onClick={() => onNavigateTab('call-history', 'history')}
+                  className="w-full py-3.5 -mx-2 px-2 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-left hover:bg-[#0E6B5C]/[0.05] dark:hover:bg-[#FAF6F0]/[0.04] transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#0E6B5C]/35 dark:text-[#E9A426]">
@@ -655,19 +760,22 @@ export function TenantDashboardBento({
                     </div>
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
-                        {call.callerName || call.callerPhone || 'অজানা কলার'}
+                        {call.customerName?.trim() ||
+                          call.customerPhone?.trim() ||
+                          'অজানা কলার'}
                       </p>
                       <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] truncate">
-                        {call.summary || (isOutbound ? 'আউটগোয়িং কল' : 'ইনকামিং কল')}
+                        {firstLine || formatSourceLabel(call.source, call.isTest)}
                       </p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-3 text-xs text-[#42665E] dark:text-[#B9CFC9] tabular-nums shrink-0 pl-12 sm:pl-0">
+                  <div className="flex items-center gap-2.5 text-xs text-[#42665E] dark:text-[#B9CFC9] xona-digits shrink-0 pl-12 sm:pl-0">
                     <span>{formatCallDuration(call.durationSeconds)}</span>
                     <span aria-hidden="true">·</span>
-                    <span>{formatBanglaDate(call.createdAt)}</span>
+                    <span>{formatBanglaDateTimeWithSeparator(callDate)}</span>
+                    <ArrowUpRight className="h-3.5 w-3.5 opacity-65 shrink-0" />
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>

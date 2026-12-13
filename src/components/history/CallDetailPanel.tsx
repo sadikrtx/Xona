@@ -23,17 +23,20 @@ import {
   X,
 } from 'lucide-react';
 import {
+  formatBanglaDateTimeWithSeparator,
   formatBanglaWeekdayDate,
   formatCallTime,
   formatDurationDigits,
   formatSourceLabel,
   getCallDate,
+  getCallOutcomeBadgeMeta,
   isSafeRecordingUrl,
+  parseDateValue,
   parseTranscriptLines,
   sanitizeTelHref,
 } from '../../lib/callHistoryUtils';
 import {
-  formatBanglaDateTime,
+  toBanglaNumber,
   type SupervisorActionType,
   type SupervisorLogRecord,
   type TenantCallRecord,
@@ -152,9 +155,9 @@ function RecordingPlayer({ src }: { src: string }) {
         <button
           type="button"
           onClick={handleCycleSpeed}
-          className="rounded-full border border-[#0E6B5C]/25 dark:border-[#FAF6F0]/20 px-2.5 py-1 text-xs font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums cursor-pointer shrink-0"
+          className="rounded-full border border-[#0E6B5C]/25 dark:border-[#FAF6F0]/20 px-2.5 py-1 text-xs font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits cursor-pointer shrink-0"
         >
-          {PLAYBACK_SPEEDS[speedIdx]}x
+          {toBanglaNumber(PLAYBACK_SPEEDS[speedIdx])}x
         </button>
       </div>
     </div>
@@ -274,6 +277,16 @@ export function CallDetailPanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+            {(() => {
+              const outcomeBadge = getCallOutcomeBadgeMeta(call);
+              return (
+                <span
+                  className={`inline-flex items-center rounded-full px-3 py-1 font-bold ${outcomeBadge.className}`}
+                >
+                  {outcomeBadge.label}
+                </span>
+              );
+            })()}
             <span className="inline-flex items-center gap-1.5 rounded-full bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/40 text-[#0E6B5C] dark:text-[#7CEAD0] px-3 py-1">
               <Globe className="h-3.5 w-3.5" strokeWidth={1.8} />
               <span>{sourceLabel}</span>
@@ -291,11 +304,11 @@ export function CallDetailPanel({
               </span>
             )}
             {call.staffName && (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/40 text-[#0E6B5C] dark:text-[#7CEAD0] px-3 py-1">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/40 text-[#0E6B5C] dark:text-[#7CEAD0] px-3 py-1 xona-digits">
                 <User className="h-3.5 w-3.5" strokeWidth={1.9} />
                 <span>
                   {call.staffName}
-                  {call.staffExtension ? ` · Ext ${call.staffExtension}` : ''}
+                  {call.staffExtension ? ` · এক্সটেনশন ${toBanglaNumber(call.staffExtension)}` : ''}
                 </span>
               </span>
             )}
@@ -314,23 +327,12 @@ export function CallDetailPanel({
                 <span>#{call.orderId}</span>
               </span>
             )}
-            {(call.status === 'missed' || call.status === 'no-answer' || call.status === 'busy' || call.status === 'failed') && (
-              <span className="inline-flex items-center rounded-full bg-[#E4572E]/16 text-[#B53714] dark:text-[#FF9E82] px-3 py-1">
-                {call.status === 'busy'
-                  ? 'লাইনে ব্যস্ত'
-                  : call.status === 'no-answer'
-                    ? 'উত্তর মেলেনি'
-                    : call.status === 'failed'
-                      ? 'সংযোগ ব্যর্থ'
-                      : 'মিসড কল'}
-              </span>
-            )}
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 text-[#274640] dark:text-[#FAF6F0] px-3 py-1 tabular-nums">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 text-[#274640] dark:text-[#FAF6F0] px-3 py-1 xona-digits">
               <Clock className="h-3.5 w-3.5 text-[#E9A426]" strokeWidth={1.9} />
               <span>{durationLabel}</span>
             </span>
-            <span className="inline-flex items-center gap-1 rounded-full border border-[#E9A426]/35 bg-[#E9A426]/10 text-[#9A650B] dark:text-[#E9A426] px-3 py-1 tabular-nums">
-              <span>{minutesUsed} মিনিট</span>
+            <span className="inline-flex items-center gap-1 rounded-full border border-[#E9A426]/35 bg-[#E9A426]/10 text-[#9A650B] dark:text-[#E9A426] px-3 py-1 xona-digits">
+              <span>{toBanglaNumber(minutesUsed)} মিনিট</span>
             </span>
           </div>
 
@@ -412,9 +414,9 @@ export function CallDetailPanel({
         {/* Unanswered Questions of This Call */}
         {unansweredList.length > 0 && (
           <section className="space-y-2.5">
-            <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[#9A650B] dark:text-[#E9A426]">
+            <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[#9A650B] dark:text-[#E9A426] xona-digits">
               <HelpCircle className="h-3.5 w-3.5" strokeWidth={1.9} />
-              <span>উত্তর না পাওয়া প্রশ্ন ({unansweredList.length})</span>
+              <span>উত্তর না পাওয়া প্রশ্ন ({toBanglaNumber(unansweredList.length)})</span>
             </h3>
 
             <div className="space-y-2">
@@ -534,9 +536,9 @@ export function CallDetailPanel({
         {/* Supervisor Actions Audit Log */}
         {supervisorLogs.length > 0 && (
           <section className="space-y-2.5">
-            <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+            <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] xona-digits">
               <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.9} />
-              <span>সুপারভাইজার অ্যাকশন লগ ({supervisorLogs.length})</span>
+              <span>সুপারভাইজার অ্যাকশন লগ ({toBanglaNumber(supervisorLogs.length)})</span>
             </h3>
             <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/60 divide-y divide-[#0E6B5C]/10 dark:divide-[#FAF6F0]/10">
               {supervisorLogs.map((log) => (
@@ -545,8 +547,8 @@ export function CallDetailPanel({
                     <span className="font-bold text-[#0E6B5C] dark:text-[#E9A426]">
                       {SUPERVISOR_ACTION_LABELS[log.action]}
                     </span>
-                    <span className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] tabular-nums">
-                      {log.actorName} · {formatBanglaDateTime(log.createdAt)}
+                    <span className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                      {log.actorName} · {formatBanglaDateTimeWithSeparator(parseDateValue(log.createdAt))}
                     </span>
                   </div>
                   {log.note && (

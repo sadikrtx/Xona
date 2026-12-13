@@ -14,9 +14,9 @@ import {
 import { useSiteSettings } from '../../contexts/SiteSettingsContext';
 
 type HealthStatus =
-  | { state: 'ok'; message: string; timeLabel: string }
-  | { state: 'missing_secrets'; message: string; secrets: string[]; timeLabel: string }
-  | { state: 'error'; message: string; timeLabel: string };
+  | { state: 'ok'; message: string; rawDetail: string; timeLabel: string }
+  | { state: 'missing_secrets'; message: string; secrets: string[]; rawDetail: string; timeLabel: string }
+  | { state: 'error'; message: string; rawDetail?: string; timeLabel: string };
 
 export function BrainWorkerCard() {
   const { workerUrl, settingsLoaded, updateWorkerUrl } = useSiteSettings();
@@ -118,12 +118,14 @@ export function BrainWorkerCard() {
         signal: controller.signal,
       });
 
+      const rawText = await res.text();
       let payload: Record<string, unknown> | null = null;
       try {
-        payload = (await res.json()) as Record<string, unknown>;
+        payload = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : null;
       } catch {
         payload = null;
       }
+      const rawDetail = `HTTP ${res.status} · ${rawText.trim().slice(0, 300) || '(empty body)'}`;
 
       const missingSecrets = Array.isArray(payload?.missingSecrets)
         ? payload.missingSecrets.filter((s): s is string => typeof s === 'string' && s.length > 0)
@@ -134,6 +136,7 @@ export function BrainWorkerCard() {
           state: 'missing_secrets',
           message: 'Worker সাড়া দিয়েছে, তবে কিছু সিক্রেট কনফিগার করা হয়নি:',
           secrets: missingSecrets,
+          rawDetail,
           timeLabel,
         });
       } else if (res.ok && payload && payload.ok === true) {
@@ -144,6 +147,7 @@ export function BrainWorkerCard() {
         setHealthResult({
           state: 'ok',
           message: `সংযোগ ঠিক আছে — Brain Worker সচল আছে${version}`,
+          rawDetail,
           timeLabel,
         });
       } else if (res.ok && payload && payload.ok === false) {
@@ -154,25 +158,29 @@ export function BrainWorkerCard() {
         setHealthResult({
           state: 'error',
           message: detail,
+          rawDetail,
           timeLabel,
         });
       } else if (res.ok) {
         setHealthResult({
           state: 'error',
           message: 'সার্ভার সাড়া দিয়েছে, তবে সঠিক health ডেটা মেলেনি',
+          rawDetail,
           timeLabel,
         });
       } else {
         setHealthResult({
           state: 'error',
           message: `Worker সাড়া দেয়নি (HTTP ${res.status})`,
+          rawDetail,
           timeLabel,
         });
       }
-    } catch {
+    } catch (err) {
       setHealthResult({
         state: 'error',
         message: 'Worker-এ পৌঁছানো যায়নি — URL বা নেটওয়ার্ক যাচাই করুন',
+        rawDetail: err instanceof Error ? err.message : undefined,
         timeLabel,
       });
     } finally {
@@ -247,7 +255,7 @@ export function BrainWorkerCard() {
                 ) : (
                   <>
                     <Activity className="h-4 w-4" strokeWidth={2} />
-                    <span>টেস্ট করুন</span>
+                    <span>Worker টেস্ট করুন</span>
                   </>
                 )}
               </button>
@@ -281,6 +289,11 @@ export function BrainWorkerCard() {
                     {healthResult.secrets.join(', ')}
                   </p>
                 )}
+                {healthResult.rawDetail && (
+                  <p className="font-mono text-[11px] pl-6 opacity-85 break-all">
+                    {healthResult.rawDetail}
+                  </p>
+                )}
               </div>
             )}
 
@@ -305,7 +318,7 @@ export function BrainWorkerCard() {
                 maxLength={500}
                 value={draftUrl}
                 onChange={(e) => setDraftUrl(e.target.value)}
-                placeholder="https://xona-brain.your-account.workers.dev"
+                placeholder="https://xona.muktasadik8.workers.dev"
                 className="xona-input font-mono text-sm"
               />
             </div>

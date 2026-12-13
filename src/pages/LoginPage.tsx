@@ -1,22 +1,42 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { ArrowLeft, CheckCircle2, Eye, EyeOff, KeyRound, Loader2, LogIn } from 'lucide-react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { ArrowLeft, CheckCircle2, Eye, EyeOff, KeyRound, Loader2, Lock, LogIn, Wrench } from 'lucide-react';
 import { AuthSplitShell } from '../components/AuthSplitShell';
+import { TotpChallengeScreen } from '../components/TotpChallengeScreen';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
+import { extractReturnTo } from '../lib/authRouting';
 import { translateAuthError } from '../lib/firebase';
+import {
+  clearLoginFailures,
+  getLockoutState,
+  recordLoginFailure,
+  type LockoutState,
+} from '../lib/securityUtils';
+import { toBanglaNumber } from '../types/xona';
 
 export function LoginPage() {
-  const { siteName } = useSiteSettings();
-  const { signIn, sendPasswordReset, user, authReady, profileLoading, isSuperAdmin, portalMode } =
-    useAuth();
+  const { siteName, launchSettings } = useSiteSettings();
+  const {
+    signIn,
+    sendPasswordReset,
+    user,
+    userLink,
+    authReady,
+    profileLoading,
+    totpRequired,
+    totpConfigLoading,
+  } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const returnTo = extractReturnTo(location.search, location.state);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [lockout, setLockout] = useState<LockoutState>(() => getLockoutState('merchant'));
 
   const [forgotMode, setForgotMode] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
@@ -25,18 +45,63 @@ export function LoginPage() {
   const [resetSuccess, setResetSuccess] = useState<string | null>(null);
 
   useEffect(() => {
-    if (authReady && !profileLoading && user && !submitting) {
-      if (portalMode === 'admin' && isSuperAdmin) {
-        navigate('/admin', { replace: true });
-      } else {
-        navigate('/app', { replace: true });
-      }
+    setLockout(getLockoutState('merchant', email));
+  }, [email]);
+
+  useEffect(() => {
+    if (!lockout.locked) return;
+    const timer = window.setInterval(() => {
+      setLockout(getLockoutState('merchant', email));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [lockout.locked, email]);
+
+  useEffect(() => {
+    if (
+      authReady &&
+      !profileLoading &&
+      !totpConfigLoading &&
+      user &&
+      userLink &&
+      !totpRequired &&
+      !submitting
+    ) {
+      navigate(returnTo, { replace: true });
     }
-  }, [authReady, profileLoading, user, portalMode, isSuperAdmin, submitting, navigate]);
+  }, [
+    authReady,
+    profileLoading,
+    totpConfigLoading,
+    user,
+    userLink,
+    totpRequired,
+    submitting,
+    returnTo,
+    navigate,
+  ]);
+
+  if (authReady && !totpConfigLoading && user && totpRequired) {
+    return (
+      <TotpChallengeScreen
+        scope="merchant"
+        portalLabel="দুই-ধাপের যাচাই (2FA)"
+        onSuccess={() => navigate(returnTo, { replace: true })}
+      />
+    );
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+
+    const activeLock = getLockoutState('merchant', email);
+    if (activeLock.locked) {
+      setLockout(activeLock);
+      setErrorMessage(
+        `একাধিক ভুল প্রচেষ্টার কারণে লগইন সাময়িক স্থগিত। ${toBanglaNumber(activeLock.remainingSeconds)} সেকেন্ড পর আবার চেষ্টা করুন।`,
+      );
+      return;
+    }
 
     if (!email.trim()) {
       setErrorMessage('আপনার ইমেইল ঠিকানা লিখুন।');
@@ -49,10 +114,22 @@ export function LoginPage() {
 
     setSubmitting(true);
     try {
-      await signIn(email, password, 'merchant');
-      navigate('/app', { replace: true });
+      const result = await signIn(email, password);
+      clearLoginFailures('merchant', email);
+      setLockout(getLockoutState('merchant', email));
+      if (!result.totpRequired) {
+        navigate(returnTo, { replace: true });
+      }
     } catch (err) {
-      setErrorMessage(translateAuthError(err));
+      const nextLock = recordLoginFailure('merchant', email);
+      setLockout(nextLock);
+      if (nextLock.locked) {
+        setErrorMessage(
+          `অতিরিক্ত ভুল প্রচেষ্টার কারণে লগইন সাময়িক ব্লক করা হয়েছে। ${toBanglaNumber(nextLock.remainingSeconds)} সেকেন্ড পর চেষ্টা করুন।`,
+        );
+      } else {
+        setErrorMessage(translateAuthError(err));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -105,9 +182,28 @@ export function LoginPage() {
             : `আপনার ${siteName} অ্যাকাউন্টের ইমেইল ও পাসওয়ার্ড দিন।`}
         </p>
 
+        {launchSettings.maintenanceMode && (
+          <div className="mt-4 rounded-2xl border border-[#E9A426]/45 bg-[#E9A426]/12 px-4 py-3 text-xs sm:text-sm text-[#7A5106] dark:text-[#F8D186] flex items-start gap-2.5">
+            <Wrench className="h-4 w-4 shrink-0 mt-0.5 text-[#E9A426]" strokeWidth={2} />
+            <span>{launchSettings.maintenanceText}</span>
+          </div>
+        )}
+
         {!forgotMode ? (
           <>
-            {errorMessage && (
+            {lockout.locked && (
+              <div
+                role="alert"
+                className="mt-5 rounded-2xl border border-[#E9A426]/50 bg-[#E9A426]/12 px-4 py-3 text-sm text-[#7A5106] dark:text-[#F8D186] flex items-start gap-2.5"
+              >
+                <Lock className="h-4 w-4 shrink-0 mt-0.5 text-[#E9A426]" strokeWidth={2} />
+                <span>
+                  নিরাপত্তার জন্য সাময়িক বিরতি: {toBanglaNumber(lockout.remainingSeconds)} সেকেন্ড অপেক্ষা করুন।
+                </span>
+              </div>
+            )}
+
+            {errorMessage && !lockout.locked && (
               <div
                 role="alert"
                 className="mt-5 rounded-2xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-4 py-3 text-sm text-[#B53714] dark:text-[#FFB09A]"
@@ -180,13 +276,18 @@ export function LoginPage() {
 
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || lockout.locked}
                 className="xona-btn-primary w-full py-3.5 text-sm mt-2 cursor-pointer"
               >
                 {submitting ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
                     <span>প্রবেশ করা হচ্ছে...</span>
+                  </>
+                ) : lockout.locked ? (
+                  <>
+                    <Lock className="h-4 w-4" strokeWidth={2} />
+                    <span>{toBanglaNumber(lockout.remainingSeconds)} সেকেন্ড অপেক্ষা করুন</span>
                   </>
                 ) : (
                   <>
@@ -200,7 +301,12 @@ export function LoginPage() {
             <p className="mt-6 text-center text-sm text-[#42665E] dark:text-[#B9CFC9]">
               নতুন অ্যাকাউন্ট খুলতে চান?{' '}
               <Link
-                to="/signup"
+                to={
+                  returnTo !== '/app'
+                    ? `/signup?returnTo=${encodeURIComponent(returnTo)}`
+                    : '/signup'
+                }
+                state={{ from: returnTo }}
                 className="font-semibold text-[#0E6B5C] hover:underline dark:text-[#E9A426]"
               >
                 শুরু করুন

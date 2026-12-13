@@ -39,6 +39,10 @@ import {
   WEBRTC_CONNECT_TIMEOUT_MS,
 } from '../../lib/handoffUtils';
 import { normalizeBdPhone } from '../../lib/sipUtils';
+import {
+  checkWidgetCallRateLimit,
+  recordWidgetCallAttempt,
+} from '../../lib/securityUtils';
 import { getStaffInitials } from '../../lib/staffUtils';
 import { formatCallDuration, toBanglaNumber } from '../../types/xona';
 
@@ -54,6 +58,10 @@ export interface CallStageProps {
   reserveCloseSpace?: boolean;
   demoMode?: boolean;
   maxCapSeconds?: number;
+  rateLimitPerMinute?: number;
+  disabledReason?: string | null;
+  disabledActionLabel?: string;
+  onDisabledAction?: () => void;
   callerName?: string;
   callerPhone?: string;
   useCallerNameInGreeting?: boolean;
@@ -100,6 +108,10 @@ export function CallStage({
   reserveCloseSpace = false,
   demoMode = false,
   maxCapSeconds,
+  rateLimitPerMinute,
+  disabledReason = null,
+  disabledActionLabel,
+  onDisabledAction,
   callerName,
   callerPhone,
   useCallerNameInGreeting = false,
@@ -862,11 +874,31 @@ export function CallStage({
   }, [cleanupHandoffRtcAndTimers, workerUrl]);
 
   const handleStartCall = async () => {
+    if (disabledReason) {
+      setErrorMessage(disabledReason);
+      setIsMicError(false);
+      setPhase('error');
+      return;
+    }
+
     if (!workerUrl.trim()) {
       setErrorMessage('সার্ভিস এখনো চালু হয়নি, অ্যাডমিনের সাথে যোগাযোগ করুন।');
       setIsMicError(false);
       setPhase('error');
       return;
+    }
+
+    if (rateLimitPerMinute && rateLimitPerMinute > 0) {
+      const rateCheck = checkWidgetCallRateLimit(widgetKey, rateLimitPerMinute);
+      if (!rateCheck.allowed) {
+        setErrorMessage(
+          `অল্প সময়ে অনেকগুলো কল শুরু হয়েছে — অনুগ্রহ করে ${toBanglaNumber(rateCheck.retryAfterSeconds)} সেকেন্ড পরে আবার চেষ্টা করুন।`,
+        );
+        setIsMicError(false);
+        setPhase('error');
+        return;
+      }
+      recordWidgetCallAttempt(widgetKey);
     }
 
     endingRef.current = false;
@@ -1502,38 +1534,79 @@ export function CallStage({
               </form>
             )}
 
-            {/* Live Glass Caption Bubbles */}
-            {!isHandoffConnecting && (lastCustomerLine || lastAiLine) && (
-              <div className="mt-4 w-full space-y-2 text-left">
-                {lastCustomerLine && (
-                  <div className="ml-auto max-w-[88%] rounded-2xl rounded-br-sm border border-[#2FBF71]/30 bg-[#0E6B5C]/40 backdrop-blur-md px-3.5 py-2 text-xs sm:text-sm text-[#FAF6F0]">
-                    <span className="block text-[10px] font-semibold text-[#7CE8AB] mb-0.5">
-                      আপনি
-                    </span>
-                    <p className="leading-snug line-clamp-2">{lastCustomerLine}</p>
-                  </div>
-                )}
+            {/* Dedicated Live Transcript Area */}
+            {!isHandoffConnecting && (isLiveOrHandoff || transcript.length > 0) && (
+              <div className="mt-4 w-full rounded-2xl border border-[#FAF6F0]/14 bg-[#0A2E27]/72 backdrop-blur-md text-left overflow-hidden">
+                <div className="px-3.5 py-2 border-b border-[#FAF6F0]/10 flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#E9A426]">
+                    <FileText className="h-3.5 w-3.5" strokeWidth={1.9} />
+                    <span>লাইভ ট্রান্সক্রিপ্ট</span>
+                    {transcript.length > 0 && (
+                      <span className="text-[#B9CFC9] font-normal xona-digits">
+                        · {toBanglaNumber(transcript.length)} লাইন
+                      </span>
+                    )}
+                  </span>
+                  {transcript.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setTranscriptOpen(true)}
+                      className="text-[11px] font-semibold text-[#7CE8AB] hover:underline cursor-pointer"
+                    >
+                      বড় করে দেখুন
+                    </button>
+                  )}
+                </div>
 
-                {lastAiLine && (
-                  <div className="mr-auto max-w-[88%] rounded-2xl rounded-bl-sm border border-[#E9A426]/30 bg-[#0A2E27]/78 backdrop-blur-md px-3.5 py-2 text-xs sm:text-sm text-[#FAF6F0]">
-                    <span className="block text-[10px] font-semibold text-[#E9A426] mb-0.5">
-                      {activeBotName || 'AI'}
-                    </span>
-                    <p className="leading-snug line-clamp-3">{lastAiLine}</p>
-                  </div>
-                )}
+                <div
+                  aria-live="polite"
+                  className="max-h-44 overflow-y-auto px-3 py-2.5 space-y-2 select-text"
+                >
+                  {transcript.length === 0 ? (
+                    <p className="py-3 text-center text-xs text-[#B9CFC9]/80">
+                      কথা বললেই কাস্টমার ও {activeBotName || 'AI'}-এর কথোপকথন এখানে লাইভ দেখা যাবে...
+                    </p>
+                  ) : (
+                    transcript.slice(-12).map((item) =>
+                      item.speaker === 'system' ? (
+                        <div
+                          key={item.id}
+                          className="rounded-lg border border-[#2FBF71]/28 bg-[#2FBF71]/10 px-2.5 py-1 text-center text-[11px] font-semibold text-[#7CE8AB]"
+                        >
+                          {item.text}
+                        </div>
+                      ) : (
+                        <div
+                          key={item.id}
+                          className={`max-w-[90%] rounded-xl px-3 py-1.5 text-xs leading-relaxed ${
+                            item.speaker === 'customer'
+                              ? 'ml-auto rounded-br-sm border border-[#2FBF71]/30 bg-[#0E6B5C]/45 text-[#FAF6F0]'
+                              : 'mr-auto rounded-bl-sm border border-[#E9A426]/28 bg-[#06231E]/80 text-[#FAF6F0]'
+                          }`}
+                        >
+                          <span
+                            className={`block text-[10px] font-semibold mb-0.5 ${
+                              item.speaker === 'customer' ? 'text-[#7CE8AB]' : 'text-[#E9A426]'
+                            }`}
+                          >
+                            {item.speaker === 'customer' ? 'আপনি' : activeBotName || 'AI'}
+                          </span>
+                          <p>{item.text}</p>
+                        </div>
+                      ),
+                    )
+                  )}
+                </div>
               </div>
             )}
 
-            {transcript.length > 0 && !isHandoffConnecting && (
-              <button
-                type="button"
-                onClick={() => setTranscriptOpen(true)}
-                className="mt-3 inline-flex items-center gap-1.5 text-xs font-semibold text-[#E9A426] hover:text-[#F6C868] transition-colors cursor-pointer"
-              >
-                <FileText className="h-3.5 w-3.5" strokeWidth={1.9} />
-                <span>পুরো কথোপকথন ({toBanglaNumber(transcript.length)})</span>
-              </button>
+            {phase === 'idle' && mode === 'tenant-test' && transcript.length === 0 && (
+              <div className="mt-4 w-full rounded-2xl border border-[#FAF6F0]/10 bg-[#0A2E27]/45 px-3.5 py-2.5 text-left flex items-center gap-2.5 text-xs text-[#B9CFC9]">
+                <FileText className="h-4 w-4 text-[#E9A426] shrink-0" strokeWidth={1.8} />
+                <span>
+                  কল শুরু হলে কাস্টমার ও {activeBotName || 'AI'}-এর কথোপকথন এখানে লাইভ ট্রান্সক্রিপ্ট হিসেবে দেখা যাবে।
+                </span>
+              </div>
             )}
           </div>
         )}
@@ -1543,10 +1616,28 @@ export function CallStage({
       <footer className="relative z-10 px-4 pb-6 pt-3 sm:px-7 sm:pb-8">
         {phase === 'idle' ? (
           <div className="flex flex-col items-center gap-3">
+            {disabledReason && (
+              <div
+                role="status"
+                className="w-full max-w-sm rounded-2xl border border-[#E4572E]/45 bg-[#E4572E]/16 px-4 py-3 text-center text-xs text-[#FFD0C2] space-y-2"
+              >
+                <p className="font-medium leading-relaxed">{disabledReason}</p>
+                {disabledActionLabel && onDisabledAction && (
+                  <button
+                    type="button"
+                    onClick={onDisabledAction}
+                    className="inline-flex items-center justify-center rounded-full bg-[#E9A426] px-4 py-1.5 text-xs font-bold text-[#06231E] hover:brightness-105 cursor-pointer"
+                  >
+                    {disabledActionLabel}
+                  </button>
+                )}
+              </div>
+            )}
             <button
               type="button"
+              disabled={Boolean(disabledReason)}
               onClick={() => void handleStartCall()}
-              className="xona-btn-primary px-8 py-4 text-base shadow-[0_14px_40px_-8px_rgba(233,164,38,0.65)] cursor-pointer"
+              className="xona-btn-primary px-8 py-4 text-base shadow-[0_14px_40px_-8px_rgba(233,164,38,0.65)] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <Phone className="h-5 w-5" strokeWidth={2.1} />
               <span>কল শুরু করুন</span>

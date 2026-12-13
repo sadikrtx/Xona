@@ -49,6 +49,7 @@ import { TenantSettingsView } from '../components/TenantSettingsView';
 import { WidgetSetupStudio } from '../components/widget/WidgetSetupStudio';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { useAuth } from '../contexts/AuthContext';
+import { useSiteSettings } from '../contexts/SiteSettingsContext';
 import { formatEnNumber, LOW_BALANCE_THRESHOLD_MINUTES } from '../lib/billingUtils';
 import { lookupCustomerRecognition, syncCustomerFromCall } from '../lib/customerCrmUtils';
 import { db } from '../lib/firebase';
@@ -125,10 +126,12 @@ const AVAILABILITY_OPTIONS: {
 ];
 
 export function TenantPanel() {
-  const { tab } = useParams<{ tab?: string }>();
+  const { tab, subtab } = useParams<{ tab?: string; subtab?: string }>();
   const navigate = useNavigate();
   const { user, tenant, userLink, staffProfile, isStaff, wrongPortalNotice, clearWrongPortalNotice, logOut } =
     useAuth();
+  const { activePlans, plansLoaded } = useSiteSettings();
+  const loadingSiteSettings = !plansLoaded;
 
   const [moreDrawerOpen, setMoreDrawerOpen] = useState(false);
   const [availMenuOpen, setAvailMenuOpen] = useState(false);
@@ -158,6 +161,7 @@ export function TenantPanel() {
   const [decliningCall, setDecliningCall] = useState(false);
   const [endingCall, setEndingCall] = useState(false);
   const [pendingCallbackCount, setPendingCallbackCount] = useState(0);
+  const hasActivePlans = isStaff || loadingSiteSettings ? null : activePlans.length > 0;
   const [overlayRecognition, setOverlayRecognition] = useState<CustomerRecognitionInfo | null>(null);
   const [panelToast, setPanelToast] = useState<string | null>(null);
 
@@ -663,12 +667,20 @@ export function TenantPanel() {
       ? (tab as TenantTabId)
       : 'dashboard';
 
-  const selectTab = (next: TenantTabId) => {
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  }, [activeTab, subtab]);
+
+  const selectTab = (next: TenantTabId, nextSubtab?: string) => {
     if (isStaff && !STAFF_ALLOWED_TABS.includes(next)) {
       return;
     }
     setMoreDrawerOpen(false);
-    navigate(next === 'dashboard' ? '/app' : `/app/${next}`);
+    if (next === 'dashboard') {
+      navigate('/app');
+      return;
+    }
+    navigate(nextSubtab ? `/app/${next}/${nextSubtab}` : `/app/${next}`);
   };
 
   const handleSignOut = async () => {
@@ -744,9 +756,9 @@ export function TenantPanel() {
               </p>
               <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] truncate">
                 {isStaff
-                  ? `স্টাফ · Ext ${staffProfile?.extension ?? '—'}`
+                  ? `স্টাফ · Ext ${toBanglaNumber(staffProfile?.extension ?? '—')}`
                   : tenant
-                    ? `${getPlanLabel(tenant.plan)} প্ল্যান`
+                    ? `${getPlanLabel(tenant.plan)}${tenant.plan === 'trial' ? '' : tenant.trialGranted ? ' · ট্রায়াল' : ' প্ল্যান'}`
                     : 'টেন্যান্ট প্যানেল'}
               </p>
             </div>
@@ -831,8 +843,13 @@ export function TenantPanel() {
                   />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums leading-tight">
-                    {toBanglaNumber(minutesBalance)} মিনিট
+                  <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums leading-tight flex items-center gap-1.5">
+                    <span>{toBanglaNumber(minutesBalance)} মিনিট</span>
+                    {(tenant?.plan === 'trial' || tenant?.trialGranted) && (
+                      <span className="rounded-md bg-[#E9A426]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#F6CB73]">
+                        ট্রায়াল
+                      </span>
+                    )}
                   </p>
                   <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] truncate">
                     ব্যালান্স বাকি
@@ -982,7 +999,9 @@ export function TenantPanel() {
                 <div>
                   <p className="font-bold">মিনিট শেষ — AI কল বন্ধ আছে</p>
                   <p className="opacity-90">
-                    পুনরায় AI কল চালু করতে দ্রুত মিনিট রিচার্জ করুন।
+                    {hasActivePlans === false
+                      ? 'এই মুহূর্তে কোনো মিনিট প্যাকেজ সক্রিয় নেই — বিলিং ট্যাবে বিস্তারিত অবস্থা দেখুন।'
+                      : 'পুনরায় AI কল চালু করতে দ্রুত মিনিট রিচার্জ করুন।'}
                   </p>
                 </div>
               </div>
@@ -992,7 +1011,7 @@ export function TenantPanel() {
                 className="inline-flex items-center justify-center gap-1.5 rounded-full bg-[#E4572E] text-white px-4 py-2 text-xs font-bold hover:brightness-110 cursor-pointer shrink-0"
               >
                 <Wallet className="h-3.5 w-3.5" strokeWidth={2} />
-                <span>রিচার্জ করুন</span>
+                <span>{hasActivePlans === false ? 'বিলিং দেখুন' : 'রিচার্জ করুন'}</span>
               </button>
             </div>
           )}
@@ -1010,10 +1029,12 @@ export function TenantPanel() {
                   />
                   <div>
                     <p className="font-bold">
-                      মিনিট ব্যালান্স কম ({formatEnNumber(minutesBalance)} মিনিট বাকি)
+                      মিনিট ব্যালান্স কম ({toBanglaNumber(minutesBalance)} মিনিট বাকি)
                     </p>
                     <p className="opacity-90">
-                      কল নিরবচ্ছিন্ন রাখতে ব্যালান্স শেষ হওয়ার আগেই রিচার্জ করুন।
+                      {hasActivePlans === false
+                        ? 'বর্তমানে কোনো অনলাইন প্যাকেজ সক্রিয় নেই — প্রয়োজনে বিলিং ট্যাব থেকে অবস্থা দেখুন।'
+                        : 'কল নিরবচ্ছিন্ন রাখতে ব্যালান্স শেষ হওয়ার আগেই রিচার্জ করুন।'}
                     </p>
                   </div>
                 </div>
@@ -1023,7 +1044,7 @@ export function TenantPanel() {
                   className="xona-btn-primary px-4 py-2 text-xs cursor-pointer shrink-0"
                 >
                   <Wallet className="h-3.5 w-3.5" strokeWidth={2} />
-                  <span>রিচার্জ করুন</span>
+                  <span>{hasActivePlans === false ? 'বিলিং দেখুন' : 'রিচার্জ করুন'}</span>
                 </button>
               </div>
             )}
@@ -1044,6 +1065,9 @@ export function TenantPanel() {
                   onlineStaffCount={onlineStaffCount}
                   totalStaffCount={totalStaffCount}
                   pendingCallbackCount={pendingCallbackCount}
+                  sipSettings={sipSettings}
+                  simGatewayLink={simGatewayLink}
+                  incomingCalls={incomingCalls}
                 />
               )}
               {activeTab === 'live-calls' && (
@@ -1056,6 +1080,8 @@ export function TenantPanel() {
                   prefillDial={prefillDial}
                   onClearPrefillDial={() => setPrefillDial(null)}
                   onNavigateTab={selectTab}
+                  urlSubtab={subtab}
+                  onSelectSubtab={(nextSub) => selectTab('live-calls', nextSub)}
                   isStaff={isStaff}
                 />
               )}
@@ -1063,6 +1089,8 @@ export function TenantPanel() {
                 <CallHistoryTabView
                   tenant={tenant}
                   onNavigateTab={selectTab}
+                  urlSubtab={subtab}
+                  onSelectSubtab={(nextSub) => selectTab('call-history', nextSub)}
                   isStaff={isStaff}
                   canDialInApp={
                     isSipSoftphoneReady(sipSettings).ready ||
@@ -1070,7 +1098,7 @@ export function TenantPanel() {
                   }
                   onDialInApp={(phone, name) => {
                     setPrefillDial({ phone, name, nonce: Date.now() });
-                    selectTab('live-calls');
+                    selectTab('live-calls', 'dialer');
                   }}
                 />
               )}
@@ -1086,7 +1114,7 @@ export function TenantPanel() {
                   canExportCrm={!isStaff || Boolean(staffProfile?.permissions?.canExportCrm)}
                   onDialCustomer={(phone, name, mode) => {
                     setPrefillDial({ phone, name, mode, nonce: Date.now() });
-                    selectTab('live-calls');
+                    selectTab('live-calls', 'dialer');
                   }}
                 />
               )}
@@ -1094,10 +1122,18 @@ export function TenantPanel() {
                 <CampaignControlRoomTab
                   tenant={tenant}
                   sipSettings={sipSettings}
+                  urlCampaignId={subtab}
+                  onSelectCampaignId={(nextId) => selectTab('campaigns', nextId ?? undefined)}
                   onNavigateTab={selectTab}
                 />
               )}
-              {!isStaff && activeTab === 'knowledge' && <KnowledgeTabView tenant={tenant} />}
+              {!isStaff && activeTab === 'knowledge' && (
+                <KnowledgeTabView
+                  tenant={tenant}
+                  urlSubtab={subtab}
+                  onSelectSubtab={(nextSub) => selectTab('knowledge', nextSub)}
+                />
+              )}
               {activeTab === 'staff' && (
                 <StaffBoardTabView
                   tenant={tenant}
@@ -1109,6 +1145,8 @@ export function TenantPanel() {
               {!isStaff && activeTab === 'numbers' && (
                 <WidgetSetupStudio
                   tenant={tenant}
+                  urlSubtab={subtab}
+                  onSelectSubtab={(nextSub) => selectTab('numbers', nextSub)}
                   sipSettings={sipSettings}
                   loadingSip={loadingSip}
                   simGatewayPointer={simGatewayPointer}
@@ -1117,13 +1155,20 @@ export function TenantPanel() {
                 />
               )}
               {!isStaff && activeTab === 'billing' && (
-                <TenantBillingTab tenant={tenant} onNavigateTab={selectTab} />
+                <TenantBillingTab
+                  tenant={tenant}
+                  onNavigateTab={selectTab}
+                  urlSubtab={subtab}
+                  onSelectSubtab={(nextSub) => selectTab('billing', nextSub)}
+                />
               )}
               {!isStaff && activeTab === 'reports' && tenant && (
                 <ReportsAnalyticsTab
                   tenant={tenant}
                   staffList={staffList}
                   onNavigateTab={selectTab}
+                  urlRange={subtab}
+                  onSelectRange={(nextRange) => selectTab('reports', nextRange)}
                 />
               )}
               {!isStaff && activeTab === 'settings' && <TenantSettingsView tenant={tenant} />}
@@ -1227,6 +1272,7 @@ export function TenantPanel() {
                     </p>
                     <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] tabular-nums">
                       {toBanglaNumber(minutesBalance)} মিনিট বাকি
+                      {tenant?.plan === 'trial' || tenant?.trialGranted ? ' · ট্রায়াল' : ''}
                     </p>
                   </div>
                 </div>
@@ -1267,7 +1313,7 @@ export function TenantPanel() {
 
               <div className="pt-2 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex items-center justify-between gap-3">
                 <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                  {tenant ? `${getPlanLabel(tenant.plan)} প্ল্যান` : ''}
+                  {tenant ? `${getPlanLabel(tenant.plan)}` : ''}
                 </span>
 
                 <button

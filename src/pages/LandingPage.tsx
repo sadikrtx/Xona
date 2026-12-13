@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { BrandWordmark } from '../components/BrandWordmark';
+import { PlanPricingCard } from '../components/billing/PlanPricingCard';
 import { DemoCallModal } from '../components/DemoCallModal';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { VoiceOrb } from '../components/VoiceOrb';
@@ -31,29 +32,24 @@ import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
 import {
   buildWhatsAppSupportUrl,
-  computePlanPerMinuteRate,
-  computeTotalPlanMinutes,
-  formatBdt,
-  formatEnNumber,
-  formatPerMinuteRate,
-  formatValidityLabel,
+  formatBnBdt,
+  formatBnNumber,
+  formatBnPerMinuteRate,
+  isPlanPopular,
+  normalizePlanType,
 } from '../lib/billingUtils';
 import { computeAgentComparison } from '../lib/launchDefaults';
 import type { BillingPlanRecord } from '../types/xona';
 
-function extractLegacyPlanPrice(
-  direct: string | number | undefined,
-  nested: { price?: string | number } | undefined,
-): string | null {
-  const raw = direct ?? nested?.price;
-  if (raw === undefined || raw === null || String(raw).trim() === '') {
-    return null;
-  }
-  return String(raw).trim();
-}
-
 export function LandingPage() {
-  const { siteName, workerUrl, plans, activePlans, launchSettings } = useSiteSettings();
+  const {
+    siteName,
+    workerUrl,
+    activePlans,
+    plansLoaded,
+    launchSettings,
+    trialMinutes: resolvedTrial,
+  } = useSiteSettings();
   const { user } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [demoOpen, setDemoOpen] = useState(false);
@@ -78,25 +74,28 @@ export function LandingPage() {
   const hasLiveDemoConfigured = Boolean(
     workerUrl.trim() && launchSettings.demoWidgetKey.trim().length >= 5,
   );
-  const trialMinutes = Math.max(0, launchSettings.trialMinutes || 0);
+  const trialMinutes = Math.max(0, resolvedTrial || 0);
   const contact = launchSettings.contact;
   const whatsappUrl = buildWhatsAppSupportUrl(contact.whatsapp);
   const hasAnyContact = Boolean(
     contact.phone || whatsappUrl || contact.email || contact.address,
   );
 
-  // Legacy fallback only if activePlans collection is empty AND legacy settings/plans has explicit prices
-  const legacyStarterPrice = extractLegacyPlanPrice(plans?.starterPrice, plans?.starter);
-  const legacyGrowthPrice = extractLegacyPlanPrice(plans?.growthPrice, plans?.growth);
-  const legacyBusinessPrice = extractLegacyPlanPrice(plans?.businessPrice, plans?.business);
-  const hasLegacyPrices = Boolean(legacyStarterPrice || legacyGrowthPrice || legacyBusinessPrice);
+  const mainPackages = useMemo(
+    () => activePlans.filter((p) => normalizePlanType(p.type) !== 'topup'),
+    [activePlans],
+  );
+  const topupPacks = useMemo(
+    () => activePlans.filter((p) => normalizePlanType(p.type) === 'topup'),
+    [activePlans],
+  );
 
   const featuredPlanId = useMemo(() => {
-    if (activePlans.length === 0) return null;
-    const badged = activePlans.find((p) => Boolean(p.badgeText?.trim()));
-    if (badged) return badged.id;
-    return activePlans.length >= 2 ? activePlans[1].id : activePlans[0].id;
-  }, [activePlans]);
+    if (mainPackages.length === 0) return null;
+    const popular = mainPackages.find((p) => isPlanPopular(p));
+    if (popular) return popular.id;
+    return mainPackages.length >= 2 ? mainPackages[1].id : mainPackages[0].id;
+  }, [mainPackages]);
 
   const navLinks = [
     { href: '#features', label: 'চ্যানেল ও ফিচার' },
@@ -303,7 +302,7 @@ export function LandingPage() {
                   <Link to="/signup" className="xona-btn-secondary px-7 py-3.5 text-base">
                     <span>
                       {trialMinutes > 0
-                        ? `ফ্রি অ্যাকাউন্ট খুলুন (${formatEnNumber(trialMinutes)} মিনিট ফ্রি)`
+                        ? `ফ্রি অ্যাকাউন্ট খুলুন (${formatBnNumber(trialMinutes)} মিনিট ফ্রি)`
                         : 'অ্যাকাউন্ট খুলুন'}
                     </span>
                   </Link>
@@ -346,7 +345,7 @@ export function LandingPage() {
                     <Sparkles className="h-4 w-4" strokeWidth={2} />
                     <span>
                       {hasLiveDemoConfigured
-                        ? `ট্যাপ করে লাইভ ডেমো কল করুন (${formatEnNumber(launchSettings.demoCapMinutes)} মিনিট)`
+                        ? `ট্যাপ করে লাইভ ডেমো কল করুন (${formatBnNumber(launchSettings.demoCapMinutes)} মিনিট)`
                         : 'ট্যাপ করে ডেমো প্রিভিউ দেখুন'}
                     </span>
                   </span>
@@ -654,7 +653,7 @@ export function LandingPage() {
                       কল সেন্টার কর্মী সংখ্যা
                     </label>
                     <span className="font-bold text-[#0E6B5C] dark:text-[#E9A426] tabular-nums">
-                      {formatEnNumber(agentCount)} জন
+                      {formatBnNumber(agentCount)} জন
                     </span>
                   </div>
                   <input
@@ -736,10 +735,10 @@ export function LandingPage() {
                 <div className="space-y-5">
                   <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/75 dark:bg-[#06231E]/70 p-4">
                     <p className="text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9]">
-                      কর্মী বেতনের মাসিক খরচ ({formatEnNumber(agentCount)} জন)
+                      কর্মী বেতনের মাসিক খরচ ({formatBnNumber(agentCount)} জন)
                     </p>
                     <p className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
-                      {formatBdt(comparison.humanMonthlyCostBdt)}
+                      {formatBnBdt(comparison.humanMonthlyCostBdt)}
                     </p>
                   </div>
 
@@ -758,20 +757,20 @@ export function LandingPage() {
                     {comparison.xonaMonthlyCostBdt !== null && comparison.xonaPerMinuteRateBdt !== null ? (
                       <>
                         <p className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
-                          {formatBdt(comparison.xonaMonthlyCostBdt)}
+                          {formatBnBdt(comparison.xonaMonthlyCostBdt)}
                         </p>
                         <p className="mt-1 text-xs text-[#355952] dark:text-[#B9CFC9] tabular-nums">
-                          হিসাব: {formatEnNumber(monthlyMinutes)} মিনিট ×{' '}
-                          {formatPerMinuteRate(comparison.xonaPerMinuteRateBdt)}
+                          হিসাব: {formatBnNumber(monthlyMinutes)} মিনিট ×{' '}
+                          {formatBnPerMinuteRate(comparison.xonaPerMinuteRateBdt)}
                         </p>
                       </>
                     ) : (
                       <div className="mt-2">
-                        <p className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                          শীঘ্রই
+                        <p className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                          প্ল্যান প্রকাশিত হলে হিসাব দেখাবে
                         </p>
                         <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                          সক্রিয় মিনিট প্ল্যান প্রকাশিত হলেই এখানে স্বয়ংক্রিয় হিসাব দেখাবে।
+                          সক্রিয় মিনিট প্ল্যান চালু হলেই এখানে প্রকৃত রেটে হিসাব দেখাবে।
                         </p>
                       </div>
                     )}
@@ -781,12 +780,14 @@ export function LandingPage() {
                     <div className="rounded-2xl border border-[#2FBF71]/35 bg-[#2FBF71]/10 px-4 py-3 text-sm">
                       {comparison.monthlyDifferenceBdt >= 0 ? (
                         <p className="font-semibold text-[#177442] dark:text-[#7CE8AB] tabular-nums">
-                          অনুমানিত মাসিক সাশ্রয়: {formatBdt(comparison.monthlyDifferenceBdt)}
-                          {comparison.savingsPercent !== null ? ` (${formatEnNumber(comparison.savingsPercent)}%)` : ''}
+                          অনুমানিত মাসিক সাশ্রয়: {formatBnBdt(comparison.monthlyDifferenceBdt)}
+                          {comparison.savingsPercent !== null
+                            ? ` (${formatBnNumber(comparison.savingsPercent)}%)`
+                            : ''}
                         </p>
                       ) : (
                         <p className="font-semibold text-[#8F5F09] dark:text-[#F6CB73] tabular-nums">
-                          বেশি কল ভলিউমে {formatBdt(Math.abs(comparison.monthlyDifferenceBdt))} অতিরিক্ত হবে — প্রয়োজনে বড় প্যাক দেখুন
+                          বেশি কল ভলিউমে {formatBnBdt(Math.abs(comparison.monthlyDifferenceBdt))} অতিরিক্ত হবে — প্রয়োজনে বড় প্যাক দেখুন
                         </p>
                       )}
                     </div>
@@ -820,138 +821,82 @@ export function LandingPage() {
               </p>
             </div>
 
-            {activePlans.length > 0 ? (
-              <div
-                className={`mt-14 sm:mt-16 grid grid-cols-1 ${
-                  activePlans.length === 1
-                    ? 'max-w-md mx-auto'
-                    : activePlans.length === 2
-                      ? 'md:grid-cols-2 max-w-4xl mx-auto'
-                      : 'md:grid-cols-3'
-                } gap-6 lg:gap-8 items-stretch md:items-center`}
-              >
-                {activePlans.map((plan: BillingPlanRecord) => {
-                  const totalMins = computeTotalPlanMinutes(plan.minutes, plan.bonusMinutes);
-                  const perMinRate = computePlanPerMinuteRate(
-                    plan.minutes,
-                    plan.bonusMinutes,
-                    plan.priceBdt,
-                  );
-                  const isFeatured = plan.id === featuredPlanId;
-
-                  return (
-                    <article
-                      key={plan.id}
-                      className={`${
-                        isFeatured
-                          ? 'xona-glass-elevated p-8 sm:p-9 md:-translate-y-4'
-                          : 'xona-glass p-7 sm:p-8 h-full'
-                      } xona-card-lift flex flex-col justify-between relative`}
-                    >
-                      <div>
-                        <div className="flex items-center justify-between gap-2">
-                          <h3 className="font-wordmark text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                            {plan.name}
-                          </h3>
-                          {plan.badgeText?.trim() && (
-                            <span className="inline-flex items-center rounded-full bg-[#E9A426] px-3 py-1 text-xs font-bold text-[#06231E] whitespace-nowrap shrink-0">
-                              {plan.badgeText.trim()}
-                            </span>
-                          )}
-                        </div>
-
-                        <div
-                          className={`mt-6 pt-6 border-t ${
-                            isFeatured
-                              ? 'border-[#E9A426]/25'
-                              : 'border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10'
-                          }`}
-                        >
-                          <div className="font-serif-bn text-3xl sm:text-4xl font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
-                            {formatBdt(plan.priceBdt)}
-                          </div>
-                          <p className="mt-2 text-base font-bold text-[#0E6B5C] dark:text-[#E9A426] tabular-nums">
-                            {formatEnNumber(totalMins)} মিনিট
-                            {plan.bonusMinutes > 0 && (
-                              <span className="ml-1.5 text-xs font-semibold text-[#2FBF71]">
-                                (+{formatEnNumber(plan.bonusMinutes)} বোনাস)
-                              </span>
-                            )}
-                          </p>
-                          <p className="mt-1 text-xs font-semibold text-[#42665E] dark:text-[#B9CFC9] tabular-nums">
-                            কার্যকর রেট: {formatPerMinuteRate(perMinRate)}
-                          </p>
-                        </div>
-
-                        <ul className="mt-6 space-y-2.5 text-sm text-[#355952] dark:text-[#B9CFC9]">
-                          <li className="flex items-start gap-2.5">
-                            <Check className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" strokeWidth={2.2} />
-                            <span>{formatValidityLabel(plan.validityDays)}</span>
-                          </li>
-                          <li className="flex items-start gap-2.5">
-                            <Check className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" strokeWidth={2.2} />
-                            <span>ওয়েবসাইট উইজেট, 096, SIM ও স্টাফ অ্যাপ সমর্থন</span>
-                          </li>
-                          <li className="flex items-start gap-2.5">
-                            <Check className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" strokeWidth={2.2} />
-                            <span>সম্পূর্ণ কল রেকর্ডিং, সারাংশ ও রিপোর্ট</span>
-                          </li>
-                        </ul>
-                      </div>
-
-                      <Link
-                        to="/signup"
-                        className={`${
-                          isFeatured ? 'xona-btn-primary' : 'xona-btn-secondary'
-                        } mt-8 w-full py-3 text-sm`}
-                      >
-                        <span>{plan.name} দিয়ে শুরু করুন</span>
-                        <ArrowRight className="h-4 w-4" strokeWidth={2} />
-                      </Link>
-                    </article>
-                  );
-                })}
+            {!plansLoaded ? (
+              <div className="mt-14 grid grid-cols-1 md:grid-cols-3 gap-6 lg:gap-8">
+                <div className="h-80 rounded-[24px] bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+                <div className="h-80 rounded-[24px] bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+                <div className="h-80 rounded-[24px] bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
               </div>
-            ) : hasLegacyPrices ? (
-              <div className="mt-14 grid grid-cols-1 md:grid-cols-3 gap-6 lg:gap-8 items-stretch">
-                {[
-                  {
-                    name: 'Starter',
-                    price: legacyStarterPrice,
-                  },
-                  {
-                    name: 'Growth',
-                    price: legacyGrowthPrice,
-                  },
-                  {
-                    name: 'Business',
-                    price: legacyBusinessPrice,
-                  },
-                ].map((tier) => (
-                  <article key={tier.name} className="xona-glass p-7 sm:p-8 flex flex-col justify-between">
-                    <div>
-                      <h3 className="font-wordmark text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                        {tier.name}
-                      </h3>
-                      <div className="mt-5 pt-5 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
-                        <div className="font-serif-bn text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
-                          {tier.price || 'শীঘ্রই'}
+            ) : activePlans.length > 0 ? (
+              <div className="mt-14 sm:mt-16 space-y-10">
+                {mainPackages.length > 0 && (
+                  <div
+                    className={`grid grid-cols-1 ${
+                      mainPackages.length === 1
+                        ? 'max-w-md mx-auto'
+                        : mainPackages.length === 2
+                          ? 'md:grid-cols-2 max-w-4xl mx-auto'
+                          : 'md:grid-cols-3'
+                    } gap-6 lg:gap-8 items-stretch`}
+                  >
+                    {mainPackages.map((plan: BillingPlanRecord) => {
+                      const isFeatured = plan.id === featuredPlanId;
+                      return (
+                        <div
+                          key={plan.id}
+                          className={isFeatured ? 'md:-translate-y-2 transition-transform' : ''}
+                        >
+                          <PlanPricingCard
+                            plan={plan}
+                            mode="landing"
+                            variant="package"
+                            elevated={isFeatured}
+                            showFeatureBullets
+                            ctaTo={user ? '/app?tab=billing' : '/signup'}
+                            ctaLabel={
+                              user
+                                ? `${plan.name} কিনুন`
+                                : `${plan.name} দিয়ে শুরু করুন`
+                            }
+                          />
                         </div>
-                      </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {topupPacks.length > 0 && (
+                  <div className="space-y-4">
+                    <div className="text-center">
+                      <p className="text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+                        তাৎক্ষণিক টপ-আপ প্যাক
+                      </p>
+                      <h3 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                        প্রয়োজনে ছোট টপ-আপ যোগ করুন
+                      </h3>
                     </div>
-                    <Link to="/signup" className="xona-btn-secondary mt-7 w-full py-3 text-sm">
-                      শুরু করুন
-                    </Link>
-                  </article>
-                ))}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 max-w-5xl mx-auto">
+                      {topupPacks.map((pack) => (
+                        <PlanPricingCard
+                          key={pack.id}
+                          plan={pack}
+                          mode="landing"
+                          variant="topup"
+                          ctaTo={user ? '/app?tab=billing' : '/signup'}
+                          ctaLabel={user ? 'টপ-আপ কিনুন' : 'টপ-আপ দিয়ে শুরু করুন'}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="mt-12 mx-auto max-w-lg xona-glass p-8 text-center space-y-4">
                 <p className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                  মিনিট প্যাকেজ শীঘ্রই প্রকাশিত হবে
+                  কোনো সক্রিয় মিনিট প্যাকেজ পাওয়া যায়নি
                 </p>
                 <p className="text-sm text-[#4C7169] dark:text-[#B9CFC9]">
-                  সুপার অ্যাডমিন থেকে মিনিট প্যাক যুক্ত হওয়া মাত্রই এখানে প্রকৃত মূল্য ও প্রতি মিনিট রেট দেখা যাবে।
+                  সুপার অ্যাডমিন থেকে মিনিট প্যাক সক্রিয় করা হলেই এখানে প্রকৃত মূল্য ও প্রতি মিনিট রেট দেখা যাবে।
                 </p>
                 <Link to="/signup" className="xona-btn-primary px-6 py-3 text-sm inline-flex">
                   <span>অ্যাকাউন্ট খুলুন</span>
@@ -1109,6 +1054,9 @@ export function LandingPage() {
                   {item.label}
                 </a>
               ))}
+              <Link to="/status" className="hover:text-[#0E6B5C] dark:hover:text-[#E9A426] transition-colors">
+                সিস্টেম স্ট্যাটাস
+              </Link>
               <Link to="/privacy" className="hover:text-[#0E6B5C] dark:hover:text-[#E9A426] transition-colors">
                 গোপনীয়তা নীতি
               </Link>

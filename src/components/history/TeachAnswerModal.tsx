@@ -28,6 +28,7 @@ import {
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
   KNOWLEDGE_CATEGORIES,
+  toBanglaNumber,
   type KnowledgeCategoryId,
   type TenantCallRecord,
 } from '../../types/xona';
@@ -158,7 +159,11 @@ export function TeachAnswerModal({
         // Non-blocking setup flag sync
       }
 
-      onSuccessToast('AI শিখে গেছে — পরের কল থেকে এই উত্তর দেবে');
+      onSuccessToast(
+        matchingCalls.length > 0
+          ? `সক্রিয় FAQ যুক্ত হয়েছে এবং ${toBanglaNumber(matchingCalls.length)}টি কল থেকে প্রশ্নটি সরানো হয়েছে`
+          : 'AI শিখে গেছে — পরের কল থেকে এই উত্তর দেবে',
+      );
       onClose();
     } catch (err) {
       try {
@@ -246,8 +251,8 @@ export function TeachAnswerModal({
                   >
                     AI কী উত্তর দেবে <span className="text-[#E4572E]">*</span>
                   </label>
-                  <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9] tabular-nums">
-                    {answer.length}/4000
+                  <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                    {toBanglaNumber(answer.length)}/{toBanglaNumber(4000)}
                   </span>
                 </div>
                 <textarea

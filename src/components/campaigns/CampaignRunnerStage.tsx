@@ -14,8 +14,13 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  collection,
   doc,
   getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -39,6 +44,12 @@ import { fetchDoNotCallPhoneSet, syncCustomerFromCall } from '../../lib/customer
 import { db } from '../../lib/firebase';
 import type { AudioLevels, TranscriptEntry } from '../../lib/geminiLiveSession';
 import {
+  computeTodayMinutesUsed,
+  isPhoneBlocked,
+  normalizeAbuseSettings,
+  resolveEffectiveDurationCapSeconds,
+} from '../../lib/securityUtils';
+import {
   SipOutboundController,
   type OutboundCallFinishPayload,
   type OutboundDialPhase,
@@ -58,6 +69,7 @@ import {
   type CampaignWebhookSettings,
   type OutboundLockRecord,
   type SipSettingsRecord,
+  type TenantCallRecord,
   type TenantRecord,
 } from '../../types/xona';
 import { VoiceOrb } from '../VoiceOrb';
@@ -165,6 +177,17 @@ export function CampaignRunnerStage({
     ]);
   };
 
+  const effectiveAbuse = useMemo(
+    () => normalizeAbuseSettings(tenant.abuseSettings),
+    [tenant.abuseSettings],
+  );
+  const maxCallDurationSeconds = useMemo(
+    () => resolveEffectiveDurationCapSeconds(effectiveAbuse.maxCallDurationMinutes),
+    [effectiveAbuse.maxCallDurationMinutes],
+  );
+  const todayMinutesUsedRef = useRef(0);
+  const maxDurationHangupTriggeredRef = useRef(false);
+
   // Live duration ticker while connected in a call
   const isLiveConnected =
     dialPhase === 'connected_staff' ||
@@ -173,12 +196,36 @@ export function CampaignRunnerStage({
     dialPhase === 'supervisor_takeover';
 
   useEffect(() => {
-    if (!isLiveConnected) return;
+    if (!isLiveConnected) {
+      maxDurationHangupTriggeredRef.current = false;
+      return;
+    }
     const id = window.setInterval(() => {
       setElapsedSeconds((prev) => prev + 1);
     }, 1000);
     return () => window.clearInterval(id);
   }, [isLiveConnected]);
+
+  useEffect(() => {
+    if (
+      !isLiveConnected ||
+      !maxCallDurationSeconds ||
+      elapsedSeconds < maxCallDurationSeconds ||
+      maxDurationHangupTriggeredRef.current
+    ) {
+      return;
+    }
+    maxDurationHangupTriggeredRef.current = true;
+    setStatusNotice(
+      `সর্বোচ্চ কল সীমা (${toBanglaNumber(effectiveAbuse.maxCallDurationMinutes)} মিনিট) পূর্ণ হওয়ায় কল শেষ করা হচ্ছে...`,
+    );
+    void controllerRef.current?.hangup();
+  }, [
+    effectiveAbuse.maxCallDurationMinutes,
+    elapsedSeconds,
+    isLiveConnected,
+    maxCallDurationSeconds,
+  ]);
 
   // Clean shutdown on unmount / tab close
   useEffect(() => {
@@ -226,8 +273,36 @@ export function CampaignRunnerStage({
       setDncSkippedCount(0);
 
       try {
-        const latestDnc = await fetchDoNotCallPhoneSet(db, tenantId);
+        const [latestDnc, recentSnap] = await Promise.all([
+          fetchDoNotCallPhoneSet(db, tenantId),
+          getDocs(
+            query(
+              collection(db, 'tenants', tenantId, 'calls'),
+              orderBy('startedAt', 'desc'),
+              limit(100),
+            ),
+          ),
+        ]);
         dncRef.current = latestDnc;
+        const recentRecords: TenantCallRecord[] = recentSnap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            id: d.id,
+            tenantId,
+            source: 'campaign',
+            direction: 'outbound',
+            status: 'completed',
+            startedAt: (data.startedAt as TenantCallRecord['startedAt']) ?? null,
+            endedAt: (data.endedAt as TenantCallRecord['endedAt']) ?? null,
+            durationSeconds:
+              typeof data.durationSeconds === 'number' ? data.durationSeconds : 0,
+            minutesUsed: typeof data.minutesUsed === 'number' ? data.minutesUsed : 0,
+            transcript: '',
+            summary: '',
+            unanswered: [],
+          };
+        });
+        todayMinutesUsedRef.current = computeTodayMinutesUsed(recentRecords);
       } catch {
         // Keep prop snapshot if network read fails temporarily
       }
@@ -294,10 +369,25 @@ export function CampaignRunnerStage({
           return;
         }
 
-        // 3. Minute balance check
+        // 3. Minute balance & daily minute cap check
         if (balanceRef.current <= 0) {
           setRunnerState('paused');
           setStatusNotice('মিনিট ব্যালান্স শেষ — বিলিং থেকে মিনিট যোগ করে আবার শুরু করুন।');
+          await updateDoc(doc(db, 'tenants', tenantId, 'campaigns', currCampaign.id), {
+            status: 'paused',
+            updatedAt: serverTimestamp(),
+          }).catch(() => undefined);
+          return;
+        }
+
+        if (
+          effectiveAbuse.dailyMinuteCap > 0 &&
+          todayMinutesUsedRef.current >= effectiveAbuse.dailyMinuteCap
+        ) {
+          setRunnerState('paused');
+          setStatusNotice(
+            `আজকের দৈনিক মিনিট সীমা (${toBanglaNumber(effectiveAbuse.dailyMinuteCap)} মিনিট) পূর্ণ হয়েছে।`,
+          );
           await updateDoc(doc(db, 'tenants', tenantId, 'campaigns', currCampaign.id), {
             status: 'paused',
             updatedAt: serverTimestamp(),
@@ -399,8 +489,11 @@ export function CampaignRunnerStage({
           return;
         }
 
-        // 6b. Pre-dial Do-Not-Call (DNC) guardrail
-        if (dncRef.current.has(nextItem.phone)) {
+        // 6b. Pre-dial Do-Not-Call (DNC) & Blocked Phone guardrail
+        if (
+          dncRef.current.has(nextItem.phone) ||
+          isPhoneBlocked(nextItem.phone, effectiveAbuse.blockedPhones)
+        ) {
           skippedPhonesThisPassRef.current.add(nextItem.phone);
           setDncSkippedCount((c) => c + 1);
           await updateDoc(
@@ -415,7 +508,7 @@ export function CampaignRunnerStage({
             ),
             {
               status: 'done',
-              outcomeNote: 'কল করবেন না তালিকাভুক্ত — বাদ দেওয়া হয়েছে',
+              outcomeNote: 'কল করবেন না / ব্লক তালিকাভুক্ত — বাদ দেওয়া হয়েছে',
               updatedAt: serverTimestamp(),
             },
           ).catch(() => undefined);
@@ -423,9 +516,9 @@ export function CampaignRunnerStage({
             name: nextItem.name,
             phone: nextItem.phone,
             orderId: nextItem.orderId,
-            outcomeLabel: 'কল করবেন না — বাদ',
+            outcomeLabel: 'ব্লক / কল করবেন না — বাদ',
             tone: 'warn',
-            detail: 'CRM তালিকায় ব্লক করা আছে',
+            detail: 'ব্লক বা CRM তালিকায় যুক্ত আছে',
           });
           continue;
         }
@@ -521,6 +614,14 @@ export function CampaignRunnerStage({
         );
 
         isCallingNowRef.current = false;
+        const usedMin =
+          typeof payload.workerEndResponse?.minutesUsed === 'number' &&
+          payload.workerEndResponse.minutesUsed > 0
+            ? payload.workerEndResponse.minutesUsed
+            : payload.durationSeconds > 0
+              ? Math.ceil(payload.durationSeconds / 60)
+              : 0;
+        todayMinutesUsedRef.current += usedMin;
 
         // Release outbound phone lock
         if (lockClaimed) {
@@ -988,10 +1089,10 @@ export function CampaignRunnerStage({
                 <h2 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#FAF6F0]">
                   {activeItem.name}
                 </h2>
-                <p className="font-mono text-sm sm:text-base text-[#E9A426] tabular-nums">
+                <p className="font-mono text-sm sm:text-base text-[#E9A426] xona-digits">
                   {activeItem.phone}
                   {activeItem.orderId ? ` · #${activeItem.orderId}` : ''}
-                  {activeItem.amount > 0 ? ` · ${activeItem.amount} BDT` : ''}
+                  {activeItem.amount > 0 ? ` · ৳${toBanglaNumber(activeItem.amount)}` : ''}
                 </p>
               </>
             ) : (

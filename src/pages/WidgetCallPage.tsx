@@ -5,6 +5,7 @@ import { doc, getDoc } from 'firebase/firestore';
 import { CallStage } from '../components/call/CallStage';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
 import { db } from '../lib/firebase';
+import { resolveEffectiveDurationCapSeconds } from '../lib/securityUtils';
 import type { PublicWidgetRecord } from '../types/xona';
 
 const VALID_KEY_PATTERN = /^[a-zA-Z0-9_-]{5,128}$/;
@@ -109,6 +110,10 @@ export function WidgetCallPage() {
     );
   }
 
+  const effectiveCapSeconds = resolveEffectiveDurationCapSeconds(
+    widgetConfig.maxCallDurationMinutes,
+  );
+
   return (
     <CallStage
       widgetKey={widgetConfig.widgetKey}
@@ -117,6 +122,8 @@ export function WidgetCallPage() {
       botName={widgetConfig.botName}
       welcomeText={widgetConfig.welcomeText}
       mode="customer-widget"
+      maxCapSeconds={effectiveCapSeconds}
+      rateLimitPerMinute={widgetConfig.widgetRateLimitPerMinute}
       fullScreen
       reserveCloseSpace={isEmbedded}
     />

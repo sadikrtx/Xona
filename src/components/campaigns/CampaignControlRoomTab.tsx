@@ -4,13 +4,19 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowUpRight,
+  Ban,
   Bot,
+  Calculator,
   Check,
   CheckCircle2,
+  Clock,
   Download,
   Edit3,
+  Eye,
+  EyeOff,
   Globe,
   Loader2,
+  Lock,
   Megaphone,
   Play,
   Plus,
@@ -39,16 +45,24 @@ import { useSiteSettings } from '../../contexts/SiteSettingsContext';
 import {
   CAMPAIGN_TYPE_OPTIONS,
   countQueueMetrics,
+  estimateCampaignCost,
   exportCampaignResultsCsv,
+  formatBanglaClockWindow,
   getCampaignTypeLabel,
   getDefaultCampaignInstruction,
   getEffectiveDailyAttemptCount,
   getLocalDateKey,
   getQueueStatusMeta,
   isSafeHttpsWebhookUrl,
+  isWithinCallingWindow,
 } from '../../lib/campaignUtils';
 import { fetchDoNotCallPhoneSet } from '../../lib/customerCrmUtils';
 import { db } from '../../lib/firebase';
+import {
+  computeTodayMinutesUsed,
+  isPhoneBlocked,
+  normalizeAbuseSettings,
+} from '../../lib/securityUtils';
 import { isSipSoftphoneReady } from '../../lib/sipUtils';
 import {
   formatBanglaDateTime,
@@ -74,6 +88,8 @@ import {
 interface CampaignControlRoomTabProps {
   tenant: TenantRecord | null;
   sipSettings: SipSettingsRecord | null;
+  urlCampaignId?: string;
+  onSelectCampaignId?: (campaignId: string | null) => void;
   onNavigateTab: (tab: TenantTabId) => void;
 }
 
@@ -91,10 +107,12 @@ const QUEUE_FILTER_OPTIONS: { id: QueueFilterId; label: string }[] = [
 export function CampaignControlRoomTab({
   tenant,
   sipSettings,
+  urlCampaignId,
+  onSelectCampaignId,
   onNavigateTab,
 }: CampaignControlRoomTabProps) {
   const { user, userLink, staffProfile } = useAuth();
-  const { workerUrl } = useSiteSettings();
+  const { workerUrl, activePlans } = useSiteSettings();
 
   const tenantId = tenant?.tenantId ?? '';
   const myUid = user?.uid ?? '';
@@ -107,11 +125,23 @@ export function CampaignControlRoomTab({
     Record<string, CampaignQueueItemRecord[]>
   >({});
   const [activeLocks, setActiveLocks] = useState<OutboundLockRecord[]>([]);
+  const [recentCalls, setRecentCalls] = useState<TenantCallRecord[]>([]);
 
-  // Selection & Runner state
-  const [selectedCampaignId, setSelectedCampaignId] = useState<string | null>(null);
+  // Selection & Runner state (synced with /app/campaigns/:id URL)
+  const [selectedCampaignId, setSelectedCampaignIdState] = useState<string | null>(
+    urlCampaignId ?? null,
+  );
   const [runnerOpen, setRunnerOpen] = useState(false);
   const [queueFilter, setQueueFilter] = useState<QueueFilterId>('all');
+
+  useEffect(() => {
+    setSelectedCampaignIdState(urlCampaignId ?? null);
+  }, [urlCampaignId]);
+
+  const setSelectedCampaignId = (nextId: string | null) => {
+    setSelectedCampaignIdState(nextId);
+    onSelectCampaignId?.(nextId);
+  };
 
   // Create / Edit campaign sheet
   const [formOpen, setFormOpen] = useState(false);
@@ -142,6 +172,8 @@ export function CampaignControlRoomTab({
   const [webhookEditing, setWebhookEditing] = useState(false);
   const [webhookUrlInput, setWebhookUrlInput] = useState('');
   const [webhookSecretInput, setWebhookSecretInput] = useState('');
+  const [showWebhookSecretInput, setShowWebhookSecretInput] = useState(false);
+  const [showSavedWebhookSecret, setShowSavedWebhookSecret] = useState(false);
   const [webhookError, setWebhookError] = useState<string | null>(null);
   const [savingWebhook, setSavingWebhook] = useState(false);
 
@@ -210,10 +242,43 @@ export function CampaignControlRoomTab({
       () => undefined,
     );
 
+    const recentCallsQuery = query(
+      collection(db, 'tenants', tenantId, 'calls'),
+      orderBy('startedAt', 'desc'),
+      limit(100),
+    );
+    const unsubRecentCalls = onSnapshot(
+      recentCallsQuery,
+      (snap) => {
+        setRecentCalls(
+          snap.docs.map((d) => {
+            const data = d.data() as Record<string, unknown>;
+            return {
+              id: d.id,
+              tenantId,
+              source: typeof data.source === 'string' ? data.source : 'widget',
+              direction: typeof data.direction === 'string' ? data.direction : 'inbound',
+              status: typeof data.status === 'string' ? data.status : 'completed',
+              startedAt: (data.startedAt as TenantCallRecord['startedAt']) ?? null,
+              endedAt: (data.endedAt as TenantCallRecord['endedAt']) ?? null,
+              durationSeconds:
+                typeof data.durationSeconds === 'number' ? data.durationSeconds : 0,
+              minutesUsed: typeof data.minutesUsed === 'number' ? data.minutesUsed : 0,
+              transcript: '',
+              summary: '',
+              unanswered: [],
+            };
+          }),
+        );
+      },
+      () => undefined,
+    );
+
     return () => {
       unsubCamps();
       unsubLocks();
       unsubWebhook();
+      unsubRecentCalls();
     };
   }, [tenantId]);
 
@@ -337,6 +402,75 @@ export function CampaignControlRoomTab({
   }, [queueFilter, selectedQueue]);
 
   const sipReady = useMemo(() => isSipSoftphoneReady(sipSettings), [sipSettings]);
+
+  const effectiveAbuse = useMemo(
+    () => normalizeAbuseSettings(tenant?.abuseSettings),
+    [tenant?.abuseSettings],
+  );
+
+  const todayMinutesUsed = useMemo(
+    () => computeTodayMinutesUsed(recentCalls),
+    [recentCalls],
+  );
+
+  // Real average call duration from tenant calls (fallback 1.5 min/call)
+  const avgCallMinutes = useMemo(() => {
+    const answered = recentCalls.filter((c) => c.durationSeconds > 15);
+    if (answered.length < 3) return 1.5;
+    const totalSec = answered.reduce((sum, c) => sum + c.durationSeconds, 0);
+    return Math.max(0.5, Math.min(8, totalSec / answered.length / 60));
+  }, [recentCalls]);
+
+  const costEstimate = useMemo(() => {
+    if (!selectedCampaign) return null;
+    return estimateCampaignCost({
+      queue: selectedQueue,
+      maxAttempts: selectedCampaign.maxAttempts || 2,
+      doNotCallPhones,
+      blockedPhones: effectiveAbuse.blockedPhones,
+      balanceMinutes: tenant?.minutesBalance ?? 0,
+      avgMinutesPerCall: avgCallMinutes,
+      activePlans,
+    });
+  }, [
+    activePlans,
+    avgCallMinutes,
+    doNotCallPhones,
+    effectiveAbuse.blockedPhones,
+    selectedCampaign,
+    selectedQueue,
+    tenant?.minutesBalance,
+  ]);
+
+  const scheduleWindowStatus = useMemo(() => {
+    if (!selectedCampaign) return null;
+    return isWithinCallingWindow(
+      selectedCampaign.windowStart || '09:00',
+      selectedCampaign.windowEnd || '21:00',
+    );
+  }, [selectedCampaign]);
+
+  const createCampaignBlocker = useMemo<{
+    reason: string;
+    actionLabel: string;
+    targetTab: TenantTabId;
+  } | null>(() => {
+    if (!sipReady.ready) {
+      return {
+        reason: sipReady.reason,
+        actionLabel: 'নাম্বার সেটআপে যান',
+        targetTab: 'numbers',
+      };
+    }
+    if ((tenant?.minutesBalance ?? 0) <= 0) {
+      return {
+        reason: 'মিনিট ব্যালান্স ০ — নতুন ক্যাম্পেইন তৈরি ও কল শুরু করতে মিনিট যোগ করুন।',
+        actionLabel: 'বিলিং দেখুন',
+        targetTab: 'billing',
+      };
+    }
+    return null;
+  }, [sipReady, tenant?.minutesBalance]);
 
   // Open Create or Edit Sheet
   const openCreateSheet = () => {
@@ -467,12 +601,15 @@ export function CampaignControlRoomTab({
     try {
       const latestDnc = await fetchDoNotCallPhoneSet(db, tenantId).catch(() => doNotCallPhones);
       setDoNotCallPhones(latestDnc);
-      const allowedRows = rows.filter((r) => !latestDnc.has(r.phone));
+      const blockedPhones = tenant?.abuseSettings?.blockedPhones;
+      const allowedRows = rows.filter(
+        (r) => !latestDnc.has(r.phone) && !isPhoneBlocked(r.phone, blockedPhones),
+      );
       const skippedDncCount = rows.length - allowedRows.length;
 
       if (allowedRows.length === 0) {
         showToast(
-          `${toBanglaNumber(skippedDncCount)}টি নাম্বার "কল করবেন না" তালিকায় থাকায় যোগ করা হয়নি`,
+          `${toBanglaNumber(skippedDncCount)}টি নাম্বার "কল করবেন না" বা ব্লক তালিকায় থাকায় যোগ করা হয়নি`,
         );
         return;
       }
@@ -648,33 +785,56 @@ export function CampaignControlRoomTab({
   };
 
   const startCampaignEligibility = useMemo(() => {
-    if (!selectedCampaign) return { canStart: false, reason: '' };
+    if (!selectedCampaign) {
+      return { canStart: false, reason: '', targetTab: null as TenantTabId | null, actionLabel: '' };
+    }
     if (!selectedCampaign.consentChecked) {
       return {
         canStart: false,
         reason:
           'সম্মতি ছাড়া কল শুরু করা যাবে না — নিচের সম্মতি বক্সে টিক দিন।',
+        targetTab: null as TenantTabId | null,
+        actionLabel: '',
       };
     }
     if (!sipReady.ready) {
-      return { canStart: false, reason: sipReady.reason };
+      return {
+        canStart: false,
+        reason: sipReady.reason,
+        targetTab: 'numbers' as TenantTabId,
+        actionLabel: 'নাম্বার সেটআপ দেখুন',
+      };
     }
     if (!workerUrl || !tenant?.widgetKey) {
       return {
         canStart: false,
         reason: 'AI ভয়েস সার্ভিস ও ওয়েবসাইট উইজেট চালু থাকলে তবেই ক্যাম্পেইন কল চলবে।',
+        targetTab: 'numbers' as TenantTabId,
+        actionLabel: 'উইজেট সেটআপ দেখুন',
       };
     }
     if ((tenant?.minutesBalance ?? 0) <= 0) {
       return {
         canStart: false,
         reason: 'মিনিট ব্যালান্স ০ — বিলিং থেকে মিনিট যোগ করে কল শুরু করুন।',
+        targetTab: 'billing' as TenantTabId,
+        actionLabel: 'বিলিং দেখুন',
+      };
+    }
+    if (effectiveAbuse.dailyMinuteCap > 0 && todayMinutesUsed >= effectiveAbuse.dailyMinuteCap) {
+      return {
+        canStart: false,
+        reason: `আজকের দৈনিক মিনিট সীমা (${toBanglaNumber(effectiveAbuse.dailyMinuteCap)} মিনিট) পূর্ণ হয়েছে।`,
+        targetTab: 'settings' as TenantTabId,
+        actionLabel: 'সেটিংস দেখুন',
       };
     }
     if (selectedQueue.length === 0) {
       return {
         canStart: false,
         reason: 'কল করার জন্য আগে কমপক্ষে ১ জন কাস্টমার যোগ করুন।',
+        targetTab: null as TenantTabId | null,
+        actionLabel: '',
       };
     }
     const remaining = selectedQueue.some(
@@ -687,10 +847,21 @@ export function CampaignControlRoomTab({
       return {
         canStart: false,
         reason: 'এই ক্যাম্পেইনে কল করার মতো আর কোনো অপেক্ষমাণ কাস্টমার নেই।',
+        targetTab: null as TenantTabId | null,
+        actionLabel: '',
       };
     }
-    return { canStart: true, reason: '' };
-  }, [selectedCampaign, selectedQueue, sipReady, tenant?.minutesBalance, tenant?.widgetKey, workerUrl]);
+    return { canStart: true, reason: '', targetTab: null as TenantTabId | null, actionLabel: '' };
+  }, [
+    effectiveAbuse.dailyMinuteCap,
+    selectedCampaign,
+    selectedQueue,
+    sipReady,
+    tenant?.minutesBalance,
+    tenant?.widgetKey,
+    todayMinutesUsed,
+    workerUrl,
+  ]);
 
   // If Supervised Runner Stage is open
   if (runnerOpen && selectedCampaign && tenant) {
@@ -728,8 +899,10 @@ export function CampaignControlRoomTab({
 
           <button
             type="button"
+            disabled={Boolean(createCampaignBlocker)}
             onClick={openCreateSheet}
-            className="xona-btn-primary px-5 py-3 text-sm shrink-0 self-start sm:self-auto cursor-pointer"
+            title={createCampaignBlocker?.reason}
+            className="xona-btn-primary px-5 py-3 text-sm shrink-0 self-start sm:self-auto cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           >
             <Plus className="h-4 w-4" strokeWidth={2.2} />
             <span>নতুন ক্যাম্পেইন</span>
@@ -791,12 +964,12 @@ export function CampaignControlRoomTab({
                 <span className="rounded-full bg-[#0E6B5C]/14 dark:bg-[#0E6B5C]/45 text-[#0E6B5C] dark:text-[#7CEAD0] px-3 py-0.5">
                   {getCampaignTypeLabel(selectedCampaign.type)}
                 </span>
-                <span className="text-[#4C7169] dark:text-[#B9CFC9] tabular-nums">
-                  কলিং সময়: {selectedCampaign.windowStart}–{selectedCampaign.windowEnd}
+                <span className="text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                  কলিং সময়: {formatBanglaClockWindow(selectedCampaign.windowStart, selectedCampaign.windowEnd)}
                 </span>
-                <span className="text-[#4C7169] dark:text-[#B9CFC9] tabular-nums">
-                  · আজ {getEffectiveDailyAttemptCount(selectedCampaign)} /{' '}
-                  {selectedCampaign.dailyLimit}
+                <span className="text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                  · আজ {toBanglaNumber(getEffectiveDailyAttemptCount(selectedCampaign))} /{' '}
+                  {toBanglaNumber(selectedCampaign.dailyLimit)}
                 </span>
               </div>
 
@@ -826,48 +999,49 @@ export function CampaignControlRoomTab({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left 8 Cols: Campaign Flowing List */}
           <section className="lg:col-span-8 space-y-4">
-            {!sipReady.ready && (
+            {selectedCampaignId && !loadingCampaigns && (
+              <div className="rounded-2xl border border-[#E9A426]/45 bg-[#E9A426]/12 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#8F5F09] dark:text-[#FFE09A]">
+                <span>অনুরোধকৃত ক্যাম্পেইনটি পাওয়া যায়নি বা মুছে ফেলা হয়েছে।</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCampaignId(null)}
+                  className="font-bold underline cursor-pointer"
+                >
+                  তালিকায় ফিরুন
+                </button>
+              </div>
+            )}
+
+            {createCampaignBlocker && (
               <div className="rounded-2xl border border-[#E9A426]/45 bg-[#E9A426]/12 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-[#8F5F09] dark:text-[#FFE09A]">
                 <div className="flex items-start gap-2.5">
                   <AlertTriangle
                     className="h-5 w-5 shrink-0 mt-0.5 text-[#E9A426]"
                     strokeWidth={1.9}
                   />
-                  <p className="font-medium leading-relaxed">{sipReady.reason}</p>
+                  <p className="font-medium leading-relaxed">{createCampaignBlocker.reason}</p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => onNavigateTab('numbers')}
+                  onClick={() => onNavigateTab(createCampaignBlocker.targetTab)}
                   className="xona-btn-secondary px-4 py-2 text-xs shrink-0 self-start sm:self-auto cursor-pointer"
                 >
-                  <span>নাম্বার সেটআপে যান</span>
+                  <span>{createCampaignBlocker.actionLabel}</span>
                   <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
                 </button>
               </div>
             )}
 
             {loadingCampaigns ? (
-              <div className="space-y-3">
-                <div className="h-28 rounded-2xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
-                <div className="h-28 rounded-2xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+              <div className="xona-glass px-6 py-10 text-center text-sm text-[#355952] dark:text-[#B9CFC9] flex items-center justify-center gap-2.5">
+                <Loader2 className="h-4 w-4 animate-spin text-[#0E6B5C] dark:text-[#E9A426]" />
+                <span>ক্যাম্পেইন তালিকা লোড হচ্ছে...</span>
               </div>
             ) : campaigns.length === 0 ? (
-              /* Unique Empty Control-Room Queue Silhouette */
+              /* Clean Bangla Empty State */
               <div className="xona-glass px-6 py-12 text-center space-y-5">
-                <div className="max-w-sm mx-auto space-y-2.5" aria-hidden="true">
-                  {[0.78, 0.48, 0.24].map((op, i) => (
-                    <div
-                      key={i}
-                      style={{ opacity: op }}
-                      className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 px-4 py-3 flex items-center justify-between"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <span className="h-2.5 w-2.5 rounded-full bg-[#E9A426]" />
-                        <div className="h-2.5 w-28 rounded-full bg-[#0E6B5C]/20 dark:bg-[#FAF6F0]/16" />
-                      </div>
-                      <div className="h-2 w-14 rounded-full bg-[#2FBF71]/35" />
-                    </div>
-                  ))}
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/35 text-[#0E6B5C] dark:text-[#E9A426]">
+                  <Megaphone className="h-6 w-6" strokeWidth={1.8} />
                 </div>
                 <div>
                   <h2 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
@@ -879,8 +1053,10 @@ export function CampaignControlRoomTab({
                 </div>
                 <button
                   type="button"
+                  disabled={Boolean(createCampaignBlocker)}
                   onClick={openCreateSheet}
-                  className="xona-btn-primary px-6 py-3 text-sm cursor-pointer"
+                  title={createCampaignBlocker?.reason}
+                  className="xona-btn-primary px-6 py-3 text-sm cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   <Plus className="h-4 w-4" strokeWidth={2.2} />
                   <span>প্রথম ক্যাম্পেইন তৈরি করুন</span>
@@ -970,12 +1146,37 @@ export function CampaignControlRoomTab({
                       {webhookSettings.callbackUrl}
                     </p>
                   </div>
-                  <div className="flex items-center justify-between pt-1 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
-                    <span className="text-[#4C7169] dark:text-[#B9CFC9]">Secret Header</span>
-                    <span className="inline-flex items-center gap-1 font-semibold text-[#187A45] dark:text-[#6EE7A8]">
-                      <Check className="h-3.5 w-3.5" strokeWidth={2.2} />
-                      <span>সেভ করা আছে</span>
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
+                    <span className="text-[#4C7169] dark:text-[#B9CFC9] inline-flex items-center gap-1">
+                      <Lock className="h-3 w-3 opacity-70" strokeWidth={1.9} />
+                      <span>Secret Header</span>
                     </span>
+                    {webhookSettings.secretValue ? (
+                      <div className="inline-flex items-center gap-2 min-w-0">
+                        <span className="font-mono text-[#06231E] dark:text-[#FAF6F0] truncate max-w-[140px]">
+                          {showSavedWebhookSecret ? webhookSettings.secretValue : '••••••••••••'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowSavedWebhookSecret((prev) => !prev)}
+                          aria-label={
+                            showSavedWebhookSecret ? 'সিক্রেট কী লুকান' : 'সিক্রেট কী দেখুন'
+                          }
+                          className="p-1 text-[#0E6B5C] dark:text-[#E9A426] cursor-pointer shrink-0"
+                        >
+                          {showSavedWebhookSecret ? (
+                            <EyeOff className="h-3.5 w-3.5" strokeWidth={2} />
+                          ) : (
+                            <Eye className="h-3.5 w-3.5" strokeWidth={2} />
+                          )}
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 font-semibold text-[#187A45] dark:text-[#6EE7A8]">
+                        <Check className="h-3.5 w-3.5" strokeWidth={2.2} />
+                        <span>সেট করা নেই</span>
+                      </span>
+                    )}
                   </div>
 
                   {webhookSettings.lastStatus && (
@@ -989,7 +1190,7 @@ export function CampaignControlRoomTab({
                         }`}
                       >
                         {webhookSettings.lastStatus === 'success'
-                          ? `সফল${webhookSettings.lastCode ? ` (${webhookSettings.lastCode})` : ''}`
+                          ? `সফল${webhookSettings.lastCode ? ` (${toBanglaNumber(webhookSettings.lastCode)})` : ''}`
                           : webhookSettings.lastError || 'ব্যর্থ'}
                       </span>
                     </div>
@@ -1042,14 +1243,28 @@ export function CampaignControlRoomTab({
                   <label htmlFor="wh-secret" className="block text-xs font-medium text-[#274640] dark:text-[#FAF6F0] mb-1">
                     গোপন কী (X-Xona-Secret)
                   </label>
-                  <input
-                    id="wh-secret"
-                    type="password"
-                    value={webhookSecretInput}
-                    onChange={(e) => setWebhookSecretInput(e.target.value)}
-                    placeholder="নতুন গোপন কী দিন"
-                    className="xona-input font-mono text-xs"
-                  />
+                  <div className="relative">
+                    <input
+                      id="wh-secret"
+                      type={showWebhookSecretInput ? 'text' : 'password'}
+                      value={webhookSecretInput}
+                      onChange={(e) => setWebhookSecretInput(e.target.value)}
+                      placeholder="নতুন গোপন কী দিন"
+                      className="xona-input font-mono text-xs pr-10"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowWebhookSecretInput((prev) => !prev)}
+                      aria-label={showWebhookSecretInput ? 'গোপন কী লুকান' : 'গোপন কী দেখুন'}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-[#4C7169] hover:text-[#0E6B5C] dark:text-[#B9CFC9] dark:hover:text-[#E9A426] cursor-pointer"
+                    >
+                      {showWebhookSecretInput ? (
+                        <EyeOff className="h-4 w-4" strokeWidth={2} />
+                      ) : (
+                        <Eye className="h-4 w-4" strokeWidth={2} />
+                      )}
+                    </button>
+                  </div>
                 </div>
 
                 {webhookError && (
@@ -1092,41 +1307,172 @@ export function CampaignControlRoomTab({
               <div className="sm:pr-4">
                 <p className="text-[11px] font-medium text-[#4C7169] dark:text-[#B9CFC9]">মোট</p>
                 <p className="mt-1 font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
-                  {selectedMetrics.total}
+                  {toBanglaNumber(selectedMetrics.total)}
                 </p>
               </div>
               <div className="sm:px-4">
                 <p className="text-[11px] font-medium text-[#187A45] dark:text-[#6EE7A8]">নিশ্চিত</p>
                 <p className="mt-1 font-serif-bn text-2xl font-bold text-[#187A45] dark:text-[#6EE7A8] tabular-nums">
-                  {selectedMetrics.confirmed}
+                  {toBanglaNumber(selectedMetrics.confirmed)}
                 </p>
               </div>
               <div className="sm:px-4">
                 <p className="text-[11px] font-medium text-[#B53714] dark:text-[#FF9E82]">বাতিল</p>
                 <p className="mt-1 font-serif-bn text-2xl font-bold text-[#B53714] dark:text-[#FF9E82] tabular-nums">
-                  {selectedMetrics.cancelled}
+                  {toBanglaNumber(selectedMetrics.cancelled)}
                 </p>
               </div>
               <div className="sm:px-4">
                 <p className="text-[11px] font-medium text-[#0E6B5C] dark:text-[#7CEAD0]">কলব্যাক</p>
                 <p className="mt-1 font-serif-bn text-2xl font-bold text-[#0E6B5C] dark:text-[#7CEAD0] tabular-nums">
-                  {selectedMetrics.callback}
+                  {toBanglaNumber(selectedMetrics.callback)}
                 </p>
               </div>
               <div className="sm:px-4">
                 <p className="text-[11px] font-medium text-[#9A650B] dark:text-[#FCD34D]">উত্তর নেই/ব্যস্ত</p>
                 <p className="mt-1 font-serif-bn text-2xl font-bold text-[#9A650B] dark:text-[#FCD34D] tabular-nums">
-                  {selectedMetrics.unreachable + selectedMetrics.failed}
+                  {toBanglaNumber(selectedMetrics.unreachable + selectedMetrics.failed)}
                 </p>
               </div>
               <div className="sm:pl-4">
                 <p className="text-[11px] font-medium text-[#4C7169] dark:text-[#B9CFC9]">অপেক্ষমাণ</p>
                 <p className="mt-1 font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
-                  {selectedMetrics.pending}
+                  {toBanglaNumber(selectedMetrics.pending)}
                 </p>
               </div>
             </div>
           </section>
+
+          {/* PRE-LAUNCH BRIEFING: Cost Estimate (Minutes / ৳) + Schedule Window + Opt-Out Guardrail */}
+          {costEstimate && scheduleWindowStatus && (
+            <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              {/* 1. Cost Estimate Before Launch */}
+              <div className="xona-glass p-4 sm:p-5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+                    <Calculator className="h-3.5 w-3.5" strokeWidth={2} />
+                    <span>লঞ্চের আগে সম্ভাব্য খরচ</span>
+                  </span>
+                  <span className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                    কলযোগ্য {toBanglaNumber(costEstimate.callableRecipients)} জন
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 xona-digits">
+                  <span className="font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    {costEstimate.callableRecipients === 0
+                      ? '০ মিনিট'
+                      : `${toBanglaNumber(costEstimate.estimatedMinMinutes)}–${toBanglaNumber(costEstimate.estimatedMaxMinutes)} মিনিট`}
+                  </span>
+                  {costEstimate.estimatedCostBdt !== null && costEstimate.callableRecipients > 0 && (
+                    <span className="text-sm font-bold text-[#9A650B] dark:text-[#E9A426]">
+                      ≈ ৳{toBanglaNumber(costEstimate.estimatedCostBdt)}–৳{toBanglaNumber(costEstimate.estimatedMaxCostBdt ?? costEstimate.estimatedCostBdt)}
+                    </span>
+                  )}
+                </div>
+
+                <p className="text-[11px] leading-relaxed text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                  {costEstimate.perMinuteRateBdt !== null
+                    ? `গড় ${toBanglaNumber(costEstimate.avgMinutesPerCall)} মি./কল ও ${costEstimate.ratePlanName ? `${costEstimate.ratePlanName} রেট ` : ''}৳${toBanglaNumber(costEstimate.perMinuteRateBdt)}/মিনিট অনুযায়ী।`
+                    : `গড় ${toBanglaNumber(costEstimate.avgMinutesPerCall)} মি./কল অনুযায়ী হিসাব (প্যাকেজ মূল্য প্রকাশিত হলে ৳ হিসাব দেখাবে)।`}
+                </p>
+
+                <div className="pt-1 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 flex items-center justify-between gap-2 text-[11px] xona-digits">
+                  <span className="text-[#355952] dark:text-[#B9CFC9]">
+                    বর্তমান ব্যালান্স: <strong>{toBanglaNumber(costEstimate.balanceMinutes)} মিনিট</strong>
+                  </span>
+                  {costEstimate.shortfallMinutes > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab('billing')}
+                      className="font-bold text-[#B53714] dark:text-[#FF9E82] underline cursor-pointer"
+                    >
+                      আরও ~{toBanglaNumber(costEstimate.shortfallMinutes)} মি. প্রয়োজন
+                    </button>
+                  ) : (
+                    <span className="font-semibold text-[#187A45] dark:text-[#6EE7A8]">
+                      ব্যালান্স পর্যাপ্ত
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* 2. Schedule Window */}
+              <div className="xona-glass p-4 sm:p-5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+                    <Clock className="h-3.5 w-3.5" strokeWidth={2} />
+                    <span>কলিং সময়সূচি</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openEditSheet(selectedCampaign)}
+                    className="text-[11px] font-bold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+                  >
+                    সময় বদলান
+                  </button>
+                </div>
+
+                <p className="font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+                  {formatBanglaClockWindow(selectedCampaign.windowStart, selectedCampaign.windowEnd)}
+                </p>
+
+                <p
+                  className={`text-xs font-semibold xona-digits ${
+                    scheduleWindowStatus.allowed
+                      ? 'text-[#187A45] dark:text-[#6EE7A8]'
+                      : 'text-[#9A650B] dark:text-[#FCD34D]'
+                  }`}
+                >
+                  {scheduleWindowStatus.allowed
+                    ? 'এখন কলিং সময়ের ভেতরে — চালু করা যাবে'
+                    : `এখন সময়ের বাইরে — পরবর্তী চালু: ${toBanglaNumber(scheduleWindowStatus.nextResumeLabel)}`}
+                </p>
+
+                <div className="pt-1 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                  সর্বোচ্চ চেষ্টা {toBanglaNumber(selectedCampaign.maxAttempts)} বার · রিট্রাই গ্যাপ{' '}
+                  {toBanglaNumber(selectedCampaign.retryGapHours)} ঘণ্টা · দৈনিক সীমা{' '}
+                  {toBanglaNumber(selectedCampaign.dailyLimit)}
+                </div>
+              </div>
+
+              {/* 3. Opt-Out / Do-Not-Call Enforcement Visibility */}
+              <div className="xona-glass p-4 sm:p-5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+                    <Ban className="h-3.5 w-3.5" strokeWidth={2} />
+                    <span>অপ্ট-আউট ও কল-নিষেধ সুরক্ষা</span>
+                  </span>
+                  <span className="text-[11px] font-bold text-[#187A45] dark:text-[#6EE7A8]">
+                    সক্রিয়
+                  </span>
+                </div>
+
+                <p className="font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+                  {toBanglaNumber(doNotCallPhones.size + effectiveAbuse.blockedPhones.length)}টি ব্লক নাম্বার
+                </p>
+
+                <p className="text-[11px] leading-relaxed text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                  {costEstimate.skippedOptOutCount > 0
+                    ? `এই তালিকার ${toBanglaNumber(costEstimate.skippedOptOutCount)}টি নাম্বার "কল করবেন না" বা ব্লক লিস্টে আছে — কল করার আগে স্বয়ংক্রিয়ভাবে বাদ পড়বে।`
+                    : 'CRM "কল করবেন না" তালিকা ও ব্লক নাম্বার ইম্পোর্ট ও কল শুরুর আগে স্বয়ংক্রিয়ভাবে বাদ দেওয়া হয়।'}
+                </p>
+
+                <div className="pt-1 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-[#355952] dark:text-[#B9CFC9] xona-digits">
+                    CRM ডু-নট-কল: {toBanglaNumber(doNotCallPhones.size)}টি
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab('customers')}
+                    className="font-bold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+                  >
+                    তালিকা দেখুন
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
 
           {/* CONSENT GUARDRAIL BANNER (Mandatory before start) */}
           <section
@@ -1169,13 +1515,13 @@ export function CampaignControlRoomTab({
           {!startCampaignEligibility.canStart && startCampaignEligibility.reason && (
             <div className="rounded-2xl border border-[#E9A426]/40 bg-[#E9A426]/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs font-medium text-[#8F5F09] dark:text-[#FFE09A]">
               <span>{startCampaignEligibility.reason}</span>
-              {!sipReady.ready && (
+              {startCampaignEligibility.targetTab && startCampaignEligibility.actionLabel && (
                 <button
                   type="button"
-                  onClick={() => onNavigateTab('numbers')}
+                  onClick={() => onNavigateTab(startCampaignEligibility.targetTab!)}
                   className="font-bold underline cursor-pointer"
                 >
-                  নাম্বার সেটআপ দেখুন
+                  {startCampaignEligibility.actionLabel}
                 </button>
               )}
             </div>
@@ -1235,6 +1581,9 @@ export function CampaignControlRoomTab({
                   {filteredQueue.map((item) => {
                     const meta = getQueueStatusMeta(item.status);
                     const canOpenCall = Boolean(item.callId);
+                    const isOptedOut =
+                      doNotCallPhones.has(item.phone) ||
+                      isPhoneBlocked(item.phone, effectiveAbuse.blockedPhones);
                     return (
                       <div
                         key={item.id}
@@ -1260,7 +1609,7 @@ export function CampaignControlRoomTab({
                             <span className="font-bold text-sm text-[#06231E] dark:text-[#FAF6F0] truncate">
                               {item.name}
                             </span>
-                            <span className="font-mono text-xs text-[#355952] dark:text-[#B9CFC9] tabular-nums">
+                            <span className="font-mono text-xs text-[#355952] dark:text-[#B9CFC9] xona-digits">
                               {item.phone}
                             </span>
                             {item.orderId && (
@@ -1269,8 +1618,8 @@ export function CampaignControlRoomTab({
                               </span>
                             )}
                             {item.amount > 0 && (
-                              <span className="font-mono text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                                {item.amount} BDT
+                              <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                                ৳{toBanglaNumber(item.amount)}
                               </span>
                             )}
                           </div>
@@ -1279,8 +1628,14 @@ export function CampaignControlRoomTab({
                             <span className={`rounded-full px-2.5 py-0.5 font-semibold ${meta.badgeClass}`}>
                               {meta.label}
                             </span>
-                            <span className="text-[#4C7169] dark:text-[#B9CFC9] tabular-nums">
-                              চেষ্টা: {item.attempts}
+                            {isOptedOut && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-[#E4572E]/15 text-[#B53714] dark:text-[#FF9E82] px-2.5 py-0.5 font-bold">
+                                <Ban className="h-3 w-3" strokeWidth={2.2} />
+                                <span>অপ্ট-আউট (বাদ পড়বে)</span>
+                              </span>
+                            )}
+                            <span className="text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                              চেষ্টা: {toBanglaNumber(item.attempts)}
                             </span>
                             {item.outcomeNote && (
                               <span className="text-[#274640] dark:text-[#D7E6E2]">
@@ -1298,7 +1653,7 @@ export function CampaignControlRoomTab({
                                 <Globe className="h-3 w-3" strokeWidth={1.9} />
                                 {item.webhookStatus === 'success'
                                   ? 'ওয়েবহুক সফল'
-                                  : `ওয়েবহুক ব্যর্থ${item.webhookCode ? ` (${item.webhookCode})` : ''}`}
+                                  : `ওয়েবহুক ব্যর্থ${item.webhookCode ? ` (${toBanglaNumber(item.webhookCode)})` : ''}`}
                               </span>
                             )}
                           </div>

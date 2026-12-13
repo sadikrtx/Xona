@@ -4,6 +4,7 @@ import { ArrowRight, Loader2, PhoneOff, X } from 'lucide-react';
 import { doc, getDoc } from 'firebase/firestore';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
 import { db } from '../lib/firebase';
+import { resolveEffectiveDurationCapSeconds } from '../lib/securityUtils';
 import { toBanglaNumber, type PublicWidgetRecord } from '../types/xona';
 import { CallStage } from './call/CallStage';
 import { VoiceOrb } from './VoiceOrb';
@@ -118,7 +119,13 @@ export function DemoCallModal({ open, onClose }: DemoCallModalProps) {
             }
             mode="customer-widget"
             demoMode
-            maxCapSeconds={capMinutes * 60}
+            maxCapSeconds={
+              resolveEffectiveDurationCapSeconds(
+                widgetConfig.maxCallDurationMinutes,
+                capMinutes * 60,
+              ) ?? capMinutes * 60
+            }
+            rateLimitPerMinute={widgetConfig.widgetRateLimitPerMinute ?? 3}
             fullScreen={false}
             onClose={onClose}
           />

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowUpRight,
@@ -31,23 +32,27 @@ import {
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
   aggregateUnansweredQuestions,
+  classifyCallOutcome,
   exportCallsToCsv,
   formatCallTime,
   formatDurationDigits,
   formatSourceLabel,
   getCallDate,
+  getCallOutcomeBadgeMeta,
   getCallTimestampMs,
   getDecorativeWaveformBars,
   getSummaryFirstLine,
   groupCallsByDay,
   mergeCallTimelines,
+  type CallOutcomeFilter,
 } from '../../lib/callHistoryUtils';
-import type {
-  IncomingCallRecord,
-  SupervisorLogRecord,
-  TenantCallRecord,
-  TenantRecord,
-  TenantTabId,
+import {
+  toBanglaNumber,
+  type IncomingCallRecord,
+  type SupervisorLogRecord,
+  type TenantCallRecord,
+  type TenantRecord,
+  type TenantTabId,
 } from '../../types/xona';
 import { CountUpNumber } from '../CountUpNumber';
 import { CallDetailPanel } from './CallDetailPanel';
@@ -56,20 +61,31 @@ import { UnansweredTeachBoard } from './UnansweredTeachBoard';
 
 interface CallHistoryTabViewProps {
   tenant: TenantRecord | null;
-  onNavigateTab: (tab: TenantTabId) => void;
+  onNavigateTab: (tab: TenantTabId, subtab?: string) => void;
+  urlSubtab?: string;
+  onSelectSubtab?: (sub: 'history' | 'teach') => void;
   isStaff?: boolean;
   canDialInApp?: boolean;
   onDialInApp?: (phone: string, customerName?: string | null) => void;
 }
 
 type DateFilterId = 'today' | '7d' | '30d' | 'all';
-type HistorySubView = 'timeline' | 'teach';
+type HistorySubView = 'history' | 'teach';
 
 const DATE_FILTER_OPTIONS: { id: DateFilterId; label: string }[] = [
   { id: 'today', label: 'আজ' },
   { id: '7d', label: 'গত ৭ দিন' },
   { id: '30d', label: 'গত ৩০ দিন' },
-  { id: 'all', label: 'সব' },
+  { id: 'all', label: 'সব সময়' },
+];
+
+const OUTCOME_FILTER_OPTIONS: { id: CallOutcomeFilter; label: string }[] = [
+  { id: 'all', label: 'সব ফলাফল' },
+  { id: 'confirmed', label: 'অর্ডার কনফার্ম' },
+  { id: 'cancelled', label: 'বাতিল' },
+  { id: 'missed', label: 'মিসড / উত্তর নেই' },
+  { id: 'handoff', label: 'হ্যান্ডঅফ / কলব্যাক' },
+  { id: 'completed', label: 'সম্পন্ন' },
 ];
 
 const PAGE_SIZE = 50;
@@ -77,13 +93,39 @@ const PAGE_SIZE = 50;
 export function CallHistoryTabView({
   tenant,
   onNavigateTab,
+  urlSubtab,
+  onSelectSubtab,
   isStaff = false,
   canDialInApp = false,
   onDialInApp,
 }: CallHistoryTabViewProps) {
   const tenantId = tenant?.tenantId ?? '';
+  const [searchParams, setSearchParams] = useSearchParams();
+  const normalizedUrlSub = (urlSubtab || '').toLowerCase();
+  const subView: HistorySubView =
+    !isStaff && (normalizedUrlSub === 'teach' || searchParams.get('sub') === 'teach')
+      ? 'teach'
+      : 'history';
 
-  const [subView, setSubView] = useState<HistorySubView>('timeline');
+  const selectSubView = (nextView: HistorySubView) => {
+    if (onSelectSubtab) {
+      onSelectSubtab(nextView);
+    } else {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (nextView === 'history') {
+            next.delete('sub');
+          } else {
+            next.set('sub', nextView);
+          }
+          return next;
+        },
+        { replace: true },
+      );
+    }
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  };
   const [workerCalls, setWorkerCalls] = useState<TenantCallRecord[]>([]);
   const [incomingCalls, setIncomingCalls] = useState<IncomingCallRecord[]>([]);
   const [supervisorLogs, setSupervisorLogs] = useState<SupervisorLogRecord[]>([]);
@@ -95,6 +137,7 @@ export function CallHistoryTabView({
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
   const [dateFilter, setDateFilter] = useState<DateFilterId>('all');
+  const [outcomeFilter, setOutcomeFilter] = useState<CallOutcomeFilter>('all');
   const [onlyUnanswered, setOnlyUnanswered] = useState(false);
 
   // Detail & modals
@@ -281,7 +324,10 @@ export function CallHistoryTabView({
   );
 
   const hasActiveFilters =
-    searchQuery.trim().length > 0 || dateFilter !== 'all' || onlyUnanswered;
+    searchQuery.trim().length > 0 ||
+    dateFilter !== 'all' ||
+    outcomeFilter !== 'all' ||
+    onlyUnanswered;
 
   // Filtered calls for timeline, ribbon, and CSV export
   const filteredCalls = useMemo(() => {
@@ -297,6 +343,10 @@ export function CallHistoryTabView({
           ? call.unanswered.filter((item) => item.trim().length > 0).length
           : 0;
         if (count === 0) return false;
+      }
+
+      if (outcomeFilter !== 'all' && classifyCallOutcome(call) !== outcomeFilter) {
+        return false;
       }
 
       if (dateFilter !== 'all') {
@@ -320,7 +370,7 @@ export function CallHistoryTabView({
 
       return true;
     });
-  }, [calls, searchQuery, dateFilter, onlyUnanswered]);
+  }, [calls, searchQuery, dateFilter, outcomeFilter, onlyUnanswered]);
 
   // Aggregated unanswered questions across ALL loaded calls (for Teach Board + tab badge)
   const unansweredGroups = useMemo(
@@ -364,6 +414,7 @@ export function CallHistoryTabView({
   const clearFilters = () => {
     setSearchQuery('');
     setDateFilter('all');
+    setOutcomeFilter('all');
     setOnlyUnanswered(false);
   };
 
@@ -430,37 +481,14 @@ export function CallHistoryTabView({
     }
   };
 
-  /* FIRST-RUN EMPTY STATE (Distinct stacked silent rows with flat waveforms + link to লাইভ কল) */
+  /* FIRST-RUN EMPTY STATE (Clean Bangla empty card + link to লাইভ কল) */
   const renderFirstRunEmpty = () => (
-    <section className="xona-glass px-5 py-10 sm:px-10 sm:py-14 space-y-8">
-      <div className="max-w-xl mx-auto space-y-3" aria-hidden="true">
-        {[0.8, 0.5, 0.24].map((op, idx) => (
-          <div
-            key={idx}
-            style={{ opacity: op }}
-            className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/60 px-4 py-4 flex items-center justify-between gap-4"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <span className="h-2.5 w-2.5 rounded-full bg-[#E9A426]/45 shrink-0" />
-              <div className="space-y-1.5">
-                <div className="h-2.5 w-28 sm:w-36 rounded-full bg-[#0E6B5C]/20 dark:bg-[#FAF6F0]/16" />
-                <div className="h-2 w-20 rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10" />
-              </div>
-            </div>
-
-            {/* Flat silent waveform horizon */}
-            <div className="flex-1 max-w-[180px] flex items-center gap-1">
-              <div className="h-[1.5px] flex-1 bg-gradient-to-r from-transparent via-[#0E6B5C]/30 dark:via-[#FAF6F0]/22 to-[#0E6B5C]/30 dark:to-[#FAF6F0]/22" />
-              <span className="h-1.5 w-1.5 rounded-full bg-[#0E6B5C]/30 dark:bg-[#FAF6F0]/22" />
-              <div className="h-[1.5px] flex-1 bg-gradient-to-l from-transparent via-[#0E6B5C]/30 dark:via-[#FAF6F0]/22 to-[#0E6B5C]/30 dark:to-[#FAF6F0]/22" />
-            </div>
-
-            <div className="h-2.5 w-10 rounded-full bg-[#0E6B5C]/14 dark:bg-[#FAF6F0]/12 shrink-0" />
-          </div>
-        ))}
+    <section className="xona-glass px-5 py-12 sm:px-10 sm:py-14 text-center space-y-5">
+      <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/35 text-[#0E6B5C] dark:text-[#E9A426]">
+        <History className="h-6 w-6" strokeWidth={1.8} />
       </div>
 
-      <div className="text-center max-w-md mx-auto">
+      <div className="max-w-md mx-auto">
         <h2 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
           এখনো কোনো কল হয়নি
         </h2>
@@ -483,16 +511,25 @@ export function CallHistoryTabView({
 
   return (
     <div className="space-y-6">
-      {/* UNIQUE CALL HISTORY HEADER STRIP */}
+      {/* HEADER STRIP */}
       <header className="space-y-4">
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
           <div>
             <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-              <History className="h-3.5 w-3.5" strokeWidth={1.9} />
-              <span>কল টাইমলাইন ও আর্কাইভ</span>
+              {subView === 'teach' ? (
+                <>
+                  <BookOpen className="h-3.5 w-3.5" strokeWidth={1.9} />
+                  <span>অজানা প্রশ্ন প্রশিক্ষণ</span>
+                </>
+              ) : (
+                <>
+                  <History className="h-3.5 w-3.5" strokeWidth={1.9} />
+                  <span>কল টাইমলাইন ও আর্কাইভ</span>
+                </>
+              )}
             </p>
             <h1 className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              কল হিস্ট্রি
+              {subView === 'teach' ? 'উত্তর শেখান' : 'কল হিস্ট্রি'}
             </h1>
           </div>
 
@@ -507,10 +544,10 @@ export function CallHistoryTabView({
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={subView === 'timeline'}
-                  onClick={() => setSubView('timeline')}
+                  aria-selected={subView === 'history'}
+                  onClick={() => selectSubView('history')}
                   className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                    subView === 'timeline'
+                    subView === 'history'
                       ? 'bg-[#0E6B5C] text-[#FAF6F0] shadow-sm'
                       : 'text-[#355952] dark:text-[#B9CFC9] hover:text-[#06231E] dark:hover:text-[#FAF6F0]'
                   }`}
@@ -523,7 +560,7 @@ export function CallHistoryTabView({
                   type="button"
                   role="tab"
                   aria-selected={subView === 'teach'}
-                  onClick={() => setSubView('teach')}
+                  onClick={() => selectSubView('teach')}
                   className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
                     subView === 'teach'
                       ? 'bg-[#E9A426] text-[#06231E] shadow-sm'
@@ -533,7 +570,7 @@ export function CallHistoryTabView({
                   <BookOpen className="h-3.5 w-3.5" strokeWidth={1.9} />
                   <span>উত্তর শেখান</span>
                   <span
-                    className={`ml-0.5 rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums leading-none ${
+                    className={`ml-0.5 rounded-full px-1.5 py-0.5 text-[11px] font-bold xona-digits leading-none ${
                       subView === 'teach'
                         ? 'bg-[#06231E]/18 text-[#06231E]'
                         : unansweredGroups.length > 0
@@ -541,96 +578,100 @@ export function CallHistoryTabView({
                           : 'bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10 text-current'
                     }`}
                   >
-                    {unansweredGroups.length}
+                    {toBanglaNumber(unansweredGroups.length)}
                   </span>
                 </button>
               </div>
             )}
 
-            {/* CSV Export Button (Disabled with honest tooltip when filtered list empty) */}
-            <div className="relative">
-              {showCsvTooltip && filteredCalls.length === 0 && (
-                <div
-                  role="tooltip"
-                  className="absolute right-0 -top-10 z-20 whitespace-nowrap rounded-full border border-[#E9A426]/40 bg-[#06231E] px-3 py-1 text-[11px] font-semibold text-[#FAF6F0] shadow-lg"
-                >
-                  ডাউনলোড করার মতো কোনো কল নেই
-                </div>
-              )}
-              <button
-                type="button"
-                disabled={filteredCalls.length === 0}
-                title={
-                  filteredCalls.length === 0
-                    ? 'ডাউনলোড করার মতো কোনো কল নেই'
-                    : 'ফিল্টার করা কল CSV হিসেবে ডাউনলোড করুন'
-                }
-                onMouseEnter={() => {
-                  if (filteredCalls.length === 0) setShowCsvTooltip(true);
-                }}
-                onMouseLeave={() => setShowCsvTooltip(false)}
-                onClick={() => exportCallsToCsv(filteredCalls, tenant?.businessName)}
-                className="xona-btn-secondary px-4 py-2 text-xs sm:text-sm cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-              >
-                <Download className="h-3.5 w-3.5" strokeWidth={2} />
-                <span>CSV ডাউনলোড</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* SINGLE FLOWING REAL-NUMBERS RIBBON (NOT four separate stat cards) */}
-        <div className="xona-glass px-5 py-4">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-y-4 sm:gap-y-0 sm:divide-x divide-[#0E6B5C]/14 dark:divide-[#FAF6F0]/12">
-            <div className="sm:pr-5">
-              <p className="text-[11px] sm:text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9]">
-                মোট কল
-              </p>
-              <p className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                <CountUpNumber value={ribbonStats.totalCalls} banglaDigits={false} />
-              </p>
-            </div>
-
-            <div className="sm:px-5">
-              <p className="text-[11px] sm:text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9]">
-                মোট মিনিট খরচ
-              </p>
-              <p className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#0E6B5C] dark:text-[#E9A426] tabular-nums">
-                {Number.isInteger(ribbonStats.totalMinutes) ? (
-                  <CountUpNumber value={ribbonStats.totalMinutes} banglaDigits={false} />
-                ) : (
-                  ribbonStats.totalMinutes.toFixed(1)
+            {/* CSV Export Button (History view only) */}
+            {subView === 'history' && (
+              <div className="relative">
+                {showCsvTooltip && filteredCalls.length === 0 && (
+                  <div
+                    role="tooltip"
+                    className="absolute right-0 -top-10 z-20 whitespace-nowrap rounded-full border border-[#E9A426]/40 bg-[#06231E] px-3 py-1 text-[11px] font-semibold text-[#FAF6F0] shadow-lg"
+                  >
+                    ডাউনলোড করার মতো কোনো কল নেই
+                  </div>
                 )}
-              </p>
-            </div>
-
-            <div className="sm:px-5">
-              <p className="text-[11px] sm:text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9]">
-                গড় কল সময়
-              </p>
-              <p className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
-                {formatDurationDigits(ribbonStats.avgDurationSec)}
-              </p>
-            </div>
-
-            <div className="sm:pl-5">
-              <p className="text-[11px] sm:text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9]">
-                উত্তর-না-পাওয়া প্রশ্ন
-              </p>
-              <p className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                <CountUpNumber value={ribbonStats.totalUnanswered} banglaDigits={false} />
-              </p>
-            </div>
+                <button
+                  type="button"
+                  disabled={filteredCalls.length === 0}
+                  title={
+                    filteredCalls.length === 0
+                      ? 'ডাউনলোড করার মতো কোনো কল নেই'
+                      : 'ফিল্টার করা কল CSV হিসেবে ডাউনলোড করুন'
+                  }
+                  onMouseEnter={() => {
+                    if (filteredCalls.length === 0) setShowCsvTooltip(true);
+                  }}
+                  onMouseLeave={() => setShowCsvTooltip(false)}
+                  onClick={() => exportCallsToCsv(filteredCalls, tenant?.businessName)}
+                  className="xona-btn-secondary px-4 py-2 text-xs sm:text-sm cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  <Download className="h-3.5 w-3.5" strokeWidth={2} />
+                  <span>CSV ডাউনলোড</span>
+                </button>
+              </div>
+            )}
           </div>
-
-          {(hasActiveFilters || canLoadMore) && (
-            <p className="mt-3 pt-2.5 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]/80">
-              {hasActiveFilters
-                ? `ফিল্টার করা ${filteredCalls.length}টি কলের হিসাব দেখানো হচ্ছে।`
-                : `সর্বশেষ লোড হওয়া ${calls.length}টি কলের হিসাব দেখানো হচ্ছে।`}
-            </p>
-          )}
         </div>
+
+        {/* HISTORY KPI RIBBON (Only shown in History sub-view so Teach Answers has its own distinct design) */}
+        {subView === 'history' && (
+          <div className="xona-glass px-5 py-4">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-y-4 sm:gap-y-0 sm:divide-x divide-[#0E6B5C]/14 dark:divide-[#FAF6F0]/12">
+              <div className="sm:pr-5">
+                <p className="text-[11px] sm:text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9]">
+                  মোট কল
+                </p>
+                <p className="mt-1 xona-digits text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  <CountUpNumber value={ribbonStats.totalCalls} />
+                </p>
+              </div>
+
+              <div className="sm:px-5">
+                <p className="text-[11px] sm:text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9]">
+                  মোট মিনিট খরচ
+                </p>
+                <p className="mt-1 xona-digits text-2xl sm:text-3xl font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+                  {Number.isInteger(ribbonStats.totalMinutes) ? (
+                    <CountUpNumber value={ribbonStats.totalMinutes} />
+                  ) : (
+                    toBanglaNumber(ribbonStats.totalMinutes.toFixed(1))
+                  )}
+                </p>
+              </div>
+
+              <div className="sm:px-5">
+                <p className="text-[11px] sm:text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9]">
+                  গড় কল সময়
+                </p>
+                <p className="mt-1 xona-digits text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  {formatDurationDigits(ribbonStats.avgDurationSec)}
+                </p>
+              </div>
+
+              <div className="sm:pl-5">
+                <p className="text-[11px] sm:text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9]">
+                  উত্তর-না-পাওয়া প্রশ্ন
+                </p>
+                <p className="mt-1 xona-digits text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  <CountUpNumber value={ribbonStats.totalUnanswered} />
+                </p>
+              </div>
+            </div>
+
+            {(hasActiveFilters || canLoadMore) && (
+              <p className="mt-3 pt-2.5 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]/80 xona-digits">
+                {hasActiveFilters
+                  ? `ফিল্টার করা ${toBanglaNumber(filteredCalls.length)}টি কলের হিসাব দেখানো হচ্ছে।`
+                  : `সর্বশেষ লোড হওয়া ${toBanglaNumber(calls.length)}টি কলের হিসাব দেখানো হচ্ছে।`}
+              </p>
+            )}
+          </div>
+        )}
       </header>
 
       {errorBanner && (
@@ -642,26 +683,32 @@ export function CallHistoryTabView({
         </div>
       )}
 
-      {/* MAIN BODY */}
+      {/* MAIN BODY: Teach Answers ALWAYS renders its own dedicated board (never duplicated History empty screen!) */}
       {loading ? (
-        <div className="space-y-4">
-          <div className="h-12 rounded-2xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
-          <div className="h-24 rounded-2xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
-          <div className="h-24 rounded-2xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+        <div className="xona-glass py-12 flex items-center justify-center gap-2.5 text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+          <Loader2 className="h-4 w-4 animate-spin text-[#0E6B5C] dark:text-[#E9A426]" />
+          <span>{subView === 'teach' ? 'প্রশ্ন তালিকা লোড হচ্ছে...' : 'কল হিস্ট্রি লোড হচ্ছে...'}</span>
         </div>
-      ) : calls.length === 0 ? (
-        renderFirstRunEmpty()
       ) : subView === 'teach' && !isStaff ? (
         <UnansweredTeachBoard
           groups={unansweredGroups}
+          totalCallsCount={calls.length}
           dismissingQuestion={dismissingQuestion}
           onTeach={(q) => setTeachQuestion(q)}
           onDismiss={handleDismissQuestion}
+          onInspectCall={(callId) => {
+            setSelectedCallId(callId);
+            selectSubView('history');
+          }}
+          onOpenKnowledge={() => onNavigateTab('knowledge')}
+          onStartTestCall={() => onNavigateTab('live-calls', 'live')}
         />
+      ) : calls.length === 0 ? (
+        renderFirstRunEmpty()
       ) : (
         /* TIMELINE SUB-VIEW */
         <div className="space-y-5">
-          {/* FILTER BAR: Search + Date Chips + Unanswered Toggle */}
+          {/* FILTER BAR: Search + Outcome Filters + Date Chips + Unanswered Toggle */}
           <div className="xona-glass p-3.5 sm:p-4 space-y-3">
             <div className="flex flex-col md:flex-row gap-3">
               <div className="relative flex-1">
@@ -673,7 +720,7 @@ export function CallHistoryTabView({
                   type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="সারাংশ, transcript, কাস্টমারের নাম বা ফোন খুঁজুন..."
+                  placeholder="সারাংশ, ট্রান্সক্রিপ্ট, কাস্টমারের নাম বা ফোন খুঁজুন..."
                   className="xona-input pl-10 py-2.5 text-sm"
                 />
               </div>
@@ -693,7 +740,29 @@ export function CallHistoryTabView({
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
+            {/* Outcome Filter Chips */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {OUTCOME_FILTER_OPTIONS.map((opt) => {
+                const active = outcomeFilter === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setOutcomeFilter(opt.id)}
+                    className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                      active
+                        ? 'bg-[#E9A426] text-[#06231E]'
+                        : 'border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9] hover:border-[#E9A426]/55'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/8">
               <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
                 {DATE_FILTER_OPTIONS.map((opt) => {
                   const active = dateFilter === opt.id;
@@ -849,15 +918,20 @@ export function CallHistoryTabView({
                                       <span>কলব্যাক</span>
                                     </span>
                                   )}
-                                  {call.status === 'missed' && (
-                                    <span className="inline-flex items-center rounded-full bg-[#E4572E]/16 text-[#B53714] dark:text-[#FF9E82] px-2.5 py-0.5 font-semibold">
-                                      মিসড কল
-                                    </span>
-                                  )}
+                                  {(() => {
+                                    const outcomeBadge = getCallOutcomeBadgeMeta(call);
+                                    return (
+                                      <span
+                                        className={`inline-flex items-center rounded-full px-2.5 py-0.5 font-semibold ${outcomeBadge.className}`}
+                                      >
+                                        {outcomeBadge.label}
+                                      </span>
+                                    );
+                                  })()}
                                   {unansweredCount > 0 && (
-                                    <span className="inline-flex items-center gap-1 rounded-full bg-[#E9A426]/18 text-[#9A650B] dark:text-[#E9A426] px-2.5 py-0.5 font-bold tabular-nums">
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-[#E9A426]/18 text-[#9A650B] dark:text-[#E9A426] px-2.5 py-0.5 font-bold xona-digits">
                                       <HelpCircle className="h-3 w-3" strokeWidth={2} />
-                                      <span>{unansweredCount}টি উত্তর বাকি</span>
+                                      <span>{toBanglaNumber(unansweredCount)}টি উত্তর বাকি</span>
                                     </span>
                                   )}
                                 </div>
@@ -868,7 +942,7 @@ export function CallHistoryTabView({
                                     <span>{durationLabel}</span>
                                   </span>
                                   <span aria-hidden="true">·</span>
-                                  <span>{minutesUsed} মিনিট</span>
+                                  <span>{toBanglaNumber(minutesUsed)} মিনিট</span>
                                 </div>
                               </div>
 

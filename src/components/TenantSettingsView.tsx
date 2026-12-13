@@ -7,20 +7,35 @@ import {
   Building2,
   Check,
   Clock,
+  Copy,
+  Download,
   Globe,
+  KeyRound,
   Loader2,
   Lock,
   MapPin,
   Mic,
   Pencil,
   Phone,
+  QrCode,
   Save,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
   UserRound,
   X,
 } from 'lucide-react';
-import { doc, updateDoc } from 'firebase/firestore';
+import QRCode from 'qrcode';
+import {
+  collection,
+  doc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+} from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
 import { resolveAlertSettings } from '../lib/alertsUtils';
@@ -28,9 +43,23 @@ import { deleteAccountAndAllCrmData } from '../lib/customerCrmUtils';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { syncPublicWidgetIfPresent } from '../lib/publicWidgetSync';
 import {
+  buildOtpAuthUri,
+  DEFAULT_ABUSE_SETTINGS,
+  DEFAULT_SESSION_IDLE_MINUTES,
+  generateBackupCodes,
+  generateBase32Secret,
+  hashSecretCode,
+  normalizeAbuseSettings,
+  sanitizeForExport,
+  triggerJsonDownload,
+  validateSessionIdleMinutes,
+  verifyTotpCode,
+} from '../lib/securityUtils';
+import {
   BANGLA_WEEKDAYS,
   getPlanLabel,
   getStatusLabel,
+  toBanglaNumber,
   type AiVoiceOption,
   type TenantRecord,
   type WeekdayKey,
@@ -40,11 +69,18 @@ interface TenantSettingsViewProps {
   tenant: TenantRecord | null;
 }
 
-type SettingsSectionId = 'business' | 'ai' | 'hours' | 'alerts' | 'privacy';
+type SettingsSectionId =
+  | 'business'
+  | 'ai'
+  | 'hours'
+  | 'alerts'
+  | 'security'
+  | 'abuse'
+  | 'privacy';
 
 export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
-  const { user, userLink } = useAuth();
-  const { siteName } = useSiteSettings();
+  const { user, userLink, totpEnabled, markTotpVerifiedForSession } = useAuth();
+  const { siteName, siteSettingsDoc } = useSiteSettings();
   const defaultBotName = `${siteName} সহকারী`;
 
   const [activeSection, setActiveSection] = useState<SettingsSectionId>('business');
@@ -99,6 +135,50 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
     tenant?.crmSettings?.anonymiseCallsOnCustomerDelete !== false,
   );
   const [savingPrivacy, setSavingPrivacy] = useState(false);
+
+  // Section 6: অ্যাকাউন্ট নিরাপত্তা (TOTP 2FA & Session Idle Timeout)
+  const [sessionIdleMinutes, setSessionIdleMinutes] = useState<number>(
+    tenant?.securitySettings?.sessionIdleMinutes ??
+      siteSettingsDoc?.defaultSessionIdleMinutes ??
+      DEFAULT_SESSION_IDLE_MINUTES,
+  );
+  const [savingSecurity, setSavingSecurity] = useState(false);
+  const [totpSetupActive, setTotpSetupActive] = useState(false);
+  const [totpDraftSecret, setTotpDraftSecret] = useState('');
+  const [totpQrDataUrl, setTotpQrDataUrl] = useState<string | null>(null);
+  const [totpVerifyInput, setTotpVerifyInput] = useState('');
+  const [totpSetupBusy, setTotpSetupBusy] = useState(false);
+  const [totpSetupError, setTotpSetupError] = useState<string | null>(null);
+  const [revealedBackupCodes, setRevealedBackupCodes] = useState<string[] | null>(null);
+
+  // Section 7: অপব্যবহার ও খরচ সুরক্ষা (Abuse & Cost Protection)
+  const initialAbuse = normalizeAbuseSettings(tenant?.abuseSettings, {
+    widgetRateLimitPerMinute:
+      siteSettingsDoc?.defaultWidgetRateLimitPerMinute ??
+      DEFAULT_ABUSE_SETTINGS.widgetRateLimitPerMinute,
+    maxCallDurationMinutes:
+      siteSettingsDoc?.defaultMaxCallDurationMinutes ??
+      DEFAULT_ABUSE_SETTINGS.maxCallDurationMinutes,
+    dailyMinuteCap:
+      siteSettingsDoc?.defaultDailyMinuteCap ?? DEFAULT_ABUSE_SETTINGS.dailyMinuteCap,
+  });
+  const [widgetRateLimitPerMinute, setWidgetRateLimitPerMinute] = useState(
+    initialAbuse.widgetRateLimitPerMinute,
+  );
+  const [maxCallDurationMinutes, setMaxCallDurationMinutes] = useState(
+    initialAbuse.maxCallDurationMinutes,
+  );
+  const [dailyMinuteCap, setDailyMinuteCap] = useState(initialAbuse.dailyMinuteCap);
+  const [blockedPhonesText, setBlockedPhonesText] = useState(
+    initialAbuse.blockedPhones.join('\n'),
+  );
+  const [blockedOriginsText, setBlockedOriginsText] = useState(
+    initialAbuse.blockedOrigins.join('\n'),
+  );
+  const [savingAbuse, setSavingAbuse] = useState(false);
+
+  // JSON export state
+  const [exportingJson, setExportingJson] = useState(false);
 
   // Delete account modal state
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
@@ -181,6 +261,40 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
       tenant?.crmSettings?.anonymiseCallsOnCustomerDelete !== false,
     );
   }, [savedCrmSettingsKey, tenant?.crmSettings]);
+
+  const savedIdleMins = tenant?.securitySettings?.sessionIdleMinutes;
+  useEffect(() => {
+    if (typeof savedIdleMins === 'number') {
+      setSessionIdleMinutes(validateSessionIdleMinutes(savedIdleMins));
+    } else if (typeof siteSettingsDoc?.defaultSessionIdleMinutes === 'number') {
+      setSessionIdleMinutes(validateSessionIdleMinutes(siteSettingsDoc.defaultSessionIdleMinutes));
+    }
+  }, [savedIdleMins, siteSettingsDoc?.defaultSessionIdleMinutes]);
+
+  const savedAbuseKey = JSON.stringify(tenant?.abuseSettings ?? null);
+  useEffect(() => {
+    const resolved = normalizeAbuseSettings(tenant?.abuseSettings, {
+      widgetRateLimitPerMinute:
+        siteSettingsDoc?.defaultWidgetRateLimitPerMinute ??
+        DEFAULT_ABUSE_SETTINGS.widgetRateLimitPerMinute,
+      maxCallDurationMinutes:
+        siteSettingsDoc?.defaultMaxCallDurationMinutes ??
+        DEFAULT_ABUSE_SETTINGS.maxCallDurationMinutes,
+      dailyMinuteCap:
+        siteSettingsDoc?.defaultDailyMinuteCap ?? DEFAULT_ABUSE_SETTINGS.dailyMinuteCap,
+    });
+    setWidgetRateLimitPerMinute(resolved.widgetRateLimitPerMinute);
+    setMaxCallDurationMinutes(resolved.maxCallDurationMinutes);
+    setDailyMinuteCap(resolved.dailyMinuteCap);
+    setBlockedPhonesText(resolved.blockedPhones.join('\n'));
+    setBlockedOriginsText(resolved.blockedOrigins.join('\n'));
+  }, [
+    savedAbuseKey,
+    tenant?.abuseSettings,
+    siteSettingsDoc?.defaultWidgetRateLimitPerMinute,
+    siteSettingsDoc?.defaultMaxCallDurationMinutes,
+    siteSettingsDoc?.defaultDailyMinuteCap,
+  ]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -398,6 +512,210 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
     deleteConfirmInput.trim() === 'মুছে ফেলুন' ||
     deleteConfirmInput.trim().toUpperCase() === 'DELETE';
 
+  const handleStartTotpSetup = async () => {
+    if (!user) return;
+    setTotpSetupError(null);
+    setRevealedBackupCodes(null);
+    const nextSecret = generateBase32Secret(20);
+    setTotpDraftSecret(nextSecret);
+    setTotpVerifyInput('');
+    setTotpSetupActive(true);
+    try {
+      const otpUri = buildOtpAuthUri({
+        issuer: siteName || 'Xona',
+        accountEmail: user.email || tenant?.ownerEmail || 'user',
+        secretBase32: nextSecret,
+      });
+      const dataUrl = await QRCode.toDataURL(otpUri, { width: 220, margin: 1 });
+      setTotpQrDataUrl(dataUrl);
+    } catch {
+      setTotpQrDataUrl(null);
+    }
+  };
+
+  const handleConfirmTotpSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !totpDraftSecret) return;
+    setTotpSetupError(null);
+    const ok = await verifyTotpCode(totpDraftSecret, totpVerifyInput, Date.now(), 1);
+    if (!ok) {
+      setTotpSetupError('Authenticator অ্যাপের ৬ সংখ্যার কোড মিলছে না — সময়ের সিঙ্ক দেখে আবার দিন।');
+      return;
+    }
+
+    setTotpSetupBusy(true);
+    try {
+      const backupCodes = generateBackupCodes(6);
+      const hashedBackupCodes = await Promise.all(backupCodes.map((c) => hashSecretCode(c)));
+
+      await setDoc(doc(db, 'users', user.uid, 'private', 'totp'), {
+        enabled: true,
+        secret: totpDraftSecret,
+        hashedBackupCodes,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (isOwnerAccount && tenant?.tenantId) {
+        await updateDoc(doc(db, 'tenants', tenant.tenantId), {
+          securitySettings: {
+            totpEnabled: true,
+            sessionIdleMinutes: validateSessionIdleMinutes(sessionIdleMinutes),
+          },
+        }).catch(() => {});
+      }
+
+      markTotpVerifiedForSession(user.uid);
+      setTotpSetupActive(false);
+      setTotpDraftSecret('');
+      setTotpQrDataUrl(null);
+      setTotpVerifyInput('');
+      setRevealedBackupCodes(backupCodes);
+      showToast('২-ধাপের যাচাই (2FA) চালু হয়েছে');
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/private/totp`);
+      } catch {
+        setTotpSetupError('2FA সংরক্ষণ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
+      }
+    } finally {
+      setTotpSetupBusy(false);
+    }
+  };
+
+  const handleDisableTotp = async () => {
+    if (!user) return;
+    setTotpSetupBusy(true);
+    setTotpSetupError(null);
+    try {
+      await setDoc(doc(db, 'users', user.uid, 'private', 'totp'), {
+        enabled: false,
+        secret: '',
+        hashedBackupCodes: [],
+        updatedAt: serverTimestamp(),
+      });
+      if (isOwnerAccount && tenant?.tenantId) {
+        await updateDoc(doc(db, 'tenants', tenant.tenantId), {
+          securitySettings: {
+            totpEnabled: false,
+            sessionIdleMinutes: validateSessionIdleMinutes(sessionIdleMinutes),
+          },
+        }).catch(() => {});
+      }
+      setRevealedBackupCodes(null);
+      showToast('২-ধাপের যাচাই (2FA) বন্ধ করা হয়েছে');
+    } catch {
+      setErrorBanner('2FA বন্ধ করা যায়নি। আবার চেষ্টা করুন।');
+    } finally {
+      setTotpSetupBusy(false);
+    }
+  };
+
+  const handleSaveSessionSecurity = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tenant?.tenantId || !isOwnerAccount) return;
+    setErrorBanner(null);
+    setSavingSecurity(true);
+    const cleanMins = validateSessionIdleMinutes(sessionIdleMinutes);
+    try {
+      await updateDoc(doc(db, 'tenants', tenant.tenantId), {
+        securitySettings: {
+          totpEnabled,
+          sessionIdleMinutes: cleanMins,
+        },
+      });
+      setSessionIdleMinutes(cleanMins);
+      showToast('সেশন ও নিরাপত্তা সেটিংস সেভ হয়েছে');
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.UPDATE, `tenants/${tenant.tenantId}`);
+      } catch {
+        setErrorBanner('সেশন নিরাপত্তা সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।');
+      }
+    } finally {
+      setSavingSecurity(false);
+    }
+  };
+
+  const handleSaveAbuseSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tenant?.tenantId || !isOwnerAccount) return;
+    setErrorBanner(null);
+    setSavingAbuse(true);
+
+    const parsedPhones = blockedPhonesText
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const parsedOrigins = blockedOriginsText
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const normalized = normalizeAbuseSettings({
+      widgetRateLimitPerMinute,
+      maxCallDurationMinutes,
+      dailyMinuteCap,
+      blockedPhones: parsedPhones,
+      blockedOrigins: parsedOrigins,
+    });
+
+    try {
+      await updateDoc(doc(db, 'tenants', tenant.tenantId), {
+        abuseSettings: normalized,
+      });
+      await syncPublicWidgetIfPresent({
+        ...tenant,
+        abuseSettings: normalized,
+      });
+      setWidgetRateLimitPerMinute(normalized.widgetRateLimitPerMinute);
+      setMaxCallDurationMinutes(normalized.maxCallDurationMinutes);
+      setDailyMinuteCap(normalized.dailyMinuteCap);
+      setBlockedPhonesText(normalized.blockedPhones.join('\n'));
+      setBlockedOriginsText(normalized.blockedOrigins.join('\n'));
+      showToast('অপব্যবহার ও খরচ সুরক্ষা সেটিংস সেভ হয়েছে');
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.UPDATE, `tenants/${tenant.tenantId}`);
+      } catch {
+        setErrorBanner('খরচ সুরক্ষা সেটিংস সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।');
+      }
+    } finally {
+      setSavingAbuse(false);
+    }
+  };
+
+  const handleExportSanitizedJson = async () => {
+    if (!tenant?.tenantId || !isOwnerAccount || exportingJson) return;
+    setErrorBanner(null);
+    setExportingJson(true);
+    try {
+      const [knowledgeSnap, callsSnap, customersSnap] = await Promise.all([
+        getDocs(query(collection(db, 'tenants', tenant.tenantId, 'knowledgeItems'), limit(500))),
+        getDocs(query(collection(db, 'tenants', tenant.tenantId, 'calls'), limit(500))),
+        getDocs(query(collection(db, 'tenants', tenant.tenantId, 'customers'), limit(500))),
+      ]);
+
+      const exportBundle = sanitizeForExport({
+        exportedAt: new Date().toISOString(),
+        tenantId: tenant.tenantId,
+        businessProfile: {
+          ...tenant,
+        },
+        knowledge: knowledgeSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+        recentCalls: callsSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+        customers: customersSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      });
+
+      const dateTag = new Date().toISOString().slice(0, 10);
+      triggerJsonDownload(`xona-backup-${tenant.tenantId}-${dateTag}.json`, exportBundle);
+      showToast('নিরাপদ JSON ব্যাকআপ ডাউনলোড শুরু হয়েছে');
+    } catch {
+      setErrorBanner('ডেটা এক্সপোর্ট করতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।');
+    } finally {
+      setExportingJson(false);
+    }
+  };
+
   const handleConfirmDeleteAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !tenant?.tenantId || !isOwnerAccount || deletingAccount) return;
@@ -468,9 +786,21 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
       icon: Bell,
     },
     {
+      id: 'security',
+      title: 'অ্যাকাউন্ট নিরাপত্তা',
+      subtitle: '2FA যাচাই ও সেশন টাইমআউট',
+      icon: KeyRound,
+    },
+    {
+      id: 'abuse',
+      title: 'অপব্যবহার ও খরচ সুরক্ষা',
+      subtitle: 'দৈনিক সীমা, কল দৈর্ঘ্য ও ব্লকলিস্ট',
+      icon: ShieldAlert,
+    },
+    {
       id: 'privacy',
-      title: 'কাস্টমার CRM ও প্রাইভেসি',
-      subtitle: 'AI নামে ডাকা, ডেটা নীতি ও অ্যাকাউন্ট',
+      title: 'CRM, ব্যাকআপ ও প্রাইভেসি',
+      subtitle: 'AI নামে ডাকা, JSON এক্সপোর্ট ও অ্যাকাউন্ট',
       icon: ShieldCheck,
     },
   ];
@@ -1240,7 +1570,377 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
             </form>
           </section>
 
-          {/* SECTION 5: কাস্টমার CRM ও প্রাইভেসি */}
+          {/* SECTION 5: অ্যাকাউন্ট নিরাপত্তা (TOTP 2FA & Session Timeout) */}
+          <section
+            id="settings-section-security"
+            onMouseEnter={() => setActiveSection('security')}
+            className="xona-glass p-5 sm:p-7 space-y-6 scroll-mt-24"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-5 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
+              <div>
+                <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                  <KeyRound className="h-4 w-4" strokeWidth={1.8} />
+                  <span>০৫ · অ্যাকাউন্ট নিরাপত্তা</span>
+                </p>
+                <h2 className="mt-1 font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  দুই-ধাপের যাচাই (2FA) ও সেশন সীমা
+                </h2>
+                <p className="mt-1 text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+                  Authenticator অ্যাপ (Google Authenticator / Authy) দিয়ে আপনার অ্যাকাউন্ট সুরক্ষিত করুন।
+                </p>
+              </div>
+              <span
+                className={`rounded-full px-3 py-1 text-xs font-bold ${
+                  totpEnabled
+                    ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
+                    : 'bg-[#0E6B5C]/10 text-[#355952] dark:bg-[#FAF6F0]/10 dark:text-[#B9CFC9]'
+                }`}
+              >
+                {totpEnabled ? '2FA চালু আছে' : '2FA বন্ধ আছে'}
+              </span>
+            </div>
+
+            <div className="rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <QrCode className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426] shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                      Authenticator অ্যাপ যাচাই (TOTP)
+                    </p>
+                    <p className="mt-0.5 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                      চালু করলে প্রতিবার নতুন ব্রাউজার সেশনে লগইনের পর ৬ সংখ্যার কোড অথবা ব্যাকআপ কোড লাগবে।
+                    </p>
+                  </div>
+                </div>
+
+                {!totpEnabled && !totpSetupActive && (
+                  <button
+                    type="button"
+                    onClick={() => void handleStartTotpSetup()}
+                    className="xona-btn-primary px-4 py-2 text-xs font-bold cursor-pointer"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" strokeWidth={2} />
+                    <span>2FA চালু করুন</span>
+                  </button>
+                )}
+
+                {totpEnabled && (
+                  <button
+                    type="button"
+                    disabled={totpSetupBusy}
+                    onClick={() => void handleDisableTotp()}
+                    className="rounded-full border border-[#E4572E]/45 px-4 py-2 text-xs font-bold text-[#B53714] dark:text-[#FFB09A] hover:bg-[#E4572E]/10 disabled:opacity-50 cursor-pointer"
+                  >
+                    2FA বন্ধ করুন
+                  </button>
+                )}
+              </div>
+
+              {totpSetupActive && (
+                <form
+                  onSubmit={(e) => void handleConfirmTotpSetup(e)}
+                  className="pt-4 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/12 grid grid-cols-1 sm:grid-cols-12 gap-5 items-center"
+                >
+                  <div className="sm:col-span-5 flex flex-col items-center gap-2 rounded-2xl bg-white p-4 border border-[#0E6B5C]/15">
+                    {totpQrDataUrl ? (
+                      <img
+                        src={totpQrDataUrl}
+                        alt="2FA QR Code"
+                        className="h-44 w-44 object-contain"
+                      />
+                    ) : (
+                      <div className="h-44 w-44 flex items-center justify-center text-xs text-[#355952]">
+                        QR তৈরি হচ্ছে...
+                      </div>
+                    )}
+                    <p className="text-[11px] font-mono text-[#06231E] break-all text-center select-all">
+                      {totpDraftSecret}
+                    </p>
+                  </div>
+
+                  <div className="sm:col-span-7 space-y-3">
+                    <p className="text-xs text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
+                      ১. Authenticator অ্যাপ দিয়ে QR কোড স্ক্যান করুন অথবা নিচের কীটি ম্যানুয়ালি যোগ করুন।
+                      <br />
+                      ২. অ্যাপে দেখানো ৬ সংখ্যার কোড নিচে লিখে যাচাই করুন।
+                    </p>
+                    <div>
+                      <label
+                        htmlFor="tenant-totp-verify-code"
+                        className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1"
+                      >
+                        ৬ সংখ্যার যাচাই কোড
+                      </label>
+                      <input
+                        id="tenant-totp-verify-code"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={8}
+                        required
+                        value={totpVerifyInput}
+                        onChange={(e) => setTotpVerifyInput(e.target.value)}
+                        placeholder="123456"
+                        className="xona-input font-mono text-base tracking-widest"
+                      />
+                    </div>
+
+                    {totpSetupError && (
+                      <p role="alert" className="text-xs font-semibold text-[#E4572E]">
+                        {totpSetupError}
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                      <button
+                        type="submit"
+                        disabled={totpSetupBusy}
+                        className="xona-btn-primary px-5 py-2 text-xs font-bold cursor-pointer"
+                      >
+                        {totpSetupBusy ? 'সংরক্ষণ হচ্ছে...' : 'কোড যাচাই ও চালু করুন'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTotpSetupActive(false);
+                          setTotpDraftSecret('');
+                          setTotpQrDataUrl(null);
+                        }}
+                        className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
+                      >
+                        বাতিল
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              )}
+
+              {revealedBackupCodes && revealedBackupCodes.length > 0 && (
+                <div className="rounded-2xl border border-[#E9A426]/50 bg-[#E9A426]/10 p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                      জরুরি ব্যাকআপ কোড (একবারই দেখানো হচ্ছে — নিরাপদ স্থানে লিখে রাখুন)
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(revealedBackupCodes.join('\n'));
+                        showToast('ব্যাকআপ কোড কপি হয়েছে');
+                      }}
+                      className="inline-flex items-center gap-1 rounded-full border border-[#0E6B5C]/25 px-3 py-1 text-[11px] font-semibold cursor-pointer"
+                    >
+                      <Copy className="h-3 w-3" />
+                      <span>সব কপি করুন</span>
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {revealedBackupCodes.map((bCode) => (
+                      <code
+                        key={bCode}
+                        className="rounded-lg bg-white/80 dark:bg-[#06231E] px-2.5 py-1.5 text-center font-mono text-xs font-bold text-[#06231E] dark:text-[#E9A426]"
+                      >
+                        {bCode}
+                      </code>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {isOwnerAccount && (
+              <form onSubmit={(e) => void handleSaveSessionSecurity(e)} className="space-y-4">
+                <div>
+                  <label
+                    htmlFor="settings-session-idle-minutes"
+                    className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                  >
+                    নিষ্ক্রিয় থাকলে স্বয়ংক্রিয় লগআউট সময় (মিনিট)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <input
+                      id="settings-session-idle-minutes"
+                      type="number"
+                      min={5}
+                      max={1440}
+                      value={sessionIdleMinutes}
+                      onChange={(e) => setSessionIdleMinutes(Number(e.target.value))}
+                      className="xona-input w-36 tabular-nums"
+                    />
+                    <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                      সর্বনিম্ন {toBanglaNumber(5)} থেকে সর্বোচ্চ {toBanglaNumber(1440)} মিনিট (২৪ ঘণ্টা)
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={savingSecurity}
+                  className="xona-btn-primary px-6 py-2.5 text-sm cursor-pointer disabled:opacity-55"
+                >
+                  {savingSecurity ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                      <span>সেভ হচ্ছে...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Save className="h-4 w-4" strokeWidth={2} />
+                      <span>সেশন সীমা সেভ করুন</span>
+                    </>
+                  )}
+                </button>
+              </form>
+            )}
+          </section>
+
+          {/* SECTION 6: অপব্যবহার ও খরচ সুরক্ষা (Abuse & Cost Protection) */}
+          <section
+            id="settings-section-abuse"
+            onMouseEnter={() => setActiveSection('abuse')}
+            className="xona-glass p-5 sm:p-7 space-y-6 scroll-mt-24"
+          >
+            <div className="pb-5 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
+              <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                <ShieldAlert className="h-4 w-4" strokeWidth={1.8} />
+                <span>০৬ · অপব্যবহার ও খরচ সুরক্ষা</span>
+              </p>
+              <h2 className="mt-1 font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                দৈনিক সীমা, কল দৈর্ঘ্য ও ব্লকলিস্ট
+              </h2>
+              <p className="mt-1 text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+                অনাকাঙ্ক্ষিত কল বা অতিরিক্ত মিনিট খরচ ঠেকাতে উইজেট রেট লিমিট, সর্বোচ্চ কল সময় ও দৈনিক ক্যাপ নির্ধারণ করুন।
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-[#E9A426]/35 bg-[#E9A426]/10 px-4 py-3 text-xs text-[#6E4906] dark:text-[#F6CB73] leading-relaxed">
+              এই সীমা ও ব্লকলিস্ট ব্রাউজার উইজেট, ক্যাম্পেইন ও প্যানেল ডায়ালারে সঙ্গে সঙ্গে কার্যকর হয়। পূর্ণ নেটওয়ার্ক-লেভেল সুরক্ষার জন্য Cloudflare Worker-এও অনুরূপ যাচাই সক্রিয় থাকতে হবে।
+            </div>
+
+            <form onSubmit={(e) => void handleSaveAbuseSettings(e)} className="space-y-5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label
+                    htmlFor="abuse-widget-rate"
+                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                  >
+                    উইজেট কল লিমিট (প্রতি মিনিটে)
+                  </label>
+                  <input
+                    id="abuse-widget-rate"
+                    type="number"
+                    min={1}
+                    max={60}
+                    disabled={!isOwnerAccount}
+                    value={widgetRateLimitPerMinute}
+                    onChange={(e) => setWidgetRateLimitPerMinute(Number(e.target.value))}
+                    className="xona-input tabular-nums disabled:opacity-60"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="abuse-max-duration"
+                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                  >
+                    প্রতি কলের সর্বোচ্চ সময় (মিনিট)
+                  </label>
+                  <input
+                    id="abuse-max-duration"
+                    type="number"
+                    min={1}
+                    max={60}
+                    disabled={!isOwnerAccount}
+                    value={maxCallDurationMinutes}
+                    onChange={(e) => setMaxCallDurationMinutes(Number(e.target.value))}
+                    className="xona-input tabular-nums disabled:opacity-60"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="abuse-daily-cap"
+                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                  >
+                    দৈনিক মিনিট সীমা (০ = সীমাহীন)
+                  </label>
+                  <input
+                    id="abuse-daily-cap"
+                    type="number"
+                    min={0}
+                    max={100000}
+                    disabled={!isOwnerAccount}
+                    value={dailyMinuteCap}
+                    onChange={(e) => setDailyMinuteCap(Number(e.target.value))}
+                    className="xona-input tabular-nums disabled:opacity-60"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="abuse-blocked-phones"
+                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                  >
+                    ব্লকড ফোন নাম্বার (প্রতি লাইনে একটি)
+                  </label>
+                  <textarea
+                    id="abuse-blocked-phones"
+                    rows={3}
+                    disabled={!isOwnerAccount}
+                    value={blockedPhonesText}
+                    onChange={(e) => setBlockedPhonesText(e.target.value)}
+                    placeholder={'01700000000\n01800000000'}
+                    className="xona-input font-mono text-xs resize-none disabled:opacity-60"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="abuse-blocked-origins"
+                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                  >
+                    ব্লকড ওয়েবসাইট ডোমেইন / অরিজিন
+                  </label>
+                  <textarea
+                    id="abuse-blocked-origins"
+                    rows={3}
+                    disabled={!isOwnerAccount}
+                    value={blockedOriginsText}
+                    onChange={(e) => setBlockedOriginsText(e.target.value)}
+                    placeholder={'spam-site.example\nhttps://bad-origin.com'}
+                    className="xona-input font-mono text-xs resize-none disabled:opacity-60"
+                  />
+                </div>
+              </div>
+
+              {isOwnerAccount ? (
+                <button
+                  type="submit"
+                  disabled={savingAbuse}
+                  className="xona-btn-primary px-6 py-2.5 text-sm cursor-pointer disabled:opacity-55"
+                >
+                  {savingAbuse ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                      <span>সেভ হচ্ছে...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Save className="h-4 w-4" strokeWidth={2} />
+                      <span>খরচ সুরক্ষা সেভ করুন</span>
+                    </>
+                  )}
+                </button>
+              ) : (
+                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                  শুধুমাত্র ব্যবসার মালিক এই সীমা পরিবর্তন করতে পারবেন।
+                </p>
+              )}
+            </form>
+          </section>
+
+          {/* SECTION 7: কাস্টমার CRM ও প্রাইভেসি */}
           <section
             id="settings-section-privacy"
             onMouseEnter={() => setActiveSection('privacy')}
@@ -1249,13 +1949,13 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
             <div className="pb-5 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
               <div className="flex items-center gap-2 text-[#0E6B5C] dark:text-[#E9A426] text-xs font-semibold">
                 <ShieldCheck className="h-4 w-4" strokeWidth={1.8} />
-                <span>০৫ · কাস্টমার CRM ও প্রাইভেসি</span>
+                <span>০৭ · কাস্টমার CRM, ব্যাকআপ ও প্রাইভেসি</span>
               </div>
               <h2 className="mt-1.5 font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
                 পরিচিত কলার ও তথ্য সুরক্ষা
               </h2>
               <p className="mt-1 text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9]">
-                পুরোনো কাস্টমার কল করলে AI তাদের নাম বলবে কিনা এবং কাস্টমার কার্ড মুছলে কল হিস্ট্রি কীভাবে থাকবে তা নিয়ন্ত্রণ করুন।
+                পুরোনো কাস্টমার কল করলে AI তাদের নাম বলবে কিনা, নিরাপদ ব্যাকআপ ডাউনলোড এবং কাস্টমার কার্ড মুছলে কল হিস্ট্রি কীভাবে থাকবে তা নিয়ন্ত্রণ করুন।
               </p>
             </div>
 
@@ -1314,6 +2014,34 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
                 </button>
               </div>
             </form>
+
+            {isOwnerAccount && (
+              <div className="pt-4 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
+                <div className="rounded-2xl border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.05] dark:bg-[#06231E]/55 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                      ব্যবসার নিরাপদ ডেটা এক্সপোর্ট (JSON)
+                    </p>
+                    <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
+                      নলেজ, কল হিস্ট্রি ও কাস্টমার তথ্য ডাউনলোড করুন। পাসওয়ার্ড, API কী বা গোপন টোকেন এক্সপোর্ট থেকে স্বয়ংক্রিয়ভাবে বাদ থাকে।
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={exportingJson}
+                    onClick={() => void handleExportSanitizedJson()}
+                    className="xona-btn-secondary px-4 py-2.5 text-xs font-bold shrink-0 cursor-pointer disabled:opacity-55"
+                  >
+                    {exportingJson ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" strokeWidth={2} />
+                    )}
+                    <span>{exportingJson ? 'তৈরি হচ্ছে...' : 'JSON ব্যাকআপ ডাউনলোড'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             {isOwnerAccount && (
               <div className="pt-4 border-t border-[#E4572E]/25">

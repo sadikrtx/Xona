@@ -1,32 +1,67 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   collection,
   doc,
   getDoc,
   limit,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  where,
+  type Timestamp,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  normalizeBillingPlanDoc,
+  sortBillingPlans,
+  translateFirestoreBillingError,
+} from '../lib/billingUtils';
+import { adminAuth, adminDb, db, handleAdminFirestoreError, OperationType } from '../lib/firebase';
 import { DEFAULT_LAUNCH_SETTINGS, mergeLaunchSettings } from '../lib/launchDefaults';
-import type { BillingPlanRecord, LaunchSettings, PlanSettings } from '../types/xona';
+import {
+  DEFAULT_ABUSE_SETTINGS,
+  DEFAULT_SESSION_IDLE_MINUTES,
+  DEFAULT_TRIAL_MINUTES,
+  validateSessionIdleMinutes,
+} from '../lib/securityUtils';
+import type {
+  BillingPlanRecord,
+  LaunchSettings,
+  PlanSettings,
+  PlatformSecuritySettings,
+  SiteSettings,
+} from '../types/xona';
 
 const DEFAULT_SITE_NAME = 'Xona';
+const DEFAULT_WORKER_URL = 'https://xona.muktasadik8.workers.dev';
 
 interface SiteSettingsContextValue {
   siteName: string;
   workerUrl: string;
+  trialMinutes: number;
+  siteSettingsDoc: SiteSettings | null;
+  platformSecurity: PlatformSecuritySettings;
+  lastBackupAt: Timestamp | null;
   plans: PlanSettings | null;
   activePlans: BillingPlanRecord[];
+  plansLoaded: boolean;
+  plansError: string | null;
   launchSettings: LaunchSettings;
   launchLoaded: boolean;
   settingsLoaded: boolean;
   ensureSiteSettingsExists: () => Promise<void>;
   updateSiteName: (nextName: string) => Promise<void>;
   updateWorkerUrl: (nextUrl: string) => Promise<void>;
+  updateTrialMinutes: (minutes: number) => Promise<void>;
+  updateDefaultAbuseAndIdle: (params: {
+    defaultSessionIdleMinutes: number;
+    defaultWidgetRateLimitPerMinute: number;
+    defaultMaxCallDurationMinutes: number;
+    defaultDailyMinuteCap: number;
+  }) => Promise<void>;
+  updatePlatformSecuritySettings: (next: Partial<PlatformSecuritySettings>) => Promise<void>;
+  markBackupCompleted: (actorEmail?: string | null) => Promise<void>;
   updateLaunchSettings: (next: LaunchSettings) => Promise<void>;
 }
 
@@ -34,12 +69,23 @@ const SiteSettingsContext = createContext<SiteSettingsContextValue | undefined>(
 
 export function SiteSettingsProvider({ children }: { children: React.ReactNode }) {
   const [siteName, setSiteName] = useState<string>(DEFAULT_SITE_NAME);
-  const [workerUrl, setWorkerUrl] = useState<string>('');
+  const [workerUrl, setWorkerUrl] = useState<string>(DEFAULT_WORKER_URL);
+  const [siteTrialMinutes, setSiteTrialMinutes] = useState<number | null>(null);
+  const [launchTrialMinutes, setLaunchTrialMinutes] = useState<number | null>(null);
+  const [siteSettingsDoc, setSiteSettingsDoc] = useState<SiteSettings | null>(null);
+  const [platformSecurity, setPlatformSecurity] = useState<PlatformSecuritySettings>({
+    adminTotpEnabled: false,
+    adminSessionIdleMinutes: DEFAULT_SESSION_IDLE_MINUTES,
+  });
   const [plans, setPlans] = useState<PlanSettings | null>(null);
   const [activePlans, setActivePlans] = useState<BillingPlanRecord[]>([]);
+  const [plansLoaded, setPlansLoaded] = useState(false);
+  const [plansError, setPlansError] = useState<string | null>(null);
   const [launchSettings, setLaunchSettings] = useState<LaunchSettings>(DEFAULT_LAUNCH_SETTINGS);
   const [launchLoaded, setLaunchLoaded] = useState(false);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
+
+  const trialMinutes = siteTrialMinutes ?? launchTrialMinutes ?? DEFAULT_TRIAL_MINUTES;
 
   useEffect(() => {
     const siteRef = doc(db, 'settings', 'site');
@@ -47,20 +93,57 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
       siteRef,
       (snap) => {
         if (snap.exists()) {
-          const data = snap.data();
+          const data = snap.data() as Partial<SiteSettings>;
           const configured =
             typeof data?.siteName === 'string' && data.siteName.trim().length > 0
               ? data.siteName.trim()
               : DEFAULT_SITE_NAME;
           setSiteName(configured);
           const configuredWorker =
-            typeof data?.workerUrl === 'string'
+            typeof data?.workerUrl === 'string' && data.workerUrl.trim().length > 0
               ? data.workerUrl.trim().replace(/\/+$/, '')
-              : '';
+              : data?.workerUrl === ''
+                ? ''
+                : DEFAULT_WORKER_URL;
           setWorkerUrl(configuredWorker);
+          const rawTrial = Number(data?.trialMinutes);
+          setSiteTrialMinutes(
+            Number.isFinite(rawTrial) && rawTrial >= 0 && rawTrial <= 60
+              ? Math.round(rawTrial)
+              : null,
+          );
+          setSiteSettingsDoc({
+            siteName: configured,
+            workerUrl: configuredWorker,
+            trialMinutes:
+              Number.isFinite(rawTrial) && rawTrial >= 0 && rawTrial <= 60
+                ? Math.round(rawTrial)
+                : undefined,
+            lastBackupAt: data.lastBackupAt ?? null,
+            lastBackupByEmail: data.lastBackupByEmail ?? null,
+            defaultSessionIdleMinutes:
+              typeof data.defaultSessionIdleMinutes === 'number'
+                ? validateSessionIdleMinutes(data.defaultSessionIdleMinutes)
+                : DEFAULT_SESSION_IDLE_MINUTES,
+            defaultWidgetRateLimitPerMinute:
+              typeof data.defaultWidgetRateLimitPerMinute === 'number'
+                ? data.defaultWidgetRateLimitPerMinute
+                : DEFAULT_ABUSE_SETTINGS.widgetRateLimitPerMinute,
+            defaultMaxCallDurationMinutes:
+              typeof data.defaultMaxCallDurationMinutes === 'number'
+                ? data.defaultMaxCallDurationMinutes
+                : DEFAULT_ABUSE_SETTINGS.maxCallDurationMinutes,
+            defaultDailyMinuteCap:
+              typeof data.defaultDailyMinuteCap === 'number'
+                ? data.defaultDailyMinuteCap
+                : DEFAULT_ABUSE_SETTINGS.dailyMinuteCap,
+            updatedAt: data.updatedAt,
+          });
         } else {
           setSiteName(DEFAULT_SITE_NAME);
-          setWorkerUrl('');
+          setWorkerUrl(DEFAULT_WORKER_URL);
+          setSiteTrialMinutes(null);
+          setSiteSettingsDoc(null);
         }
         setSettingsLoaded(true);
       },
@@ -69,6 +152,47 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
         setSettingsLoaded(true);
       },
     );
+
+    // Super Admin security metadata lives on the isolated adminAuth / adminDb session
+    let unsubscribeSecurity: (() => void) | null = null;
+    const unsubscribeAdminAuth = onAuthStateChanged(adminAuth, (adminUser) => {
+      if (unsubscribeSecurity) {
+        unsubscribeSecurity();
+        unsubscribeSecurity = null;
+      }
+      if (!adminUser) {
+        setPlatformSecurity({
+          adminTotpEnabled: false,
+          adminSessionIdleMinutes: DEFAULT_SESSION_IDLE_MINUTES,
+        });
+        return;
+      }
+      const securityRef = doc(adminDb, 'settings', 'security');
+      unsubscribeSecurity = onSnapshot(
+        securityRef,
+        (snap) => {
+          if (snap.exists()) {
+            const data = snap.data() as Partial<PlatformSecuritySettings>;
+            setPlatformSecurity({
+              adminTotpEnabled: data.adminTotpEnabled === true,
+              adminSessionIdleMinutes:
+                typeof data.adminSessionIdleMinutes === 'number'
+                  ? validateSessionIdleMinutes(data.adminSessionIdleMinutes)
+                  : DEFAULT_SESSION_IDLE_MINUTES,
+              updatedAt: data.updatedAt ?? null,
+            });
+          } else {
+            setPlatformSecurity({
+              adminTotpEnabled: false,
+              adminSessionIdleMinutes: DEFAULT_SESSION_IDLE_MINUTES,
+            });
+          }
+        },
+        () => {
+          // Non-allowlisted sessions fail silently until rejected
+        },
+      );
+    });
 
     const plansRef = doc(db, 'settings', 'plans');
     const unsubscribePlans = onSnapshot(
@@ -85,24 +209,27 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
       },
     );
 
+    // Canonical active plans catalog (single-field filter avoids composite index and satisfies rules)
     const catalogQuery = query(
       collection(db, 'plans'),
-      orderBy('sortOrder', 'asc'),
+      where('isActive', '==', true),
       limit(50),
     );
     const unsubscribeCatalog = onSnapshot(
       catalogQuery,
       (snap) => {
-        const list = snap.docs
-          .map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<BillingPlanRecord, 'id'>),
-          }))
-          .filter((p) => p.isActive === true);
+        const list = sortBillingPlans(
+          snap.docs.map((d) => normalizeBillingPlanDoc(d.id, d.data() as Record<string, unknown>)),
+        );
         setActivePlans(list);
+        setPlansError(null);
+        setPlansLoaded(true);
       },
       (error) => {
         console.warn('Could not listen to public plans catalog:', error.message);
+        setActivePlans([]);
+        setPlansError(translateFirestoreBillingError(error, 'plans_read'));
+        setPlansLoaded(true);
       },
     );
 
@@ -111,9 +238,18 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
       launchRef,
       (snap) => {
         if (snap.exists()) {
-          setLaunchSettings(mergeLaunchSettings(snap.data() as Partial<LaunchSettings>));
+          const raw = snap.data() as Partial<LaunchSettings>;
+          const merged = mergeLaunchSettings(raw);
+          setLaunchSettings(merged);
+          const rawTrial = Number(raw?.trialMinutes);
+          setLaunchTrialMinutes(
+            Number.isFinite(rawTrial) && rawTrial >= 0 && rawTrial <= 60
+              ? Math.round(rawTrial)
+              : null,
+          );
         } else {
           setLaunchSettings(DEFAULT_LAUNCH_SETTINGS);
+          setLaunchTrialMinutes(null);
         }
         setLaunchLoaded(true);
       },
@@ -125,6 +261,8 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
 
     return () => {
       unsubscribeSite();
+      unsubscribeAdminAuth();
+      if (unsubscribeSecurity) unsubscribeSecurity();
       unsubscribePlans();
       unsubscribeCatalog();
       unsubscribeLaunch();
@@ -149,6 +287,8 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
       if (!snap.exists()) {
         await setDoc(siteRef, {
           siteName: DEFAULT_SITE_NAME,
+          workerUrl: DEFAULT_WORKER_URL,
+          trialMinutes: DEFAULT_TRIAL_MINUTES,
           updatedAt: serverTimestamp(),
         });
       }
@@ -162,7 +302,7 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
     if (!clean) {
       throw new Error('প্ল্যাটফর্মের নাম খালি রাখা যাবে না।');
     }
-    const siteRef = doc(db, 'settings', 'site');
+    const siteRef = doc(adminDb, 'settings', 'site');
     try {
       await setDoc(
         siteRef,
@@ -173,7 +313,7 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
         { merge: true },
       );
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, 'settings/site');
+      handleAdminFirestoreError(error, OperationType.WRITE, 'settings/site');
     }
   }, []);
 
@@ -194,7 +334,7 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
         }
       }
 
-      const siteRef = doc(db, 'settings', 'site');
+      const siteRef = doc(adminDb, 'settings', 'site');
       try {
         const snap = await getDoc(siteRef);
         const existingName =
@@ -211,14 +351,112 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
           { merge: true },
         );
       } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, 'settings/site');
+        handleAdminFirestoreError(error, OperationType.WRITE, 'settings/site');
       }
     },
     [siteName],
   );
 
+  const updateTrialMinutes = useCallback(async (minutes: number) => {
+    const clean = Math.max(0, Math.min(60, Math.round(Number(minutes) || 0)));
+    try {
+      await setDoc(
+        doc(adminDb, 'settings', 'site'),
+        {
+          trialMinutes: clean,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      await setDoc(
+        doc(adminDb, 'settings', 'launch'),
+        {
+          trialMinutes: clean,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+    } catch (error) {
+      handleAdminFirestoreError(error, OperationType.WRITE, 'settings/site');
+    }
+  }, []);
+
+  const updateDefaultAbuseAndIdle = useCallback(
+    async (params: {
+      defaultSessionIdleMinutes: number;
+      defaultWidgetRateLimitPerMinute: number;
+      defaultMaxCallDurationMinutes: number;
+      defaultDailyMinuteCap: number;
+    }) => {
+      try {
+        await setDoc(
+          doc(adminDb, 'settings', 'site'),
+          {
+            defaultSessionIdleMinutes: validateSessionIdleMinutes(params.defaultSessionIdleMinutes),
+            defaultWidgetRateLimitPerMinute: Math.max(
+              1,
+              Math.min(60, Math.round(Number(params.defaultWidgetRateLimitPerMinute) || 6)),
+            ),
+            defaultMaxCallDurationMinutes: Math.max(
+              1,
+              Math.min(60, Math.round(Number(params.defaultMaxCallDurationMinutes) || 10)),
+            ),
+            defaultDailyMinuteCap: Math.max(
+              0,
+              Math.min(100000, Math.round(Number(params.defaultDailyMinuteCap) || 0)),
+            ),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
+      } catch (error) {
+        handleAdminFirestoreError(error, OperationType.WRITE, 'settings/site');
+      }
+    },
+    [],
+  );
+
+  const updatePlatformSecuritySettings = useCallback(
+    async (next: Partial<PlatformSecuritySettings>) => {
+      try {
+        await setDoc(
+          doc(adminDb, 'settings', 'security'),
+          {
+            ...(typeof next.adminTotpEnabled === 'boolean'
+              ? { adminTotpEnabled: next.adminTotpEnabled }
+              : {}),
+            ...(typeof next.adminSessionIdleMinutes === 'number'
+              ? { adminSessionIdleMinutes: validateSessionIdleMinutes(next.adminSessionIdleMinutes) }
+              : {}),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
+      } catch (error) {
+        handleAdminFirestoreError(error, OperationType.WRITE, 'settings/security');
+      }
+    },
+    [],
+  );
+
+  const markBackupCompleted = useCallback(async (actorEmail?: string | null) => {
+    try {
+      await setDoc(
+        doc(adminDb, 'settings', 'site'),
+        {
+          lastBackupAt: serverTimestamp(),
+          lastBackupByEmail: actorEmail || null,
+        },
+        { merge: true },
+      );
+    } catch (error) {
+      handleAdminFirestoreError(error, OperationType.WRITE, 'settings/site');
+    }
+  }, []);
+
   const updateLaunchSettings = useCallback(async (next: LaunchSettings) => {
     const clean = mergeLaunchSettings(next);
+    const cleanTrial = Math.max(0, Math.min(60, Math.round(clean.trialMinutes)));
     const payload = {
       heroTitle: clean.heroTitle.slice(0, 200),
       heroSubtitle: clean.heroSubtitle.slice(0, 600),
@@ -226,7 +464,7 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
       demoCapMinutes: Math.max(1, Math.min(15, Math.round(clean.demoCapMinutes))),
       demoTenantId: clean.demoTenantId.slice(0, 128),
       demoWidgetKey: clean.demoWidgetKey.slice(0, 128),
-      trialMinutes: Math.max(0, Math.min(60, Math.round(clean.trialMinutes))),
+      trialMinutes: cleanTrial,
       announcementActive: Boolean(clean.announcementActive),
       announcementText: clean.announcementText.slice(0, 300),
       maintenanceMode: Boolean(clean.maintenanceMode),
@@ -252,9 +490,14 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
     };
 
     try {
-      await setDoc(doc(db, 'settings', 'launch'), payload, { merge: true });
+      await setDoc(doc(adminDb, 'settings', 'launch'), payload, { merge: true });
+      await setDoc(
+        doc(adminDb, 'settings', 'site'),
+        { trialMinutes: cleanTrial, updatedAt: serverTimestamp() },
+        { merge: true },
+      );
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, 'settings/launch');
+      handleAdminFirestoreError(error, OperationType.WRITE, 'settings/launch');
     }
   }, []);
 
@@ -263,14 +506,24 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
       value={{
         siteName,
         workerUrl,
+        trialMinutes,
+        siteSettingsDoc,
+        platformSecurity,
+        lastBackupAt: siteSettingsDoc?.lastBackupAt ?? null,
         plans,
         activePlans,
-        launchSettings,
+        plansLoaded,
+        plansError,
+        launchSettings: { ...launchSettings, trialMinutes },
         launchLoaded,
         settingsLoaded,
         ensureSiteSettingsExists,
         updateSiteName,
         updateWorkerUrl,
+        updateTrialMinutes,
+        updateDefaultAbuseAndIdle,
+        updatePlatformSecuritySettings,
+        markBackupCompleted,
         updateLaunchSettings,
       }}
     >

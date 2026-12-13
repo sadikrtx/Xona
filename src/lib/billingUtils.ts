@@ -4,18 +4,21 @@ import {
   serverTimestamp,
   Timestamp,
   updateDoc,
+  writeBatch,
   type Firestore,
 } from 'firebase/firestore';
 import { parseDateValue } from './callHistoryUtils';
 import { getLocalDateKey } from './campaignUtils';
-import type {
-  BillingAuditAction,
-  BillingOrderPlanSnapshot,
-  BillingOrderRecord,
-  BillingOrderStatus,
-  BillingPlanRecord,
-  TenantCallRecord,
-  TenantRecord,
+import {
+  toBanglaNumber,
+  type BillingAuditAction,
+  type BillingOrderPlanSnapshot,
+  type BillingOrderRecord,
+  type BillingOrderStatus,
+  type BillingPlanRecord,
+  type BillingPlanType,
+  type TenantCallRecord,
+  type TenantRecord,
 } from '../types/xona';
 
 export const DEFAULT_PAYVERIFY_BASE_URL = 'https://pay-verify.sadikulislam45974.workers.dev';
@@ -30,8 +33,16 @@ export function formatEnNumber(value: number, fractionDigits = 0): string {
   }).format(safe);
 }
 
+export function formatBnNumber(value: number, fractionDigits = 0): string {
+  return toBanglaNumber(formatEnNumber(value, fractionDigits));
+}
+
 export function formatBdt(amount: number): string {
   return `৳${formatEnNumber(Math.round(Number.isFinite(amount) ? amount : 0))}`;
+}
+
+export function formatBnBdt(amount: number): string {
+  return `৳${formatBnNumber(Math.round(Number.isFinite(amount) ? amount : 0))}`;
 }
 
 export function computeTotalPlanMinutes(minutes: number, bonusMinutes: number): number {
@@ -56,10 +67,471 @@ export function formatPerMinuteRate(rate: number | null): string {
   return `৳${rate.toFixed(2)} / মিনিট`;
 }
 
+export function formatBnPerMinuteRate(rate: number | null): string {
+  if (rate === null || !Number.isFinite(rate)) return '—';
+  return `৳${toBanglaNumber(rate.toFixed(2))} / মিনিট`;
+}
+
 export function formatValidityLabel(validityDays: number): string {
   const days = Math.max(0, Math.trunc(Number(validityDays) || 0));
   if (days === 0) return 'মেয়াদ সীমাহীন';
   return `${days} দিন মেয়াদ`;
+}
+
+export function formatBnValidityLabel(validityDays: number): string {
+  const days = Math.max(0, Math.trunc(Number(validityDays) || 0));
+  if (days === 0) return 'মেয়াদ সীমাহীন';
+  return `${formatBnNumber(days)} দিন মেয়াদ`;
+}
+
+export function formatBnDateTime(ts?: Timestamp | string | null): string {
+  if (!ts) return '—';
+  const d = parseDateValue(ts);
+  if (!d) return '—';
+  try {
+    return new Intl.DateTimeFormat('bn-BD', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(d);
+  } catch {
+    return toBanglaNumber(formatEnDateTime(ts));
+  }
+}
+
+/* ---------- Canonical Plans Normalization, Deduplication & Error Translation ---------- */
+
+export function normalizePlanType(raw?: unknown): BillingPlanType {
+  return raw === 'topup' ? 'topup' : 'package';
+}
+
+export function normalizeBillingPlanDoc(
+  id: string,
+  raw: Record<string, unknown>,
+): BillingPlanRecord {
+  const planId =
+    typeof raw.planId === 'string' && raw.planId.trim().length > 0 ? raw.planId.trim() : id;
+  const name =
+    typeof raw.name === 'string' && raw.name.trim().length > 0 ? raw.name.trim() : 'প্যাকেজ';
+  const minutes = Math.max(1, Math.round(Number(raw.minutes) || 1));
+  const priceBdt = Math.max(1, Math.round(Number(raw.priceBdt) || 1));
+  const bonusMinutes = Math.max(0, Math.round(Number(raw.bonusMinutes) || 0));
+  const validityDays = Math.max(0, Math.trunc(Number(raw.validityDays) || 0));
+  const sortOrder = Number.isFinite(Number(raw.sortOrder))
+    ? Math.max(0, Math.trunc(Number(raw.sortOrder)))
+    : 999;
+  const badgeText =
+    typeof raw.badgeText === 'string' && raw.badgeText.trim().length > 0
+      ? raw.badgeText.trim()
+      : null;
+  const isPopular =
+    typeof raw.isPopular === 'boolean'
+      ? raw.isPopular
+      : Boolean(badgeText && /জনপ্রিয়|popular|best/i.test(badgeText));
+
+  return {
+    id,
+    planId,
+    name,
+    minutes,
+    priceBdt,
+    bonusMinutes,
+    validityDays,
+    type: normalizePlanType(raw.type),
+    isPopular,
+    isActive: raw.isActive !== false,
+    sortOrder,
+    badgeText,
+    createdAt: (raw.createdAt as Timestamp | null | undefined) ?? null,
+    updatedAt: (raw.updatedAt as Timestamp | null | undefined) ?? null,
+  };
+}
+
+export function sortBillingPlans(plans: BillingPlanRecord[]): BillingPlanRecord[] {
+  return [...plans].sort((a, b) => {
+    const orderDiff = (a.sortOrder ?? 999) - (b.sortOrder ?? 999);
+    if (orderDiff !== 0) return orderDiff;
+    const typeA = normalizePlanType(a.type) === 'topup' ? 1 : 0;
+    const typeB = normalizePlanType(b.type) === 'topup' ? 1 : 0;
+    if (typeA !== typeB) return typeA - typeB;
+    const minDiff = (a.minutes ?? 0) - (b.minutes ?? 0);
+    if (minDiff !== 0) return minDiff;
+    return (a.priceBdt ?? 0) - (b.priceBdt ?? 0);
+  });
+}
+
+export function isPlanPopular(plan: Pick<BillingPlanRecord, 'isPopular' | 'badgeText'>): boolean {
+  return plan.isPopular === true || Boolean(plan.badgeText?.trim());
+}
+
+export function getPlanBadgeLabel(
+  plan: Pick<BillingPlanRecord, 'isPopular' | 'badgeText'>,
+): string | null {
+  const custom = plan.badgeText?.trim();
+  if (custom) return custom;
+  if (plan.isPopular === true) return 'সবচেয়ে জনপ্রিয়';
+  return null;
+}
+
+export interface CanonicalCorePlanSpec {
+  key: 'starter' | 'growth' | 'business';
+  name: string;
+  minutes: number;
+  bonusMinutes: number;
+  priceBdt: number;
+  validityDays: number;
+  type: BillingPlanType;
+  isActive: boolean;
+  sortOrder: number;
+  isPopular: boolean;
+  badgeText: string | null;
+}
+
+export const CANONICAL_CORE_PLANS: CanonicalCorePlanSpec[] = [
+  {
+    key: 'starter',
+    name: 'স্টার্টার',
+    minutes: 100,
+    bonusMinutes: 0,
+    priceBdt: 399,
+    validityDays: 0,
+    type: 'package',
+    isActive: true,
+    sortOrder: 1,
+    isPopular: false,
+    badgeText: null,
+  },
+  {
+    key: 'growth',
+    name: 'গ্রোথ',
+    minutes: 500,
+    bonusMinutes: 0,
+    priceBdt: 1749,
+    validityDays: 0,
+    type: 'package',
+    isActive: true,
+    sortOrder: 2,
+    isPopular: true,
+    badgeText: 'সবচেয়ে জনপ্রিয়',
+  },
+  {
+    key: 'business',
+    name: 'বিজনেস',
+    minutes: 2000,
+    bonusMinutes: 0,
+    priceBdt: 5999,
+    validityDays: 0,
+    type: 'package',
+    isActive: true,
+    sortOrder: 3,
+    isPopular: false,
+    badgeText: null,
+  },
+];
+
+export function detectCanonicalTierKey(
+  plan: Pick<BillingPlanRecord, 'name' | 'minutes' | 'priceBdt' | 'type'>,
+): 'starter' | 'growth' | 'business' | null {
+  if (normalizePlanType(plan.type) === 'topup') return null;
+  const norm = (plan.name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (norm.includes('starter') || norm.includes('স্টার্টার')) return 'starter';
+  if (norm.includes('growth') || norm.includes('গ্রোথ')) return 'growth';
+  if (norm.includes('business') || norm.includes('বিজনেস')) return 'business';
+  if (plan.minutes === 100 && plan.priceBdt === 399) return 'starter';
+  if (plan.minutes === 500 && plan.priceBdt === 1749) return 'growth';
+  if (plan.minutes === 2000 && plan.priceBdt === 5999) return 'business';
+  return null;
+}
+
+export interface PlanDedupePlan {
+  toDelete: BillingPlanRecord[];
+  toUpdate: { existing: BillingPlanRecord; spec: CanonicalCorePlanSpec }[];
+  toCreate: CanonicalCorePlanSpec[];
+  duplicateCount: number;
+  needsSync: boolean;
+}
+
+function getPlanTimestampMs(plan: BillingPlanRecord): number {
+  return parseDateValue(plan.createdAt)?.getTime() ?? Number.MAX_SAFE_INTEGER;
+}
+
+export function computePlanDedupePlan(existingPlans: BillingPlanRecord[]): PlanDedupePlan {
+  const toDelete: BillingPlanRecord[] = [];
+  const toUpdate: { existing: BillingPlanRecord; spec: CanonicalCorePlanSpec }[] = [];
+  const toCreate: CanonicalCorePlanSpec[] = [];
+
+  const tierBuckets: Record<'starter' | 'growth' | 'business', BillingPlanRecord[]> = {
+    starter: [],
+    growth: [],
+    business: [],
+  };
+  const customPlans: BillingPlanRecord[] = [];
+
+  for (const plan of existingPlans) {
+    const tierKey = detectCanonicalTierKey(plan);
+    if (tierKey) {
+      tierBuckets[tierKey].push(plan);
+    } else {
+      customPlans.push(plan);
+    }
+  }
+
+  for (const spec of CANONICAL_CORE_PLANS) {
+    const matches = tierBuckets[spec.key];
+    if (matches.length === 0) {
+      toCreate.push(spec);
+      continue;
+    }
+
+    const ranked = [...matches].sort((a, b) => {
+      const aExact = a.name.trim() === spec.name ? 0 : 1;
+      const bExact = b.name.trim() === spec.name ? 0 : 1;
+      if (aExact !== bExact) return aExact - bExact;
+      const aTime = getPlanTimestampMs(a);
+      const bTime = getPlanTimestampMs(b);
+      if (aTime !== bTime) return aTime - bTime;
+      return (a.sortOrder ?? 999) - (b.sortOrder ?? 999);
+    });
+
+    const keeper = ranked[0];
+    for (let i = 1; i < ranked.length; i++) {
+      toDelete.push(ranked[i]);
+    }
+
+    const needsUpdate =
+      keeper.name !== spec.name ||
+      keeper.minutes !== spec.minutes ||
+      keeper.priceBdt !== spec.priceBdt ||
+      keeper.bonusMinutes !== spec.bonusMinutes ||
+      keeper.validityDays !== spec.validityDays ||
+      normalizePlanType(keeper.type) !== spec.type ||
+      keeper.isActive !== spec.isActive ||
+      keeper.sortOrder !== spec.sortOrder ||
+      Boolean(keeper.isPopular) !== spec.isPopular ||
+      (keeper.badgeText || null) !== spec.badgeText;
+
+    if (needsUpdate) {
+      toUpdate.push({ existing: keeper, spec });
+    }
+  }
+
+  // Dedupe any remaining custom packages by normalized name + minutes + price + type
+  const customBuckets = new Map<string, BillingPlanRecord[]>();
+  for (const plan of customPlans) {
+    const sig = `${plan.name.trim().toLowerCase()}|${plan.minutes}|${plan.priceBdt}|${normalizePlanType(plan.type)}`;
+    const list = customBuckets.get(sig) ?? [];
+    list.push(plan);
+    customBuckets.set(sig, list);
+  }
+  for (const group of customBuckets.values()) {
+    if (group.length <= 1) continue;
+    const ranked = [...group].sort((a, b) => {
+      const aTime = getPlanTimestampMs(a);
+      const bTime = getPlanTimestampMs(b);
+      if (aTime !== bTime) return aTime - bTime;
+      return (a.sortOrder ?? 999) - (b.sortOrder ?? 999);
+    });
+    for (let i = 1; i < ranked.length; i++) {
+      toDelete.push(ranked[i]);
+    }
+  }
+
+  const duplicateCount = toDelete.length;
+  const needsSync = duplicateCount > 0 || toUpdate.length > 0 || toCreate.length > 0;
+  return { toDelete, toUpdate, toCreate, duplicateCount, needsSync };
+}
+
+export async function executePlanDedupeAndCanonicalSync(
+  db: Firestore,
+  existingPlans: BillingPlanRecord[],
+): Promise<{
+  removedCount: number;
+  updatedCount: number;
+  createdCount: number;
+  removedNames: string[];
+}> {
+  const plan = computePlanDedupePlan(existingPlans);
+  if (!plan.needsSync) {
+    return { removedCount: 0, updatedCount: 0, createdCount: 0, removedNames: [] };
+  }
+
+  const batch = writeBatch(db);
+  for (const dup of plan.toDelete) {
+    batch.delete(doc(db, 'plans', dup.id));
+  }
+  for (const { existing, spec } of plan.toUpdate) {
+    batch.update(doc(db, 'plans', existing.id), {
+      name: spec.name,
+      minutes: spec.minutes,
+      bonusMinutes: spec.bonusMinutes,
+      priceBdt: spec.priceBdt,
+      validityDays: spec.validityDays,
+      type: spec.type,
+      isActive: spec.isActive,
+      sortOrder: spec.sortOrder,
+      isPopular: spec.isPopular,
+      badgeText: spec.badgeText,
+      updatedAt: serverTimestamp(),
+    });
+  }
+  for (const spec of plan.toCreate) {
+    const planId = generateBillingPlanId();
+    batch.set(doc(db, 'plans', planId), {
+      planId,
+      name: spec.name,
+      minutes: spec.minutes,
+      bonusMinutes: spec.bonusMinutes,
+      priceBdt: spec.priceBdt,
+      validityDays: spec.validityDays,
+      type: spec.type,
+      isActive: spec.isActive,
+      sortOrder: spec.sortOrder,
+      isPopular: spec.isPopular,
+      badgeText: spec.badgeText,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  await batch.commit();
+  return {
+    removedCount: plan.toDelete.length,
+    updatedCount: plan.toUpdate.length,
+    createdCount: plan.toCreate.length,
+    removedNames: plan.toDelete.map((d) => d.name),
+  };
+}
+
+export function translateFirestoreBillingError(
+  error: unknown,
+  context: 'plans_read' | 'plans_write' | 'payment' | 'billing_prefs' = 'plans_write',
+): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: string }).code).toLowerCase()
+      : '';
+  const rawMessage = error instanceof Error ? error.message : String(error ?? '');
+  const lower = rawMessage.toLowerCase();
+
+  if (code === 'permission-denied' || lower.includes('permission-denied') || lower.includes('insufficient permissions')) {
+    if (context === 'plans_read') {
+      return 'প্যাকেজ তালিকা পড়ার অনুমতি মিলছে না (permission-denied)। আপনার প্রোজেক্টের আপডেটেড firestore.rules ডিপ্লয় করা আছে কিনা এবং আপনার ইমেইল settings/superAdmins-এ আছে কিনা যাচাই করুন।';
+    }
+    if (context === 'plans_write') {
+      return 'প্যাকেজ সংরক্ষণ বা মুছতে অনুমতি মেলেনি (permission-denied)। আপনার সুপার অ্যাডমিন লগইন এবং আপডেটেড firestore.rules ডিপ্লয় আছে কিনা যাচাই করুন।';
+    }
+    if (context === 'billing_prefs') {
+      return 'অটো-রিচার্জ সেটিংস সংরক্ষণের অনুমতি মেলেনি (permission-denied)। কেবল ব্যবসার মালিক এই সেটিংস বদলাতে পারবেন এবং আপডেটেড firestore.rules ডিপ্লয় থাকতে হবে।';
+    }
+    return 'অনুমতি মেলেনি (permission-denied)। সুপার অ্যাডমিন সেশন এবং Firestore Rules যাচাই করুন।';
+  }
+
+  if (code === 'unauthenticated' || lower.includes('unauthenticated')) {
+    return 'আপনার সেশনের মেয়াদ শেষ হয়েছে — অনুগ্রহ করে পুনরায় লগইন করুন।';
+  }
+  if (code === 'failed-precondition' || lower.includes('failed-precondition')) {
+    return 'ডাটাবেস ইনডেক্স বা পূর্বশর্ত অসম্পূর্ণ (failed-precondition)। কিছুক্ষণ পর আবার চেষ্টা করুন।';
+  }
+  if (code === 'unavailable' || lower.includes('unavailable') || lower.includes('offline')) {
+    return 'Firestore সার্ভারে সংযোগ করা যাচ্ছে না। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।';
+  }
+  if (code === 'invalid-argument' || lower.includes('invalid-argument')) {
+    return 'প্রদত্ত তথ্যের ফরম্যাট সঠিক নয় — প্রতিটি ঘর যাচাই করে আবার চেষ্টা করুন।';
+  }
+  if (code === 'not-found' || lower.includes('not-found')) {
+    return 'সংশ্লিষ্ট ডকুমেন্টটি খুঁজে পাওয়া যায়নি (হয়তো আগেই মুছে ফেলা হয়েছে)।';
+  }
+  return rawMessage
+    ? `অপারেশন সম্পন্ন করা যায়নি: ${rawMessage}`
+    : 'অপারেশন সম্পন্ন করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।';
+}
+
+export async function saveTenantBillingPreferences(
+  db: Firestore,
+  tenantId: string,
+  prefs: {
+    autoRechargeEnabled: boolean;
+    autoRechargeThresholdMinutes: number;
+    autoRechargePlanId: string | null;
+  },
+): Promise<void> {
+  const safeThreshold = Math.max(
+    5,
+    Math.min(5000, Math.round(Number(prefs.autoRechargeThresholdMinutes) || 30)),
+  );
+  await updateDoc(doc(db, 'tenants', tenantId), {
+    billingPreferences: {
+      autoRechargeEnabled: Boolean(prefs.autoRechargeEnabled),
+      autoRechargeThresholdMinutes: safeThreshold,
+      autoRechargePlanId: prefs.autoRechargePlanId || null,
+      updatedAt: serverTimestamp(),
+    },
+  });
+}
+
+export interface MerchantQuickActionPlans {
+  rebuyPlan: BillingPlanRecord | null;
+  upgradePlan: BillingPlanRecord | null;
+  topupPlan: BillingPlanRecord | null;
+}
+
+export function pickMerchantQuickActions(
+  activePlans: BillingPlanRecord[],
+  orders: BillingOrderRecord[],
+): MerchantQuickActionPlans {
+  const sorted = sortBillingPlans(activePlans.filter((p) => p.isActive));
+  const mainPackages = sorted.filter((p) => normalizePlanType(p.type) !== 'topup');
+  const topupPacks = sorted.filter((p) => normalizePlanType(p.type) === 'topup');
+
+  const creditedOrder = orders.find(
+    (o) => o.status === 'paid' || o.status === 'manual-approved',
+  );
+
+  let rebuyPlan: BillingPlanRecord | null = null;
+  if (creditedOrder) {
+    rebuyPlan =
+      mainPackages.find((p) => p.planId === creditedOrder.planId) ??
+      mainPackages.find(
+        (p) =>
+          p.name.trim().toLowerCase() ===
+          (creditedOrder.planSnapshot?.name || '').trim().toLowerCase(),
+      ) ??
+      null;
+  }
+  if (!rebuyPlan && mainPackages.length > 0) {
+    rebuyPlan = mainPackages[0];
+  }
+
+  let upgradePlan: BillingPlanRecord | null = null;
+  if (mainPackages.length > 0) {
+    const byMinutesAsc = [...mainPackages].sort(
+      (a, b) =>
+        computeTotalPlanMinutes(a.minutes, a.bonusMinutes) -
+        computeTotalPlanMinutes(b.minutes, b.bonusMinutes),
+    );
+    if (rebuyPlan) {
+      const rebuyTotal = computeTotalPlanMinutes(rebuyPlan.minutes, rebuyPlan.bonusMinutes);
+      upgradePlan =
+        byMinutesAsc.find(
+          (p) =>
+            p.planId !== rebuyPlan!.planId &&
+            computeTotalPlanMinutes(p.minutes, p.bonusMinutes) > rebuyTotal,
+        ) ?? null;
+    }
+    if (!upgradePlan) {
+      upgradePlan =
+        byMinutesAsc.find((p) => p.planId !== rebuyPlan?.planId) ?? byMinutesAsc[byMinutesAsc.length - 1] ?? null;
+    }
+  }
+
+  const topupPlan =
+    topupPacks.length > 0
+      ? [...topupPacks].sort((a, b) => a.priceBdt - b.priceBdt)[0]
+      : null;
+
+  return { rebuyPlan, upgradePlan, topupPlan };
 }
 
 export function generateBillingOrderId(): string {
@@ -181,6 +653,8 @@ export function getOrderStatusMeta(status: BillingOrderStatus): {
       return { label: 'ব্যর্থ হয়েছে', tone: 'crimson', isCredited: false };
     case 'rejected':
       return { label: 'প্রত্যাখ্যাত (ম্যানুয়াল)', tone: 'crimson', isCredited: false };
+    case 'refunded':
+      return { label: 'রিফান্ড সম্পন্ন', tone: 'muted', isCredited: false };
     default:
       return { label: status, tone: 'muted', isCredited: false };
   }
@@ -199,6 +673,8 @@ export function getAuditActionMeta(action: BillingAuditAction): {
       return { label: 'ম্যানুয়াল মিনিট যোগ', isPositive: true };
     case 'manual_deduct':
       return { label: 'ম্যানুয়াল মিনিট কর্তন', isPositive: false };
+    case 'manual_refund':
+      return { label: 'অর্ডার রিফান্ড ও মিনিট সমন্বয়', isPositive: false };
   }
 }
 
@@ -304,6 +780,191 @@ export function computeRealUsageMetrics(
     measuredCallsCount,
     recentCalls,
   };
+}
+
+export interface UsageLedgerEntry {
+  id: string;
+  kind: 'credit_order' | 'credit_trial' | 'debit_call';
+  direction: 'credit' | 'debit';
+  minutesDelta: number;
+  title: string;
+  subtitle: string;
+  reference: string | null;
+  timestampMs: number;
+  timestampRaw: Timestamp | string | null;
+  amountBdt: number | null;
+}
+
+export function buildUsageLedgerEntries(
+  tenant: TenantRecord | null,
+  orders: BillingOrderRecord[],
+  calls: TenantCallRecord[],
+): UsageLedgerEntry[] {
+  const entries: UsageLedgerEntry[] = [];
+
+  for (const ord of orders) {
+    if (ord.status !== 'paid' && ord.status !== 'manual-approved') continue;
+    const mins =
+      ord.creditedMinutes > 0
+        ? ord.creditedMinutes
+        : ord.planSnapshot?.totalMinutes ||
+          computeTotalPlanMinutes(
+            ord.planSnapshot?.minutes || 0,
+            ord.planSnapshot?.bonusMinutes || 0,
+          );
+    if (mins <= 0) continue;
+    const tsRaw = ord.paidAt ?? ord.createdAt ?? null;
+    const tsMs = parseDateValue(tsRaw)?.getTime() ?? 0;
+    entries.push({
+      id: `ord_${ord.orderId}`,
+      kind: 'credit_order',
+      direction: 'credit',
+      minutesDelta: mins,
+      title: `রিচার্জ: ${ord.planSnapshot?.name || 'মিনিট প্যাকেজ'}`,
+      subtitle:
+        ord.status === 'manual-approved'
+          ? 'ম্যানুয়াল অনুমোদিত ক্রেডিট'
+          : 'PayVerify স্বয়ংক্রিয় ক্রেডিট',
+      reference: ord.orderId,
+      timestampMs: tsMs,
+      timestampRaw: tsRaw,
+      amountBdt: ord.amountBdt,
+    });
+  }
+
+  const trialMins = Math.max(0, Number(tenant?.trialMinutesCredited) || 0);
+  if (tenant?.trialGranted && trialMins > 0) {
+    const tsRaw = tenant.trialGrantedAt ?? tenant.createdAt ?? null;
+    const tsMs = parseDateValue(tsRaw)?.getTime() ?? 0;
+    entries.push({
+      id: `trial_${tenant.tenantId}`,
+      kind: 'credit_trial',
+      direction: 'credit',
+      minutesDelta: trialMins,
+      title: 'ফ্রি ট্রায়াল ক্রেডিট',
+      subtitle: 'নতুন অ্যাকাউন্ট ট্রায়াল ব্যালান্স',
+      reference: 'TRIAL',
+      timestampMs: tsMs,
+      timestampRaw: tsRaw,
+      amountBdt: 0,
+    });
+  }
+
+  for (const call of calls) {
+    const mins = getCallMinutesCharged(call);
+    const secs = Math.max(0, Math.round(call.durationSeconds || 0));
+    if (mins <= 0 && secs <= 0) continue;
+    const tsRaw = call.startedAt ?? call.endedAt ?? null;
+    const tsMs = parseDateValue(tsRaw)?.getTime() ?? 0;
+    const label =
+      call.customerName?.trim() ||
+      call.customerPhone?.trim() ||
+      (call.source === 'widget' ? 'ওয়েবসাইট ভিজিটর' : 'কাস্টমার কল');
+    entries.push({
+      id: `call_${call.id}`,
+      kind: 'debit_call',
+      direction: 'debit',
+      minutesDelta: -mins,
+      title: label,
+      subtitle: `${call.direction === 'outbound' ? 'আউটবাউন্ড' : 'ইনবাউন্ড'} কল · ${formatBnNumber(secs)} সেকেন্ড`,
+      reference: call.id.slice(0, 12),
+      timestampMs: tsMs,
+      timestampRaw: tsRaw,
+      amountBdt: null,
+    });
+  }
+
+  return entries.sort((a, b) => b.timestampMs - a.timestampMs);
+}
+
+function escapeInvoiceHtml(val: string): string {
+  return val
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export function downloadOrderInvoiceHtml(
+  order: BillingOrderRecord,
+  tenant: TenantRecord | null,
+): void {
+  const statusMeta = getOrderStatusMeta(order.status);
+  const businessName = tenant?.businessName || order.tenantName || 'ব্যবসা';
+  const ownerEmail = tenant?.ownerEmail || order.createdByEmail || '';
+  const totalMinutes =
+    order.creditedMinutes > 0
+      ? order.creditedMinutes
+      : order.planSnapshot?.totalMinutes || 0;
+  const perMin = computePlanPerMinuteRate(
+    order.planSnapshot.minutes,
+    order.planSnapshot.bonusMinutes,
+    order.amountBdt,
+  );
+
+  const html = `<!doctype html>
+<html lang="bn">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Xona ইনভয়েস — ${escapeInvoiceHtml(order.orderId)}</title>
+  <style>
+    body{font-family:system-ui,-apple-system,'Noto Sans Bengali',sans-serif;background:#FAF6F0;color:#06231E;margin:0;padding:24px;}
+    .card{max-width:640px;margin:0 auto;background:#fff;border:1px solid #d7e5e1;border-radius:18px;padding:28px;}
+    .top{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0E6B5C;padding-bottom:16px;margin-bottom:20px;}
+    .brand{font-size:26px;font-weight:800;letter-spacing:-0.02em;color:#06231E;}
+    .brand span{color:#E9A426;}
+    .sub{font-size:12px;color:#0E6B5C;font-weight:700;margin-top:4px;}
+    .meta{text-align:right;}
+    .oid{font-family:monospace;font-size:16px;font-weight:800;color:#0E6B5C;}
+    .status{display:inline-block;margin-top:6px;padding:3px 10px;border-radius:999px;background:#e6f6ee;color:#146c3e;font-size:12px;font-weight:700;}
+    table{width:100%;border-collapse:collapse;margin-top:14px;}
+    td{padding:9px 4px;border-bottom:1px solid #edf2f0;font-size:14px;}
+    td:last-child{text-align:right;font-weight:600;}
+    .total td{border-top:2px solid #0E6B5C;border-bottom:none;font-size:17px;font-weight:800;padding-top:12px;color:#0E6B5C;}
+    .foot{margin-top:20px;font-size:12px;color:#4C7169;line-height:1.6;}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="top">
+      <div>
+        <div class="brand"><span>X</span>ona</div>
+        <div class="sub">মিনিট রিচার্জ ইনভয়েস / রসিদ</div>
+      </div>
+      <div class="meta">
+        <div class="oid">${escapeInvoiceHtml(order.orderId)}</div>
+        <div class="status">${escapeInvoiceHtml(statusMeta.label)}</div>
+      </div>
+    </div>
+    <table>
+      <tr><td>প্রতিষ্ঠান</td><td>${escapeInvoiceHtml(businessName)}</td></tr>
+      ${ownerEmail ? `<tr><td>ইমেইল</td><td style="font-family:monospace">${escapeInvoiceHtml(ownerEmail)}</td></tr>` : ''}
+      <tr><td>অর্ডার তারিখ</td><td>${escapeInvoiceHtml(formatBnDateTime(order.createdAt))}</td></tr>
+      ${order.paidAt ? `<tr><td>পরিশোধ নিশ্চিত</td><td>${escapeInvoiceHtml(formatBnDateTime(order.paidAt))}</td></tr>` : ''}
+      ${order.expiresAt ? `<tr><td>প্যাকেজ মেয়াদ শেষ</td><td>${escapeInvoiceHtml(formatBnDateTime(order.expiresAt))}</td></tr>` : ''}
+      <tr><td>প্যাকেজ</td><td>${escapeInvoiceHtml(order.planSnapshot.name)} (${escapeInvoiceHtml(formatBnValidityLabel(order.planSnapshot.validityDays))})</td></tr>
+      <tr><td>মূল মিনিট</td><td>${escapeInvoiceHtml(formatBnNumber(order.planSnapshot.minutes))} মিনিট</td></tr>
+      ${order.planSnapshot.bonusMinutes > 0 ? `<tr><td>বোনাস মিনিট</td><td>+${escapeInvoiceHtml(formatBnNumber(order.planSnapshot.bonusMinutes))} মিনিট</td></tr>` : ''}
+      <tr><td>মোট ক্রেডিট মিনিট</td><td>${escapeInvoiceHtml(formatBnNumber(totalMinutes))} মিনিট (${escapeInvoiceHtml(formatBnPerMinuteRate(perMin))})</td></tr>
+      ${order.paymentRef ? `<tr><td>PayVerify রেফারেন্স</td><td style="font-family:monospace">${escapeInvoiceHtml(order.paymentRef)}</td></tr>` : ''}
+      ${order.tenantTrxNote ? `<tr><td>TrxID নোট</td><td style="font-family:monospace">${escapeInvoiceHtml(order.tenantTrxNote)}</td></tr>` : ''}
+      <tr class="total"><td>পরিশোধিত মূল্য</td><td>${escapeInvoiceHtml(formatBnBdt(order.amountBdt))}</td></tr>
+    </table>
+    <div class="foot">এই ইনভয়েসটি Xona বিলিং সিস্টেম থেকে স্বয়ংক্রিয়ভাবে তৈরি হয়েছে। প্রয়োজনে ব্রাউজার থেকে প্রিন্ট/PDF সংরক্ষণ করুন।</div>
+  </div>
+</body>
+</html>`;
+
+  const blob = new Blob([`\uFEFF${html}`], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `Xona-Invoice-${order.orderId}.html`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
 
 /* ---------- Worker Payment Endpoints (Client talks ONLY to Xona Worker) ---------- */
@@ -613,8 +1274,8 @@ export async function manualApproveOrderTx(
       throw new Error('অর্ডারটি খুঁজে পাওয়া যায়নি।');
     }
     const orderData = orderSnap.data() as BillingOrderRecord;
-    if (orderData.status !== 'pending') {
-      throw new Error('শুধু অপেক্ষমাণ (pending) অর্ডার অনুমোদন করা যায়।');
+    if (orderData.status !== 'pending' || Number(orderData.creditedMinutes) > 0) {
+      throw new Error('এই অর্ডারটি ইতিমধ্যেই প্রক্রিয়াকৃত বা ক্রেডিট করা হয়েছে — পুনরায় ক্রেডিট করা যাবে না।');
     }
 
     const tenantSnap = await tx.get(tenantRef);
@@ -788,5 +1449,89 @@ export async function manualAdjustTenantMinutesTx(
     });
 
     return { balanceBefore, balanceAfter, deltaMinutes };
+  });
+}
+
+export async function manualRefundOrderTx(
+  db: Firestore,
+  params: {
+    tenantId: string;
+    orderId: string;
+    deductMinutes: boolean;
+    reason: string;
+    actorUid: string;
+    actorEmail: string;
+  },
+): Promise<{
+  balanceBefore: number;
+  balanceAfter: number;
+  deductedMinutes: number;
+}> {
+  const note = params.reason.trim().slice(0, 500);
+  if (note.length < 3) {
+    throw new Error('রিফান্ডের কারণ (কমপক্ষে ৩ অক্ষর) লিখুন।');
+  }
+
+  const orderRef = doc(db, 'tenants', params.tenantId, 'billingOrders', params.orderId);
+  const tenantRef = doc(db, 'tenants', params.tenantId);
+  const auditId = generateBillingAuditId();
+  const auditRef = doc(db, 'billingAudit', auditId);
+
+  return runTransaction(db, async (tx) => {
+    const orderSnap = await tx.get(orderRef);
+    if (!orderSnap.exists()) {
+      throw new Error('অর্ডারটি খুঁজে পাওয়া যায়নি।');
+    }
+    const orderData = orderSnap.data() as BillingOrderRecord;
+    if (orderData.status !== 'paid' && orderData.status !== 'manual-approved') {
+      throw new Error('শুধু পরিশোধিত বা অনুমোদিত অর্ডার রিফান্ড করা যায়।');
+    }
+
+    const tenantSnap = await tx.get(tenantRef);
+    if (!tenantSnap.exists()) {
+      throw new Error('ব্যবসার অ্যাকাউন্ট খুঁজে পাওয়া যায়নি।');
+    }
+    const tenantData = tenantSnap.data() as TenantRecord;
+    const balanceBefore = Math.max(0, Number(tenantData.minutesBalance) || 0);
+    const orderCredited = Math.max(
+      0,
+      Number(orderData.creditedMinutes) ||
+        Number(orderData.planSnapshot?.totalMinutes) ||
+        0,
+    );
+    const deductedMinutes = params.deductMinutes ? Math.min(balanceBefore, orderCredited) : 0;
+    const balanceAfter = Math.max(0, balanceBefore - deductedMinutes);
+
+    if (deductedMinutes > 0) {
+      tx.update(tenantRef, { minutesBalance: balanceAfter });
+    }
+
+    tx.update(orderRef, {
+      status: 'refunded' as BillingOrderStatus,
+      refundedAt: serverTimestamp(),
+      refundedMinutes: deductedMinutes,
+      manualNote: note,
+      reviewedByUid: params.actorUid,
+      reviewedByEmail: params.actorEmail,
+      reviewedAt: serverTimestamp(),
+      isManual: true,
+    });
+
+    tx.set(auditRef, {
+      auditId,
+      tenantId: params.tenantId,
+      tenantName: (tenantData.businessName || orderData.tenantName || 'ব্যবসা').slice(0, 120),
+      actionType: 'manual_refund' as BillingAuditAction,
+      orderId: params.orderId,
+      deltaMinutes: -deductedMinutes,
+      balanceBefore,
+      balanceAfter,
+      reason: note,
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      createdAt: serverTimestamp(),
+    });
+
+    return { balanceBefore, balanceAfter, deductedMinutes };
   });
 }

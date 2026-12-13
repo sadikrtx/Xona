@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDownLeft,
   ArrowUpRight,
   Check,
   CheckCircle2,
   Clock,
   Copy,
   CreditCard,
+  Download,
   ExternalLink,
   History,
   Loader2,
@@ -16,11 +18,14 @@ import {
   PhoneOutgoing,
   Receipt,
   RefreshCw,
+  RotateCw,
   Send,
   ShieldAlert,
   Sparkles,
+  TrendingUp,
   Wallet,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   collection,
@@ -29,47 +34,61 @@ import {
   onSnapshot,
   orderBy,
   query,
-  where,
 } from 'firebase/firestore';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSiteSettings } from '../../contexts/SiteSettingsContext';
 import {
   attachWorkerSessionToPendingOrder,
+  buildUsageLedgerEntries,
   buildWhatsAppSupportUrl,
-  computePlanPerMinuteRate,
   computeRealUsageMetrics,
   computeSoonestActiveExpiry,
   computeTotalPlanMinutes,
   createPendingBillingOrder,
   createWorkerBillingOrderSession,
-  formatBdt,
+  downloadOrderInvoiceHtml,
+  formatBnBdt,
+  formatBnDateTime,
+  formatBnNumber,
+  formatBnValidityLabel,
   formatCountdownMmSs,
-  formatEnDateTime,
-  formatEnNumber,
-  formatPerMinuteRate,
-  formatValidityLabel,
   getOrderStatusMeta,
   isSafeHttpsUrl,
   LOW_BALANCE_THRESHOLD_MINUTES,
   markOrderExpiredIfPending,
+  normalizePlanType,
+  pickMerchantQuickActions,
   pollWorkerBillingOrderStatus,
+  saveTenantBillingPreferences,
   saveTenantTrxNote,
+  translateFirestoreBillingError,
 } from '../../lib/billingUtils';
 import { parseDateValue } from '../../lib/callHistoryUtils';
 import { db } from '../../lib/firebase';
-import type {
-  BillingOrderRecord,
-  BillingPlanRecord,
-  PaymentSettings,
-  TenantCallRecord,
-  TenantRecord,
-  TenantTabId,
+import {
+  toBanglaNumber,
+  type BillingOrderRecord,
+  type BillingPlanRecord,
+  type PaymentSettings,
+  type TenantCallRecord,
+  type TenantRecord,
+  type TenantTabId,
 } from '../../types/xona';
 import { BillingReceiptModal } from './BillingReceiptModal';
+import { PlanPricingCard } from './PlanPricingCard';
+
+type BillingSubTab = 'packages' | 'ledger' | 'orders';
+
+function resolveBillingSubTab(raw?: string): BillingSubTab {
+  if (raw === 'ledger' || raw === 'orders' || raw === 'packages') return raw;
+  return 'packages';
+}
 
 interface TenantBillingTabProps {
   tenant: TenantRecord | null;
   onNavigateTab: (tab: TenantTabId) => void;
+  urlSubtab?: string;
+  onSelectSubtab?: (sub: BillingSubTab) => void;
 }
 
 interface ActivePaymentState {
@@ -92,14 +111,31 @@ function getOrderCreatedMs(ord: BillingOrderRecord): number {
   return parseDateValue(ord.createdAt)?.getTime() ?? 0;
 }
 
-export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProps) {
-  const { user } = useAuth();
-  const { workerUrl } = useSiteSettings();
-  const tenantId = tenant?.tenantId ?? '';
+const AUTO_RECHARGE_THRESHOLDS = [20, 30, 50, 100];
 
-  // Active Plans
-  const [plans, setPlans] = useState<BillingPlanRecord[]>([]);
-  const [loadingPlans, setLoadingPlans] = useState(true);
+export function TenantBillingTab({
+  tenant,
+  onNavigateTab,
+  urlSubtab,
+  onSelectSubtab,
+}: TenantBillingTabProps) {
+  const activeSubTab = resolveBillingSubTab(urlSubtab);
+  const [ledgerFilter, setLedgerFilter] = useState<'all' | 'credit' | 'debit'>('all');
+  const setSubTab = (next: BillingSubTab) => {
+    if (onSelectSubtab) {
+      onSelectSubtab(next);
+    }
+  };
+  const { user, isStaff } = useAuth();
+  const {
+    workerUrl,
+    activePlans: plans,
+    plansLoaded,
+    plansError,
+  } = useSiteSettings();
+  const tenantId = tenant?.tenantId ?? '';
+  const isOwner = !isStaff && Boolean(user?.uid && tenant?.ownerUid === user.uid);
+  const loadingPlans = !plansLoaded;
 
   // Payment settings (settings/payment)
   const [paymentSettings, setPaymentSettings] = useState<PaymentSettings | null>(null);
@@ -112,6 +148,20 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
   // Tenant Calls (for real usage analytics)
   const [calls, setCalls] = useState<TenantCallRecord[]>([]);
   const [loadingCalls, setLoadingCalls] = useState(true);
+
+  // Auto-recharge preference state (persisted to tenants/{tenantId}.billingPreferences)
+  const [autoRechargeEnabled, setAutoRechargeEnabled] = useState(
+    Boolean(tenant?.billingPreferences?.autoRechargeEnabled),
+  );
+  const [autoRechargeThreshold, setAutoRechargeThreshold] = useState<number>(
+    tenant?.billingPreferences?.autoRechargeThresholdMinutes || LOW_BALANCE_THRESHOLD_MINUTES,
+  );
+  const [autoRechargePlanId, setAutoRechargePlanId] = useState<string>(
+    tenant?.billingPreferences?.autoRechargePlanId || '',
+  );
+  const [savingAutoRecharge, setSavingAutoRecharge] = useState(false);
+  const [autoRechargeSaved, setAutoRechargeSaved] = useState(false);
+  const [autoRechargeError, setAutoRechargeError] = useState<string | null>(null);
 
   // Checkout Confirm Sheet & Payment Modal
   const [confirmPlan, setConfirmPlan] = useState<BillingPlanRecord | null>(null);
@@ -129,36 +179,25 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
   const [trxNoteSaved, setTrxNoteSaved] = useState(false);
   const [trxNoteError, setTrxNoteError] = useState<string | null>(null);
 
-  // Printable Receipt Modal
+  // Printable/Downloadable Receipt Modal
   const [receiptOrder, setReceiptOrder] = useState<BillingOrderRecord | null>(null);
 
   const expiryMarkedRef = useRef<Set<string>>(new Set());
 
-  // 1. Subscribe to active plans (single-field filter avoids composite index requirement)
+  // Sync auto-recharge preferences whenever tenant doc updates
   useEffect(() => {
-    setLoadingPlans(true);
-    const q = query(collection(db, 'plans'), where('isActive', '==', true));
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const list = snap.docs
-          .map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<BillingPlanRecord, 'id'>),
-          }))
-          .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
-        setPlans(list);
-        setLoadingPlans(false);
-      },
-      () => {
-        setPlans([]);
-        setLoadingPlans(false);
-      },
+    setAutoRechargeEnabled(Boolean(tenant?.billingPreferences?.autoRechargeEnabled));
+    setAutoRechargeThreshold(
+      tenant?.billingPreferences?.autoRechargeThresholdMinutes || LOW_BALANCE_THRESHOLD_MINUTES,
     );
-    return () => unsub();
-  }, []);
+    setAutoRechargePlanId(tenant?.billingPreferences?.autoRechargePlanId || '');
+  }, [
+    tenant?.billingPreferences?.autoRechargeEnabled,
+    tenant?.billingPreferences?.autoRechargeThresholdMinutes,
+    tenant?.billingPreferences?.autoRechargePlanId,
+  ]);
 
-  // 2. Subscribe to settings/payment
+  // 1. Subscribe to settings/payment
   useEffect(() => {
     setLoadingPaymentSettings(true);
     const unsub = onSnapshot(
@@ -179,7 +218,7 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
     return () => unsub();
   }, []);
 
-  // 3. Subscribe to tenants/{tenantId}/billingOrders
+  // 2. Subscribe to tenants/{tenantId}/billingOrders
   useEffect(() => {
     if (!tenantId) {
       setOrders([]);
@@ -213,7 +252,7 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
     return () => unsub();
   }, [tenantId]);
 
-  // 4. Subscribe to tenants/{tenantId}/calls (for real usage breakdown)
+  // 3. Subscribe to tenants/{tenantId}/calls (for real usage analytics)
   useEffect(() => {
     if (!tenantId) {
       setCalls([]);
@@ -245,7 +284,7 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
     return () => unsub();
   }, [tenantId]);
 
-  // 5. Watch Firestore order state changes in real time while payment modal is open
+  // 4. Watch Firestore order state changes in real time while payment modal is open
   useEffect(() => {
     if (!paymentModal) return;
     const matched = orders.find((o) => o.orderId === paymentModal.orderId);
@@ -293,7 +332,7 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
     }
   }, [orders, paymentModal]);
 
-  // 6. Live 1s countdown ticker while payment modal has active expiry
+  // 5. Live 1s countdown ticker while payment modal has active expiry
   useEffect(() => {
     if (!paymentModal || paymentModal.pollStatus !== 'pending' || !paymentModal.expiresAtIso) {
       return;
@@ -309,7 +348,7 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
     return formatCountdownMmSs(paymentModal.expiresAtIso, countdownTick);
   }, [paymentModal?.expiresAtIso, countdownTick]);
 
-  // 7. Auto-mark expired when countdown reaches 00:00
+  // 6. Auto-mark expired when countdown reaches 00:00
   useEffect(() => {
     if (!paymentModal || !tenantId) return;
     if (paymentModal.pollStatus !== 'pending') return;
@@ -333,7 +372,7 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
     );
   }, [countdown.expired, paymentModal, tenantId]);
 
-  // 8. Poll Xona Worker every 5s while pending & session started
+  // 7. Poll Xona Worker every 5s while pending & session started
   useEffect(() => {
     if (!paymentModal) return;
     if (paymentModal.pollStatus !== 'pending') return;
@@ -419,15 +458,147 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
     workerUrl,
   ]);
 
+  const mainPackages = useMemo(
+    () => plans.filter((p) => normalizePlanType(p.type) !== 'topup'),
+    [plans],
+  );
+  const topupPacks = useMemo(
+    () => plans.filter((p) => normalizePlanType(p.type) === 'topup'),
+    [plans],
+  );
+  const quickActions = useMemo(
+    () => pickMerchantQuickActions(plans, orders),
+    [plans, orders],
+  );
+
   const minutesBalance = Math.max(0, Number(tenant?.minutesBalance) || 0);
+  const activeThreshold = Math.max(
+    LOW_BALANCE_THRESHOLD_MINUTES,
+    autoRechargeEnabled ? autoRechargeThreshold : LOW_BALANCE_THRESHOLD_MINUTES,
+  );
   const isZeroBalance = minutesBalance <= 0;
-  const isLowBalance = minutesBalance > 0 && minutesBalance < LOW_BALANCE_THRESHOLD_MINUTES;
+  const isLowBalance = minutesBalance > 0 && minutesBalance < activeThreshold;
+
+  // Balance ring capacity reference (last credited pack or trial/default 100)
+  const ringCapacity = useMemo(() => {
+    const lastCredited = orders.find(
+      (o) => o.status === 'paid' || o.status === 'manual-approved',
+    );
+    const fromOrder =
+      lastCredited && lastCredited.creditedMinutes > 0
+        ? lastCredited.creditedMinutes
+        : lastCredited?.planSnapshot?.totalMinutes || 0;
+    const baseline =
+      fromOrder > 0
+        ? fromOrder
+        : Math.max(tenant?.trialMinutesCredited || 0, 100);
+    return Math.max(baseline, minutesBalance, 1);
+  }, [orders, tenant?.trialMinutesCredited, minutesBalance]);
+
+  const ringPercent = Math.min(100, Math.max(0, Math.round((minutesBalance / ringCapacity) * 100)));
+  const ringRadius = 46;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringStrokeOffset = ringCircumference * (1 - ringPercent / 100);
+  const ringStrokeColor = isZeroBalance
+    ? '#E4572E'
+    : isLowBalance
+      ? '#E9A426'
+      : '#2FBF71';
 
   const soonestExpiry = useMemo(() => computeSoonestActiveExpiry(orders), [orders]);
   const usageMetrics = useMemo(
     () => computeRealUsageMetrics(calls, minutesBalance),
     [calls, minutesBalance],
   );
+  const ledgerEntries = useMemo(
+    () => buildUsageLedgerEntries(tenant, orders, calls),
+    [tenant, orders, calls],
+  );
+  const filteredLedgerEntries = useMemo(() => {
+    if (ledgerFilter === 'all') return ledgerEntries;
+    return ledgerEntries.filter((e) => e.direction === ledgerFilter);
+  }, [ledgerEntries, ledgerFilter]);
+
+  const ledgerTotals = useMemo(() => {
+    let totalCredited = 0;
+    let totalUsed = 0;
+    for (const item of ledgerEntries) {
+      if (item.direction === 'credit') totalCredited += item.minutesDelta;
+      else totalUsed += Math.abs(item.minutesDelta);
+    }
+    return {
+      totalCredited: Math.round(totalCredited * 10) / 10,
+      totalUsed: Math.round(totalUsed * 10) / 10,
+    };
+  }, [ledgerEntries]);
+
+  const preferredAutoRechargePlan = useMemo(() => {
+    if (!plans.length) return null;
+    if (autoRechargePlanId) {
+      const exact = plans.find((p) => p.planId === autoRechargePlanId || p.id === autoRechargePlanId);
+      if (exact) return exact;
+    }
+    return quickActions.rebuyPlan ?? plans[0] ?? null;
+  }, [plans, autoRechargePlanId, quickActions.rebuyPlan]);
+
+  const handleDownloadLedgerCsv = () => {
+    if (filteredLedgerEntries.length === 0) return;
+    const header = ['তারিখ', 'ধরন', 'বিবরণ', 'রেফারেন্স', 'মিনিট পরিবর্তন', 'মূল্য (৳)'];
+    const rows = filteredLedgerEntries.map((entry) => [
+      formatBnDateTime(entry.timestampRaw),
+      entry.direction === 'credit' ? 'ক্রেডিট' : 'খরচ',
+      entry.title,
+      entry.reference || '—',
+      entry.minutesDelta > 0 ? `+${entry.minutesDelta}` : `${entry.minutesDelta}`,
+      entry.amountBdt !== null ? String(entry.amountBdt) : '—',
+    ]);
+    const csv = [header, ...rows]
+      .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+    const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `xona-minute-ledger-${tenantId || 'tenant'}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const openPlanPurchase = (plan: BillingPlanRecord) => {
+    setCreateOrderError(null);
+    setConfirmPlan(plan);
+  };
+
+  const handlePersistAutoRecharge = async (next: {
+    enabled: boolean;
+    threshold: number;
+    planId: string;
+  }) => {
+    if (!tenantId || !isOwner || savingAutoRecharge) return;
+    setAutoRechargeError(null);
+    setAutoRechargeSaved(false);
+    setSavingAutoRecharge(true);
+    try {
+      const resolvedPlanId =
+        next.planId ||
+        quickActions.rebuyPlan?.planId ||
+        mainPackages[0]?.planId ||
+        null;
+      await saveTenantBillingPreferences(db, tenantId, {
+        autoRechargeEnabled: next.enabled,
+        autoRechargeThresholdMinutes: next.threshold,
+        autoRechargePlanId: resolvedPlanId,
+      });
+      setAutoRechargeSaved(true);
+      window.setTimeout(() => setAutoRechargeSaved(false), 2600);
+    } catch (err) {
+      setAutoRechargeError(translateFirestoreBillingError(err, 'billing_prefs'));
+    } finally {
+      setSavingAutoRecharge(false);
+    }
+  };
 
   const startWorkerCheckout = async (orderId: string, plan: BillingPlanRecord) => {
     setTrxNoteInput('');
@@ -545,6 +716,7 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
       bonusMinutes: ord.planSnapshot.bonusMinutes,
       priceBdt: ord.amountBdt,
       validityDays: ord.planSnapshot.validityDays,
+      type: 'package',
       isActive: true,
       sortOrder: 0,
     };
@@ -629,19 +801,23 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
 
   const whatsappFallbackUrl = useMemo(() => {
     if (!paymentModal) return null;
-    const msg = `হ্যালো Xona সাপোর্ট, আমার অর্ডার ${paymentModal.orderId} (${paymentModal.plan.name}, ${formatBdt(paymentModal.plan.priceBdt)}) রিচার্জ সম্পর্কে সাহায্য প্রয়োজন।`;
+    const msg = `হ্যালো Xona সাপোর্ট, আমার অর্ডার ${paymentModal.orderId} (${paymentModal.plan.name}, ${formatBnBdt(paymentModal.plan.priceBdt)}) রিচার্জ সম্পর্কে সাহায্য প্রয়োজন।`;
     return buildWhatsAppSupportUrl(paymentSettings?.supportWhatsApp, msg);
   }, [paymentModal, paymentSettings?.supportWhatsApp]);
 
-  const scrollToPackages = () => {
-    const el = document.getElementById('xona-recharge-packs');
+  const scrollToSection = (elementId: string) => {
+    const el = document.getElementById(elementId);
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  const hasActivePlans = plans.length > 0;
+  const isTrialWallet =
+    tenant?.plan === 'trial' || (Boolean(tenant?.trialGranted) && orders.length === 0);
+
   return (
     <div className="space-y-8">
-      {/* 1. WALLET HERO (Big Balance Vessel) */}
-      <section className="relative overflow-hidden xona-glass-elevated p-6 sm:p-8 lg:p-10">
+      {/* 1. WALLET HERO (Balance Ring + Low Warning + 3 Exhaustion/Quick Actions) */}
+      <section className="relative overflow-hidden xona-glass-elevated p-5 sm:p-8 lg:p-9">
         <div
           aria-hidden="true"
           className="pointer-events-none absolute -top-20 -right-16 h-64 w-64 rounded-full blur-3xl opacity-35 dark:opacity-50"
@@ -652,286 +828,709 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
         />
 
         <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-          <div className="space-y-3">
-            <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-              <Wallet className="h-4 w-4" strokeWidth={1.9} />
-              <span>মিনিট ওয়ালেট</span>
-            </div>
-
-            <div className="flex flex-wrap items-baseline gap-3">
-              <span className="font-mono text-5xl sm:text-6xl font-extrabold tracking-tight text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
-                {formatEnNumber(minutesBalance)}
-              </span>
-              <span className="font-serif-bn text-xl sm:text-2xl font-bold text-[#355952] dark:text-[#B9CFC9]">
-                মিনিট অবশিষ্ট
-              </span>
-            </div>
-
-            {/* Honest Expiry + Estimated Calls Line */}
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs sm:text-sm text-[#355952] dark:text-[#B9CFC9]">
-              {soonestExpiry && (
-                <span className="inline-flex items-center gap-1.5">
-                  <Clock className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={1.9} />
-                  <span>
-                    নিকটতম মেয়াদ শেষ:{' '}
-                    <strong className="font-mono text-[#06231E] dark:text-[#FAF6F0]">
-                      {formatEnDateTime(new Date(soonestExpiry.expiresAtMs).toISOString())}
-                    </strong>
-                  </span>
+          {/* Left: Balance Ring + Primary Metric */}
+          <div className="flex flex-col sm:flex-row sm:items-center gap-5 sm:gap-6">
+            {/* Balance Ring */}
+            <div className="relative h-28 w-28 shrink-0 self-start sm:self-center">
+              <svg
+                viewBox="0 0 112 112"
+                className="h-full w-full -rotate-90"
+                aria-hidden="true"
+              >
+                <circle
+                  cx="56"
+                  cy="56"
+                  r={ringRadius}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="8"
+                  className="text-[#0E6B5C]/12 dark:text-[#FAF6F0]/12"
+                />
+                <circle
+                  cx="56"
+                  cy="56"
+                  r={ringRadius}
+                  fill="none"
+                  stroke={ringStrokeColor}
+                  strokeWidth="8"
+                  strokeLinecap="round"
+                  strokeDasharray={ringCircumference}
+                  strokeDashoffset={ringStrokeOffset}
+                  className="transition-all duration-500"
+                />
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                <span className="text-xl font-extrabold text-[#06231E] dark:text-[#FAF6F0] xona-digits tabular-nums leading-none">
+                  {formatBnNumber(ringPercent)}%
                 </span>
-              )}
+                <span className="mt-0.5 text-[10px] font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+                  অবশিষ্ট
+                </span>
+              </div>
+            </div>
 
-              {usageMetrics.estimatedCallsLeft !== null && usageMetrics.avgCallMinutes !== null ? (
-                <span className="inline-flex items-center gap-1.5">
-                  <PhoneCall className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={1.9} />
-                  <span>
-                    আনুমানিক কল:{' '}
-                    <strong className="font-mono text-[#06231E] dark:text-[#FAF6F0]">
-                      ~{formatEnNumber(usageMetrics.estimatedCallsLeft)}টি
-                    </strong>{' '}
-                    <span className="text-xs opacity-85">
-                      (আপনার গড় {formatEnNumber(usageMetrics.avgCallMinutes, 1)} মিনিট/কল হিসেবে)
+            <div className="space-y-2.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                <Wallet className="h-4 w-4 shrink-0" strokeWidth={1.9} />
+                <span>মিনিট ওয়ালেট</span>
+                {isTrialWallet && (
+                  <span className="rounded-full border border-[#E9A426]/45 bg-[#E9A426]/16 px-2.5 py-0.5 text-[11px] font-bold text-[#8F5F09] dark:text-[#F6CB73]">
+                    ট্রায়াল
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-baseline gap-2.5">
+                <span className="text-4xl sm:text-5xl font-extrabold tracking-tight text-[#06231E] dark:text-[#FAF6F0] xona-digits tabular-nums">
+                  {formatBnNumber(minutesBalance)}
+                </span>
+                <span className="font-serif-bn text-lg sm:text-2xl font-bold text-[#355952] dark:text-[#B9CFC9]">
+                  মিনিট অবশিষ্ট
+                </span>
+              </div>
+
+              {/* Honest Expiry + Estimated Calls Line */}
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs sm:text-sm text-[#355952] dark:text-[#B9CFC9]">
+                {soonestExpiry && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <Clock
+                      className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426] shrink-0"
+                      strokeWidth={1.9}
+                    />
+                    <span>
+                      মেয়াদ শেষ:{' '}
+                      <strong className="text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+                        {formatBnDateTime(new Date(soonestExpiry.expiresAtMs).toISOString())}
+                      </strong>
                     </span>
                   </span>
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 text-xs opacity-85">
-                  <PhoneCall className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={1.9} />
-                  <span>কল ডেটা তৈরি হলে গড় কলের হিসাব দেখা যাবে</span>
-                </span>
-              )}
+                )}
+
+                {usageMetrics.estimatedCallsLeft !== null &&
+                usageMetrics.avgCallMinutes !== null ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <PhoneCall
+                      className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426] shrink-0"
+                      strokeWidth={1.9}
+                    />
+                    <span className="tabular-nums">
+                      আনুমানিক কল:{' '}
+                      <strong className="text-[#06231E] dark:text-[#FAF6F0]">
+                        ~{formatBnNumber(usageMetrics.estimatedCallsLeft)}টি
+                      </strong>{' '}
+                      <span className="text-xs opacity-85">
+                        (গড় {formatBnNumber(usageMetrics.avgCallMinutes, 1)} মিনিট/কল)
+                      </span>
+                    </span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 text-xs opacity-85">
+                    <PhoneCall
+                      className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426] shrink-0"
+                      strokeWidth={1.9}
+                    />
+                    <span>কল ডেটা তৈরি হলে গড় কলের হিসাব দেখা যাবে</span>
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={scrollToPackages}
-              className="xona-btn-primary px-6 py-3 text-sm cursor-pointer"
-            >
-              <Sparkles className="h-4 w-4" strokeWidth={2} />
-              <span>মিনিট রিচার্জ করুন</span>
-            </button>
-          </div>
+          {/* Right: 3 Quick Action Buttons (Re-buy Same / Upgrade Bigger / Small Top-up) */}
+          {!loadingPlans && hasActivePlans ? (
+            <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-1 gap-2.5 shrink-0 lg:w-64">
+              {quickActions.rebuyPlan && (
+                <button
+                  type="button"
+                  onClick={() => openPlanPurchase(quickActions.rebuyPlan!)}
+                  className="xona-btn-primary px-4 py-2.5 text-xs sm:text-sm justify-between cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5 truncate">
+                    <RotateCw className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} />
+                    <span className="truncate">
+                      একই প্যাকেজ আবার ({quickActions.rebuyPlan.name})
+                    </span>
+                  </span>
+                  <ArrowUpRight className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} />
+                </button>
+              )}
+
+              {quickActions.upgradePlan && (
+                <button
+                  type="button"
+                  onClick={() => openPlanPurchase(quickActions.upgradePlan!)}
+                  className="xona-btn-secondary px-4 py-2.5 text-xs sm:text-sm justify-between cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5 truncate">
+                    <TrendingUp className="h-3.5 w-3.5 shrink-0 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={2.1} />
+                    <span className="truncate">
+                      বড় প্যাকেজে আপগ্রেড ({quickActions.upgradePlan.name})
+                    </span>
+                  </span>
+                  <ArrowUpRight className="h-3.5 w-3.5 shrink-0" strokeWidth={2.1} />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (quickActions.topupPlan) {
+                    openPlanPurchase(quickActions.topupPlan);
+                  } else {
+                    if (activeSubTab !== 'packages') setSubTab('packages');
+                    window.setTimeout(() => scrollToSection('xona-topup-packs'), 60);
+                  }
+                }}
+                className="inline-flex items-center justify-between gap-2 rounded-full border border-[#E9A426]/45 bg-[#E9A426]/12 px-4 py-2.5 text-xs sm:text-sm font-bold text-[#7A5105] dark:text-[#F6CB73] hover:bg-[#E9A426]/20 transition-colors cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-1.5 truncate">
+                  <Zap className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} />
+                  <span className="truncate">
+                    {quickActions.topupPlan
+                      ? `ছোট টপ-আপ (${formatBnNumber(
+                          computeTotalPlanMinutes(
+                            quickActions.topupPlan.minutes,
+                            quickActions.topupPlan.bonusMinutes,
+                          ),
+                        )} মিনিট)`
+                      : 'ছোট টপ-আপ প্যাক'}
+                  </span>
+                </span>
+                <ArrowUpRight className="h-3.5 w-3.5 shrink-0" strokeWidth={2.1} />
+              </button>
+            </div>
+          ) : (
+            !loadingPlans && (
+              <div className="rounded-2xl border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 bg-[#0E6B5C]/[0.06] dark:bg-[#06231E]/65 px-4 py-3 text-xs text-[#355952] dark:text-[#B9CFC9] max-w-xs shrink-0">
+                বর্তমানে কোনো পেইড প্যাকেজ সক্রিয় নেই — নতুন প্যাকেজ প্রকাশ হলে এখান থেকেই রিচার্জ
+                করা যাবে।
+              </div>
+            )
+          )}
         </div>
 
         {/* Low / Zero Balance Alert inside Wallet Vessel */}
         {isZeroBalance && (
-          <div className="relative z-10 mt-6 rounded-2xl border border-[#E4572E]/40 bg-[#E4572E]/12 px-4 py-3.5 flex items-start gap-3 text-xs sm:text-sm text-[#8F2407] dark:text-[#FCA58B]">
-            <ShieldAlert className="h-5 w-5 shrink-0 text-[#E4572E] mt-0.5" strokeWidth={2} />
-            <div className="space-y-0.5">
-              <p className="font-bold">মিনিট শেষ — AI কল সেবা পজ আছে</p>
-              <p className="opacity-90">
-                নতুন ইনকামিং বা আউটবাউন্ড AI কল চালু রাখতে নিচের যেকোনো মিনিট প্যাক রিচার্জ করুন।
-              </p>
+          <div className="relative z-10 mt-6 rounded-2xl border border-[#E4572E]/40 bg-[#E4572E]/12 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-[#8F2407] dark:text-[#FCA58B]">
+            <div className="flex items-start gap-3">
+              <ShieldAlert className="h-5 w-5 shrink-0 text-[#E4572E] mt-0.5" strokeWidth={2} />
+              <div className="space-y-0.5">
+                <p className="font-bold">মিনিট শেষ — AI কল সেবা বন্ধ আছে</p>
+                <p className="opacity-90">
+                  {!loadingPlans && !hasActivePlans
+                    ? 'এই মুহূর্তে কোনো সক্রিয় মিনিট প্যাকেজ নেই। সাপোর্টের সাথে যোগাযোগ করে ম্যানুয়ালি মিনিট যোগ করতে পারেন অথবা নতুন প্যাকেজ যুক্ত হওয়ার অপেক্ষা করুন।'
+                    : 'কল পুনরায় চালু করতে ওপরের বাটন থেকে একই প্যাকেজ আবার কিনুন, বড় প্যাকেজে আপগ্রেড করুন অথবা ছোট টপ-আপ প্যাক নিন।'}
+                </p>
+              </div>
             </div>
+            {autoRechargeEnabled && preferredAutoRechargePlan && (
+              <button
+                type="button"
+                onClick={() => openPlanPurchase(preferredAutoRechargePlan)}
+                className="xona-btn-primary px-4 py-2 text-xs whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Zap className="h-3.5 w-3.5" strokeWidth={2.2} />
+                <span>
+                  এক-ট্যাপ রিচার্জ: {preferredAutoRechargePlan.name} (
+                  {formatBnBdt(preferredAutoRechargePlan.priceBdt)})
+                </span>
+              </button>
+            )}
           </div>
         )}
 
         {isLowBalance && (
-          <div className="relative z-10 mt-6 rounded-2xl border border-[#E9A426]/45 bg-[#E9A426]/14 px-4 py-3.5 flex items-start gap-3 text-xs sm:text-sm text-[#704A03] dark:text-[#FBE2A8]">
-            <AlertTriangle className="h-5 w-5 shrink-0 text-[#D99117] dark:text-[#E9A426] mt-0.5" strokeWidth={2} />
-            <div className="space-y-0.5">
-              <p className="font-bold">মিনিট ব্যালান্স কম ({formatEnNumber(minutesBalance)} মিনিট বাকি)</p>
-              <p className="opacity-90">
-                ব্যালান্স শূন্য হলে AI কল বন্ধ হয়ে যাবে। কল নিরবচ্ছিন্ন রাখতে আগেই রিচার্জ করে রাখুন।
-              </p>
+          <div className="relative z-10 mt-6 rounded-2xl border border-[#E9A426]/45 bg-[#E9A426]/14 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-[#704A03] dark:text-[#FBE2A8]">
+            <div className="flex items-start gap-3">
+              <AlertTriangle
+                className="h-5 w-5 shrink-0 text-[#D99117] dark:text-[#E9A426] mt-0.5"
+                strokeWidth={2}
+              />
+              <div className="space-y-0.5">
+                <p className="font-bold xona-digits tabular-nums">
+                  মিনিট ব্যালান্স কম ({formatBnNumber(minutesBalance)} মিনিট বাকি)
+                </p>
+                <p className="opacity-90">
+                  {!loadingPlans && !hasActivePlans
+                    ? 'ব্যালান্স শূন্য হলে AI কল বন্ধ হয়ে যাবে। এখনো কোনো অনলাইন প্যাকেজ চালু না থাকায় প্রয়োজনে সাপোর্টে যোগাযোগ করুন।'
+                    : autoRechargeEnabled && preferredAutoRechargePlan
+                      ? `আপনার নির্ধারিত সতর্ক সীমা (${formatBnNumber(activeThreshold)} মিনিট) ছুঁয়েছে — এক ট্যাপে পছন্দের প্যাকেজ রিচার্জ করুন।`
+                      : 'কল নিরবচ্ছিন্ন রাখতে এখনই একই প্যাকেজ আবার কিনুন, বড় প্যাকেজে আপগ্রেড করুন অথবা ছোট টপ-আপ নিন।'}
+                </p>
+              </div>
             </div>
+            {autoRechargeEnabled && preferredAutoRechargePlan && (
+              <button
+                type="button"
+                onClick={() => openPlanPurchase(preferredAutoRechargePlan)}
+                className="xona-btn-primary px-4 py-2 text-xs whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Zap className="h-3.5 w-3.5" strokeWidth={2.2} />
+                <span>
+                  এক-ট্যাপ রিচার্জ: {preferredAutoRechargePlan.name} (
+                  {formatBnBdt(preferredAutoRechargePlan.priceBdt)})
+                </span>
+              </button>
+            )}
           </div>
         )}
       </section>
 
-      {/* 2. RECHARGE PACKAGES */}
-      <section id="xona-recharge-packs" className="space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
-          <div>
-            <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-              PayVerify অনলাইন রিচার্জ
-            </p>
-            <h2 className="mt-0.5 font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              মিনিট প্যাকেজসমূহ
-            </h2>
+      {/* URL-BACKED BILLING SUB-TABS */}
+      <nav
+        aria-label="বিলিং সেকশন"
+        className="flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/12"
+      >
+        {(
+          [
+            {
+              id: 'packages' as const,
+              label: 'প্যাকেজ ও রিচার্জ',
+              count: plans.length,
+              icon: CreditCard,
+            },
+            {
+              id: 'ledger' as const,
+              label: 'ব্যবহারের লেজার',
+              count: ledgerEntries.length,
+              icon: History,
+            },
+            {
+              id: 'orders' as const,
+              label: 'অর্ডার ও ইনভয়েস',
+              count: orders.length,
+              icon: Receipt,
+            },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = activeSubTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSubTab(tab.id)}
+              className={`inline-flex items-center gap-2 whitespace-nowrap px-4 py-2.5 text-xs sm:text-sm font-semibold border-b-2 transition-colors cursor-pointer ${
+                active
+                  ? 'border-[#0E6B5C] dark:border-[#E9A426] text-[#0E6B5C] dark:text-[#E9A426]'
+                  : 'border-transparent text-[#4C7169] dark:text-[#B9CFC9] hover:text-[#06231E] dark:hover:text-[#FAF6F0]'
+              }`}
+            >
+              <Icon className="h-4 w-4 shrink-0" strokeWidth={2} />
+              <span>{tab.label}</span>
+              <span className="xona-digits text-[11px] opacity-75">
+                ({formatBnNumber(tab.count)})
+              </span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Plans Fetch Error Notice (honest Bangla reason if rules/network denied) */}
+      {plansError && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-4 py-3.5 flex items-start gap-3 text-xs sm:text-sm text-[#8F2407] dark:text-[#FCA58B]"
+        >
+          <ShieldAlert className="h-5 w-5 shrink-0 text-[#E4572E] mt-0.5" strokeWidth={2} />
+          <p>{plansError}</p>
+        </div>
+      )}
+
+      {/* SUB-TAB 1: PACKAGES + TOP-UPS + AUTO-RECHARGE */}
+      {activeSubTab === 'packages' && (
+        <div className="space-y-8">
+          <section id="xona-recharge-packs" className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+              <div>
+                <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                  PayVerify তাৎক্ষণিক ওয়ালেট ক্রেডিট
+                </p>
+                <h2 className="mt-0.5 font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  মিনিট প্যাকেজসমূহ
+                </h2>
+              </div>
+              {!loadingPaymentSettings && paymentSettings && !paymentSettings.payVerifyEnabled && (
+                <span className="text-xs font-semibold text-[#D99117] dark:text-[#E9A426]">
+                  অনলাইন গেটওয়ে সাময়িক বন্ধ (অর্ডার তৈরি করে ম্যানুয়াল সাপোর্টে নেওয়া যাবে)
+                </span>
+              )}
+            </div>
+
+            {loadingPlans ? (
+              <div className="xona-glass p-10 flex flex-col items-center justify-center gap-3 text-center">
+                <Loader2
+                  className="h-7 w-7 animate-spin text-[#0E6B5C] dark:text-[#E9A426]"
+                  strokeWidth={2}
+                />
+                <p className="text-sm font-semibold text-[#355952] dark:text-[#B9CFC9]">
+                  মিনিট প্যাকেজ লোড হচ্ছে...
+                </p>
+              </div>
+            ) : mainPackages.length === 0 && topupPacks.length === 0 ? (
+              <div className="xona-glass p-10 text-center space-y-2.5">
+                <CreditCard
+                  className="mx-auto h-9 w-9 text-[#0E6B5C]/45 dark:text-[#E9A426]/65"
+                  strokeWidth={1.6}
+                />
+                <h3 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  কোনো সক্রিয় মিনিট প্যাকেজ নেই
+                </h3>
+                <p className="text-sm text-[#4C7169] dark:text-[#B9CFC9] max-w-md mx-auto">
+                  এই মুহূর্তে অনলাইন রিচার্জের জন্য কোনো প্যাকেজ চালু করা হয়নি। সুপার অ্যাডমিন নতুন
+                  প্যাকেজ সক্রিয় করলে এখান থেকেই সরাসরি কিনতে পারবেন।
+                </p>
+              </div>
+            ) : (
+          mainPackages.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+              {mainPackages.map((plan) => (
+                <PlanPricingCard
+                  key={plan.id}
+                  plan={plan}
+                  mode="merchant"
+                  variant="package"
+                  onSelect={() => openPlanPurchase(plan)}
+                />
+              ))}
+            </div>
+          )
+        )}
+      </section>
+
+      {/* 3. TOP-UP PACKS ROW + AUTO-RECHARGE TOGGLE */}
+      <section id="xona-topup-packs" className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Top-up packs row (7 cols when topups exist, or clean quick-topup strip) */}
+        <div className="lg:col-span-7 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                তাৎক্ষণিক অতিরিক্ত মিনিট
+              </p>
+              <h2 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                ছোট টপ-আপ প্যাক
+              </h2>
+            </div>
+            <Zap className="h-5 w-5 text-[#E9A426] shrink-0" strokeWidth={2} />
           </div>
-          {!loadingPaymentSettings && paymentSettings && !paymentSettings.payVerifyEnabled && (
-            <span className="text-xs font-semibold text-[#D99117] dark:text-[#E9A426]">
-              অনলাইন গেটওয়ে সাময়িক বন্ধ (অর্ডার তৈরি করে ম্যানুয়াল সাপোর্টে নেওয়া যাবে)
-            </span>
+
+          {topupPacks.length > 0 ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {topupPacks.map((pack) => (
+                <PlanPricingCard
+                  key={pack.id}
+                  plan={pack}
+                  mode="merchant"
+                  variant="topup"
+                  onSelect={() => openPlanPurchase(pack)}
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="xona-glass p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  আলাদা টপ-আপ প্যাক এখনো যোগ করা হয়নি
+                </p>
+                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
+                  দ্রুত মিনিট বাড়াতে ওপরের যেকোনো মূল প্যাকেজ কিনলেই মিনিট সরাসরি আপনার ওয়ালেটে যোগ
+                  হবে।
+                </p>
+              </div>
+              {quickActions.rebuyPlan && (
+                <button
+                  type="button"
+                  onClick={() => openPlanPurchase(quickActions.rebuyPlan!)}
+                  className="xona-btn-secondary px-4 py-2 text-xs whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <span>{quickActions.rebuyPlan.name} কিনুন</span>
+                  <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
+                </button>
+              )}
+            </div>
           )}
         </div>
 
-        {loadingPlans ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            <div className="h-52 rounded-[20px] bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
-            <div className="h-52 rounded-[20px] bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
-            <div className="h-52 rounded-[20px] bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+        {/* Auto-Recharge Preference Card (5 cols) */}
+        <div className="lg:col-span-5 xona-glass p-5 sm:p-6 space-y-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                নিরবচ্ছিন্ন কল সুরক্ষা
+              </p>
+              <h2 className="mt-0.5 font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                অটো-রিচার্জ রিমাইন্ডার ও শর্টকাট
+              </h2>
+            </div>
+
+            <label className="relative inline-flex items-center cursor-pointer shrink-0 mt-1">
+              <input
+                type="checkbox"
+                disabled={!isOwner || savingAutoRecharge}
+                checked={autoRechargeEnabled}
+                onChange={(e) => {
+                  const nextEnabled = e.target.checked;
+                  setAutoRechargeEnabled(nextEnabled);
+                  void handlePersistAutoRecharge({
+                    enabled: nextEnabled,
+                    threshold: autoRechargeThreshold,
+                    planId: autoRechargePlanId,
+                  });
+                }}
+                aria-label="অটো-রিচার্জ সক্রিয় করুন"
+                className="sr-only peer"
+              />
+              <div className="w-11 h-6 rounded-full bg-[#0E6B5C]/20 dark:bg-[#FAF6F0]/18 peer-checked:bg-[#0E6B5C] dark:peer-checked:bg-[#E9A426] transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-5" />
+            </label>
           </div>
-        ) : plans.length === 0 ? (
-          <div className="xona-glass p-10 text-center space-y-2.5">
-            <CreditCard
-              className="mx-auto h-9 w-9 text-[#0E6B5C]/45 dark:text-[#E9A426]/65"
-              strokeWidth={1.6}
-            />
-            <h3 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              প্যাকেজ শীঘ্রই আসছে
-            </h3>
-            <p className="text-sm text-[#4C7169] dark:text-[#B9CFC9] max-w-md mx-auto">
-              এই মুহূর্তে কোনো সক্রিয় মিনিট প্যাকেজ প্রকাশিত হয়নি। নতুন প্যাকেজ যুক্ত হলে এখানে সরাসরি দেখাবে।
+
+          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
+            মিনিট নির্ধারিত সীমার নিচে নামলেই আপনার পছন্দের প্যাকেজটি এক-ট্যাপ PayVerify রিচার্জের
+            জন্য প্রস্তুত দেখাবে। কোনো অনুমতি ছাড়া স্বয়ংক্রিয় টাকা কাটা হয় না।
+          </p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div>
+              <label
+                htmlFor="auto-recharge-threshold"
+                className="block text-[11px] font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1"
+              >
+                সতর্ক সীমা (মিনিট)
+              </label>
+              <select
+                id="auto-recharge-threshold"
+                disabled={!isOwner || savingAutoRecharge}
+                value={autoRechargeThreshold}
+                onChange={(e) => {
+                  const nextThreshold = Number(e.target.value) || LOW_BALANCE_THRESHOLD_MINUTES;
+                  setAutoRechargeThreshold(nextThreshold);
+                  void handlePersistAutoRecharge({
+                    enabled: autoRechargeEnabled,
+                    threshold: nextThreshold,
+                    planId: autoRechargePlanId,
+                  });
+                }}
+                className="xona-input text-xs py-2"
+              >
+                {AUTO_RECHARGE_THRESHOLDS.map((mins) => (
+                  <option key={mins} value={mins}>
+                    {formatBnNumber(mins)} মিনিটের নিচে
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="auto-recharge-plan"
+                className="block text-[11px] font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1"
+              >
+                পছন্দের প্যাকেজ
+              </label>
+              <select
+                id="auto-recharge-plan"
+                disabled={!isOwner || savingAutoRecharge || plans.length === 0}
+                value={autoRechargePlanId || quickActions.rebuyPlan?.planId || ''}
+                onChange={(e) => {
+                  const nextPlanId = e.target.value;
+                  setAutoRechargePlanId(nextPlanId);
+                  void handlePersistAutoRecharge({
+                    enabled: autoRechargeEnabled,
+                    threshold: autoRechargeThreshold,
+                    planId: nextPlanId,
+                  });
+                }}
+                className="xona-input text-xs py-2"
+              >
+                {plans.length === 0 ? (
+                  <option value="">কোনো প্যাকেজ নেই</option>
+                ) : (
+                  plans.map((p) => (
+                    <option key={p.id} value={p.planId}>
+                      {p.name} ({formatBnBdt(p.priceBdt)})
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+          </div>
+
+          {!isOwner && (
+            <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+              কেবল ব্যবসার মালিক অটো-রিচার্জ পছন্দ পরিবর্তন করতে পারবেন।
             </p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {plans.map((plan) => {
-              const totalMins = computeTotalPlanMinutes(plan.minutes, plan.bonusMinutes);
-              const rate = computePlanPerMinuteRate(plan.minutes, plan.bonusMinutes, plan.priceBdt);
-              const isHighlighted = Boolean(plan.badgeText?.trim());
-
-              return (
-                <article
-                  key={plan.planId}
-                  className={`p-6 flex flex-col justify-between xona-card-lift ${
-                    isHighlighted ? 'xona-glass-elevated' : 'xona-glass'
-                  }`}
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-2 min-h-[20px]">
-                      {plan.badgeText ? (
-                        <span className="text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426]">
-                          {plan.badgeText}
-                        </span>
-                      ) : (
-                        <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                          মিনিট প্যাক
-                        </span>
-                      )}
-                      <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                        {formatValidityLabel(plan.validityDays)}
-                      </span>
-                    </div>
-
-                    <h3 className="mt-2 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                      {plan.name}
-                    </h3>
-
-                    <div className="mt-4 flex items-baseline justify-between gap-2">
-                      <p className="font-mono text-3xl font-extrabold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
-                        {formatBdt(plan.priceBdt)}
-                      </p>
-                      <p className="font-mono text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] tabular-nums">
-                        {formatPerMinuteRate(rate)}
-                      </p>
-                    </div>
-
-                    <div className="mt-4 pt-4 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 space-y-1.5 text-xs text-[#355952] dark:text-[#B9CFC9] tabular-nums">
-                      <div className="flex items-center justify-between">
-                        <span>মূল মিনিট</span>
-                        <span className="font-mono font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                          {formatEnNumber(plan.minutes)} মিনিট
-                        </span>
-                      </div>
-                      {plan.bonusMinutes > 0 && (
-                        <div className="flex items-center justify-between text-[#0E6B5C] dark:text-[#E9A426]">
-                          <span>বোনাস মিনিট</span>
-                          <span className="font-mono font-bold">
-                            +{formatEnNumber(plan.bonusMinutes)} মিনিট
-                          </span>
-                        </div>
-                      )}
-                      <div className="flex items-center justify-between pt-1 font-semibold text-[#06231E] dark:text-[#FAF6F0]">
-                        <span>মোট পাবেন</span>
-                        <span className="font-mono">{formatEnNumber(totalMins)} মিনিট</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCreateOrderError(null);
-                      setConfirmPlan(plan);
-                    }}
-                    className="xona-btn-primary mt-6 w-full py-3 text-sm cursor-pointer"
-                  >
-                    <span>কিনুন</span>
-                    <ArrowUpRight className="h-4 w-4" strokeWidth={2.2} />
-                  </button>
-                </article>
-              );
-            })}
-          </div>
-        )}
+          )}
+          {autoRechargeError && (
+            <p className="text-xs text-[#E4572E]" role="alert">
+              {autoRechargeError}
+            </p>
+          )}
+          {autoRechargeSaved && (
+            <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#2FBF71]">
+              <Check className="h-3.5 w-3.5" strokeWidth={2.2} />
+              <span>অটো-রিচার্জ পছন্দ সংরক্ষিত হয়েছে।</span>
+            </p>
+          )}
+        </div>
       </section>
+        </div>
+      )}
 
-      {/* 3. USAGE RIVER + RECHARGE HISTORY */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Real Usage River (6 cols) */}
-        <section className="lg:col-span-6 xona-glass p-6 space-y-5">
-          <div className="flex items-start justify-between gap-3 pb-4 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
+      {/* SUB-TAB 2: UNIFIED USAGE LEDGER (Credits + Trial + Call Deductions) */}
+      {activeSubTab === 'ledger' && (
+        <section className="xona-glass p-5 sm:p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
             <div>
               <h2 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                মিনিট খরচের হিসাব
+                মিনিট ব্যবহারের লেজার
               </h2>
               <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] mt-0.5">
-                আপনার আসল কলের ওপর ভিত্তি করে (সর্বশেষ ১০টি কল)
+                রিচার্জ ক্রেডিট, ট্রায়াল মিনিট ও প্রতিটি কলের আসল মিনিট খরচের কালানুক্রমিক হিসাব
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigateTab('call-history')}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer shrink-0"
-            >
-              <span>কল হিস্ট্রি</span>
-              <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={filteredLedgerEntries.length === 0}
+                onClick={handleDownloadLedgerCsv}
+                title={
+                  filteredLedgerEntries.length === 0
+                    ? 'কোনো লেজার এন্ট্রি না থাকায় ডাউনলোড বন্ধ আছে'
+                    : 'লেজার CSV ডাউনলোড করুন'
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#0E6B5C]/24 dark:border-[#FAF6F0]/18 px-3 py-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#FAF6F0] hover:border-[#E9A426] transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <Download className="h-3.5 w-3.5" strokeWidth={2} />
+                <span>CSV ডাউনলোড</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('call-history')}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+              >
+                <span>কল হিস্ট্রি</span>
+                <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
+              </button>
+            </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="rounded-2xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/60 p-4">
-              <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">আজকের খরচ</p>
-              <p className="mt-1 font-mono text-2xl font-extrabold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
-                {formatEnNumber(usageMetrics.todayMinutes, usageMetrics.todayMinutes % 1 === 0 ? 0 : 1)}{' '}
-                <span className="text-xs font-normal text-[#4C7169] dark:text-[#B9CFC9]">মিনিট</span>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="rounded-2xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/60 p-3.5">
+              <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">আজকের খরচ</p>
+              <p className="mt-1 text-xl sm:text-2xl font-extrabold text-[#06231E] dark:text-[#FAF6F0] xona-digits tabular-nums">
+                {formatBnNumber(
+                  usageMetrics.todayMinutes,
+                  usageMetrics.todayMinutes % 1 === 0 ? 0 : 1,
+                )}{' '}
+                <span className="text-xs font-normal text-[#4C7169] dark:text-[#B9CFC9]">
+                  মিনিট
+                </span>
               </p>
             </div>
-            <div className="rounded-2xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/60 p-4">
-              <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">এই মাসের খরচ</p>
-              <p className="mt-1 font-mono text-2xl font-extrabold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
-                {formatEnNumber(usageMetrics.monthMinutes, usageMetrics.monthMinutes % 1 === 0 ? 0 : 1)}{' '}
-                <span className="text-xs font-normal text-[#4C7169] dark:text-[#B9CFC9]">মিনিট</span>
+            <div className="rounded-2xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/60 p-3.5">
+              <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">এই মাসের খরচ</p>
+              <p className="mt-1 text-xl sm:text-2xl font-extrabold text-[#06231E] dark:text-[#FAF6F0] xona-digits tabular-nums">
+                {formatBnNumber(
+                  usageMetrics.monthMinutes,
+                  usageMetrics.monthMinutes % 1 === 0 ? 0 : 1,
+                )}{' '}
+                <span className="text-xs font-normal text-[#4C7169] dark:text-[#B9CFC9]">
+                  মিনিট
+                </span>
+              </p>
+            </div>
+            <div className="rounded-2xl border border-[#2FBF71]/25 bg-[#2FBF71]/[0.06] p-3.5">
+              <p className="text-[11px] text-[#1D7747] dark:text-[#7CE8AD]">মোট ক্রেডিট</p>
+              <p className="mt-1 text-xl sm:text-2xl font-extrabold text-[#16653A] dark:text-[#7CE8AD] xona-digits tabular-nums">
+                +{formatBnNumber(
+                  ledgerTotals.totalCredited,
+                  ledgerTotals.totalCredited % 1 === 0 ? 0 : 1,
+                )}{' '}
+                <span className="text-xs font-normal">মিনিট</span>
+              </p>
+            </div>
+            <div className="rounded-2xl border border-[#E9A426]/30 bg-[#E9A426]/[0.07] p-3.5">
+              <p className="text-[11px] text-[#7D5306] dark:text-[#F6CB73]">মোট কল খরচ</p>
+              <p className="mt-1 text-xl sm:text-2xl font-extrabold text-[#7D5306] dark:text-[#F6CB73] xona-digits tabular-nums">
+                -{formatBnNumber(
+                  ledgerTotals.totalUsed,
+                  ledgerTotals.totalUsed % 1 === 0 ? 0 : 1,
+                )}{' '}
+                <span className="text-xs font-normal">মিনিট</span>
               </p>
             </div>
           </div>
 
-          {loadingCalls ? (
-            <div className="space-y-2.5">
-              <div className="h-12 rounded-xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
-              <div className="h-12 rounded-xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { id: 'all' as const, label: 'সব এন্ট্রি' },
+                { id: 'credit' as const, label: 'ক্রেডিট (+)' },
+                { id: 'debit' as const, label: 'কল খরচ (-)' },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setLedgerFilter(f.id)}
+                className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  ledgerFilter === f.id
+                    ? 'bg-[#0E6B5C] text-[#FAF6F0] dark:bg-[#E9A426] dark:text-[#06231E]'
+                    : 'border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9] hover:border-[#0E6B5C]'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+
+          {loadingCalls || loadingOrders ? (
+            <div className="py-10 flex flex-col items-center justify-center gap-2.5 text-center">
+              <Loader2
+                className="h-6 w-6 animate-spin text-[#0E6B5C] dark:text-[#E9A426]"
+                strokeWidth={2}
+              />
+              <p className="text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+                লেজার তথ্য লোড হচ্ছে...
+              </p>
             </div>
-          ) : usageMetrics.recentCalls.length === 0 ? (
-            <div className="py-8 text-center space-y-2">
+          ) : filteredLedgerEntries.length === 0 ? (
+            <div className="py-10 text-center space-y-2">
               <PhoneCall
                 className="mx-auto h-7 w-7 text-[#0E6B5C]/40 dark:text-[#B9CFC9]/40"
                 strokeWidth={1.6}
               />
-              <p className="text-sm text-[#4C7169] dark:text-[#B9CFC9]">
-                এখনো কোনো কল রেকর্ড তৈরি হয়নি।
+              <p className="text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                এই ফিল্টারে এখনো কোনো লেজার এন্ট্রি নেই
+              </p>
+              <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                কল চালু হলে বা মিনিট রিচার্জ করলে এখানে প্রতি মিনিটের পূর্ণ হিসাব দেখা যাবে।
               </p>
             </div>
           ) : (
             <div className="divide-y divide-[#0E6B5C]/10 dark:divide-[#FAF6F0]/10">
-              {usageMetrics.recentCalls.map(({ call, minutesCharged }) => {
-                const isOutbound = call.direction === 'outbound';
-                const label =
-                  call.customerName?.trim() ||
-                  call.customerPhone?.trim() ||
-                  (call.source === 'widget' ? 'ওয়েবসাইট ভিজিটর' : 'কাস্টমার কল');
+              {filteredLedgerEntries.map((entry) => {
+                const isCredit = entry.direction === 'credit';
                 return (
                   <div
-                    key={call.id}
+                    key={entry.id}
                     className="py-3 flex items-center justify-between gap-3 text-sm"
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#0E6B5C]/10 dark:bg-[#0E6B5C]/35 text-[#0E6B5C] dark:text-[#E9A426]">
-                        {isOutbound ? (
+                      <div
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
+                          entry.kind === 'credit_trial'
+                            ? 'bg-[#E9A426]/18 text-[#8F5F09] dark:text-[#F6CB73]'
+                            : isCredit
+                              ? 'bg-[#2FBF71]/16 text-[#1D884F] dark:text-[#6EE7C8]'
+                              : 'bg-[#0E6B5C]/10 dark:bg-[#0E6B5C]/35 text-[#0E6B5C] dark:text-[#E9A426]'
+                        }`}
+                      >
+                        {entry.kind === 'credit_trial' ? (
+                          <Sparkles className="h-4 w-4" strokeWidth={2} />
+                        ) : isCredit ? (
+                          <ArrowDownLeft className="h-4 w-4" strokeWidth={2.2} />
+                        ) : entry.subtitle.startsWith('আউটবাউন্ড') ? (
                           <PhoneOutgoing className="h-3.5 w-3.5" strokeWidth={2} />
                         ) : (
                           <PhoneIncoming className="h-3.5 w-3.5" strokeWidth={2} />
@@ -939,21 +1538,34 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
                       </div>
                       <div className="min-w-0">
                         <p className="font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
-                          {label}
+                          {entry.title}
                         </p>
-                        <p className="font-mono text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
-                          {formatEnDateTime(call.startedAt ?? call.endedAt)}
+                        <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits truncate">
+                          {entry.subtitle} · {formatBnDateTime(entry.timestampRaw)}
                         </p>
                       </div>
                     </div>
 
-                    <div className="text-right shrink-0 font-mono tabular-nums">
-                      <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                        -{formatEnNumber(minutesCharged, minutesCharged % 1 === 0 ? 0 : 1)} মিনিট
+                    <div className="text-right shrink-0 xona-digits tabular-nums">
+                      <p
+                        className={`text-xs sm:text-sm font-extrabold ${
+                          isCredit
+                            ? 'text-[#1D884F] dark:text-[#6EE7C8]'
+                            : 'text-[#06231E] dark:text-[#FAF6F0]'
+                        }`}
+                      >
+                        {isCredit ? '+' : '-'}
+                        {formatBnNumber(
+                          Math.abs(entry.minutesDelta),
+                          Math.abs(entry.minutesDelta) % 1 === 0 ? 0 : 1,
+                        )}{' '}
+                        মিনিট
                       </p>
-                      <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
-                        {formatEnNumber(Math.max(0, Math.round(call.durationSeconds || 0)))}s
-                      </p>
+                      {entry.amountBdt !== null && entry.amountBdt > 0 && (
+                        <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                          {formatBnBdt(entry.amountBdt)}
+                        </p>
+                      )}
                     </div>
                   </div>
                 );
@@ -961,35 +1573,56 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
             </div>
           )}
         </section>
+      )}
 
-        {/* Recharge Orders & Receipts (6 cols) */}
-        <section className="lg:col-span-6 xona-glass p-6 space-y-5">
+      {/* SUB-TAB 3: RECHARGE ORDERS & INVOICES */}
+      {activeSubTab === 'orders' && (
+        <section className="xona-glass p-5 sm:p-6 space-y-5">
           <div className="flex items-start justify-between gap-3 pb-4 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
             <div>
               <h2 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                রিচার্জ অর্ডার ও রসিদ
+                রিচার্জ অর্ডার ও ইনভয়েস
               </h2>
               <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] mt-0.5">
-                আপনার প্রতিটি রিচার্জ অর্ডারের লাইভ অবস্থা
+                আপনার প্রতিটি PayVerify রিচার্জ অর্ডারের লাইভ অবস্থা ও ইনভয়েস ডাউনলোড
               </p>
             </div>
-            <History className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426] shrink-0" strokeWidth={1.8} />
+            <Receipt className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426] shrink-0" strokeWidth={1.8} />
           </div>
 
           {loadingOrders ? (
-            <div className="space-y-2.5">
-              <div className="h-16 rounded-xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
-              <div className="h-16 rounded-xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+            <div className="py-10 flex flex-col items-center justify-center gap-2.5 text-center">
+              <Loader2
+                className="h-6 w-6 animate-spin text-[#0E6B5C] dark:text-[#E9A426]"
+                strokeWidth={2}
+              />
+              <p className="text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+                অর্ডার তালিকা লোড হচ্ছে...
+              </p>
             </div>
           ) : orders.length === 0 ? (
-            <div className="py-8 text-center space-y-2">
+            <div className="py-10 text-center space-y-3">
               <Receipt
-                className="mx-auto h-7 w-7 text-[#0E6B5C]/40 dark:text-[#B9CFC9]/40"
+                className="mx-auto h-8 w-8 text-[#0E6B5C]/40 dark:text-[#B9CFC9]/40"
                 strokeWidth={1.6}
               />
-              <p className="text-sm text-[#4C7169] dark:text-[#B9CFC9]">
-                এখনো কোনো রিচার্জ অর্ডার নেই। ওপরে থেকে একটি প্যাকেজ বেছে নিন।
+              <p className="text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                এখনো কোনো রিচার্জ অর্ডার নেই
               </p>
+              <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                {hasActivePlans
+                  ? 'প্যাকেজ ও রিচার্জ ট্যাব থেকে যেকোনো প্যাকেজ বেছে নিলে এখানে অর্ডার ও ইনভয়েস জমা হবে।'
+                  : 'সুপার অ্যাডমিন প্যাকেজ প্রকাশ করলে এখান থেকে অর্ডার ও ইনভয়েস দেখতে পারবেন।'}
+              </p>
+              {hasActivePlans && (
+                <button
+                  type="button"
+                  onClick={() => setSubTab('packages')}
+                  className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
+                >
+                  প্যাকেজ দেখুন
+                </button>
+              )}
             </div>
           ) : (
             <div className="space-y-3">
@@ -1018,17 +1651,18 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
                           <span aria-hidden="true">·</span>
                           <span className={`font-semibold ${statusColor}`}>{meta.label}</span>
                         </div>
-                        <p className="mt-0.5 font-semibold text-sm text-[#06231E] dark:text-[#FAF6F0] truncate">
-                          {ord.planSnapshot.name} ({formatEnNumber(ord.planSnapshot.totalMinutes)} মিনিট)
+                        <p className="mt-0.5 font-semibold text-sm text-[#06231E] dark:text-[#FAF6F0] truncate xona-digits tabular-nums">
+                          {ord.planSnapshot.name} ({formatBnNumber(ord.planSnapshot.totalMinutes)}{' '}
+                          মিনিট)
                         </p>
                       </div>
 
-                      <div className="text-right shrink-0 font-mono tabular-nums">
+                      <div className="text-right shrink-0 xona-digits tabular-nums">
                         <p className="text-base font-extrabold text-[#06231E] dark:text-[#FAF6F0]">
-                          {formatBdt(ord.amountBdt)}
+                          {formatBnBdt(ord.amountBdt)}
                         </p>
                         <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
-                          {formatEnDateTime(ord.createdAt)}
+                          {formatBnDateTime(ord.createdAt)}
                         </p>
                       </div>
                     </div>
@@ -1042,7 +1676,10 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
                         )}
                         {ord.expiresAt && (
                           <p>
-                            মেয়াদ শেষ: <span className="font-mono">{formatEnDateTime(ord.expiresAt)}</span>
+                            মেয়াদ শেষ:{' '}
+                            <span className="xona-digits tabular-nums">
+                              {formatBnDateTime(ord.expiresAt)}
+                            </span>
                           </p>
                         )}
                         {ord.manualNote && <p>নোট: {ord.manualNote}</p>}
@@ -1062,14 +1699,24 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
                       )}
 
                       {meta.isCredited && (
-                        <button
-                          type="button"
-                          onClick={() => setReceiptOrder(ord)}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-[#0E6B5C]/24 dark:border-[#FAF6F0]/18 px-3 py-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#FAF6F0] hover:border-[#E9A426] transition-colors cursor-pointer"
-                        >
-                          <Receipt className="h-3.5 w-3.5" strokeWidth={1.9} />
-                          <span>রসিদ দেখুন</span>
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => downloadOrderInvoiceHtml(ord, tenant)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#0E6B5C]/24 dark:border-[#FAF6F0]/18 px-3 py-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#FAF6F0] hover:border-[#E9A426] transition-colors cursor-pointer"
+                          >
+                            <Download className="h-3.5 w-3.5" strokeWidth={1.9} />
+                            <span>ইনভয়েস ডাউনলোড</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setReceiptOrder(ord)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#0E6B5C] text-[#FAF6F0] px-3 py-1.5 text-xs font-semibold hover:brightness-110 transition-all cursor-pointer"
+                          >
+                            <Receipt className="h-3.5 w-3.5 text-[#E9A426]" strokeWidth={1.9} />
+                            <span>রসিদ দেখুন</span>
+                          </button>
+                        </>
                       )}
                     </div>
                   </article>
@@ -1078,7 +1725,7 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
             </div>
           )}
         </section>
-      </div>
+      )}
 
       {/* CONFIRM SHEET (Step 1 of Buy Flow -> creates XN-xxxxxx order BEFORE opening payment) */}
       {confirmPlan && (
@@ -1113,32 +1760,35 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
             <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.05] dark:bg-[#06231E]/65 p-4 space-y-2.5 text-sm">
               <div className="flex items-center justify-between">
                 <span className="text-[#4C7169] dark:text-[#B9CFC9]">মূল মিনিট</span>
-                <span className="font-mono font-bold tabular-nums">
-                  {formatEnNumber(confirmPlan.minutes)} মিনিট
+                <span className="font-bold tabular-nums">
+                  {formatBnNumber(confirmPlan.minutes)} মিনিট
                 </span>
               </div>
               {confirmPlan.bonusMinutes > 0 && (
                 <div className="flex items-center justify-between text-[#0E6B5C] dark:text-[#E9A426]">
                   <span>বোনাস মিনিট</span>
-                  <span className="font-mono font-bold tabular-nums">
-                    +{formatEnNumber(confirmPlan.bonusMinutes)} মিনিট
+                  <span className="font-bold tabular-nums">
+                    +{formatBnNumber(confirmPlan.bonusMinutes)} মিনিট
                   </span>
                 </div>
               )}
               <div className="flex items-center justify-between">
                 <span className="text-[#4C7169] dark:text-[#B9CFC9]">মেয়াদ</span>
-                <span className="font-semibold">{formatValidityLabel(confirmPlan.validityDays)}</span>
+                <span className="font-semibold">
+                  {formatBnValidityLabel(confirmPlan.validityDays)}
+                </span>
               </div>
               <div className="pt-2.5 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex items-center justify-between text-base font-extrabold">
                 <span>মোট প্রদেয়</span>
-                <span className="font-mono text-xl text-[#0E6B5C] dark:text-[#E9A426] tabular-nums">
-                  {formatBdt(confirmPlan.priceBdt)}
+                <span className="text-xl text-[#0E6B5C] dark:text-[#E9A426] tabular-nums">
+                  {formatBnBdt(confirmPlan.priceBdt)}
                 </span>
               </div>
             </div>
 
             <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
-              এগিয়ে গেলে আপনার জন্য একটি ইউনিক <span className="font-mono font-semibold">XN-</span> অর্ডার নম্বর তৈরি হবে। কেবল PayVerify পেমেন্ট যাচাইয়ের পরই মিনিট যোগ হবে।
+              এগিয়ে গেলে আপনার জন্য একটি ইউনিক <span className="font-mono font-semibold">XN-</span>{' '}
+              অর্ডার নম্বর তৈরি হবে। কেবল PayVerify পেমেন্ট যাচাইয়ের পরই মিনিট যোগ হবে।
             </p>
 
             {createOrderError && (
@@ -1197,11 +1847,11 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
                     ) : (
                       <Copy className="h-3 w-3" strokeWidth={1.9} />
                     )}
-                    <span>{copiedOrderId ? 'কপি' : 'কপি'}</span>
+                    <span>কপি</span>
                   </button>
                 </div>
-                <h3 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                  {paymentModal.plan.name} — {formatBdt(paymentModal.plan.priceBdt)}
+                <h3 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+                  {paymentModal.plan.name} — {formatBnBdt(paymentModal.plan.priceBdt)}
                 </h3>
               </div>
 
@@ -1215,7 +1865,7 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
               </button>
             </div>
 
-            {/* State 1: Paid Success (Updated only when Worker or Super Admin confirmed!) */}
+            {/* State 1: Paid Success */}
             {paymentModal.pollStatus === 'paid' ? (
               <div className="space-y-5 text-center py-4">
                 <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-[#2FBF71]/16 text-[#2FBF71]">
@@ -1228,8 +1878,8 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
                   <p className="text-sm text-[#355952] dark:text-[#B9CFC9]">
                     {paymentModal.pollMessage || 'আপনার ওয়ালেটে মিনিট যোগ করা হয়েছে।'}
                   </p>
-                  <p className="font-mono text-lg font-extrabold text-[#0E6B5C] dark:text-[#E9A426] pt-1 tabular-nums">
-                    নতুন ব্যালান্স: {formatEnNumber(minutesBalance)} মিনিট
+                  <p className="text-lg font-extrabold text-[#0E6B5C] dark:text-[#E9A426] pt-1 tabular-nums">
+                    নতুন ব্যালান্স: {formatBnNumber(minutesBalance)} মিনিট
                   </p>
                 </div>
                 <button
@@ -1291,14 +1941,16 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
               /* State 4: Honest Error / PayVerify Not Configured + Optional WhatsApp Fallback */
               <div className="space-y-4">
                 <div className="rounded-2xl border border-[#E9A426]/40 bg-[#E9A426]/12 p-4 flex items-start gap-3 text-xs sm:text-sm text-[#6E4903] dark:text-[#FBE2A8]">
-                  <ShieldAlert className="h-5 w-5 shrink-0 text-[#D99117] dark:text-[#E9A426] mt-0.5" strokeWidth={2} />
+                  <ShieldAlert
+                    className="h-5 w-5 shrink-0 text-[#D99117] dark:text-[#E9A426] mt-0.5"
+                    strokeWidth={2}
+                  />
                   <div className="space-y-1">
                     <p className="font-bold">স্বয়ংক্রিয় গেটওয়ে অনুপলব্ধ</p>
                     <p className="leading-relaxed opacity-95">{paymentModal.sessionError}</p>
                   </div>
                 </div>
 
-                {/* Optional WhatsApp Support Link */}
                 {whatsappFallbackUrl && isSafeHttpsUrl(whatsappFallbackUrl) && (
                   <a
                     href={whatsappFallbackUrl}
@@ -1312,7 +1964,6 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
                   </a>
                 )}
 
-                {/* Still allow saving optional TrxID note for manual Super Admin review */}
                 <form
                   onSubmit={handleSaveTrxNote}
                   className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-4 space-y-2.5"
@@ -1353,7 +2004,9 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
                   {paymentSettings?.payVerifyEnabled && (
                     <button
                       type="button"
-                      onClick={() => void startWorkerCheckout(paymentModal.orderId, paymentModal.plan)}
+                      onClick={() =>
+                        void startWorkerCheckout(paymentModal.orderId, paymentModal.plan)
+                      }
                       className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
                     >
                       <RefreshCw className="h-3.5 w-3.5" strokeWidth={2} />
@@ -1372,16 +2025,15 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
             ) : (
               /* State 5: Active PayVerify Payment Session */
               <div className="space-y-4">
-                {/* Wallet Number + Exact Amount + Countdown */}
                 <div className="rounded-2xl border border-[#E9A426]/40 bg-[#E9A426]/[0.08] p-4 sm:p-5 space-y-3">
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
                       মাধ্যম: {paymentModal.method || 'মোবাইল ব্যাংকিং'}
                     </span>
                     {paymentModal.expiresAtIso && (
-                      <span className="inline-flex items-center gap-1 font-mono font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+                      <span className="inline-flex items-center gap-1 font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
                         <Clock className="h-3.5 w-3.5 text-[#E9A426]" strokeWidth={2} />
-                        <span>{countdown.label}</span>
+                        <span>{toBanglaNumber(countdown.label)}</span>
                       </span>
                     )}
                   </div>
@@ -1418,8 +2070,8 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
 
                   <div className="flex items-center justify-between text-xs text-[#355952] dark:text-[#B9CFC9]">
                     <span>ঠিক কত পাঠাবেন</span>
-                    <span className="font-mono text-base font-extrabold text-[#06231E] dark:text-[#FAF6F0]">
-                      {formatBdt(paymentModal.plan.priceBdt)}
+                    <span className="text-base font-extrabold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+                      {formatBnBdt(paymentModal.plan.priceBdt)}
                     </span>
                   </div>
 
@@ -1448,7 +2100,7 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
                   </span>
                 </div>
 
-                {/* "টাকা পাঠিয়েছি" TrxID Note Form (NEVER credits minutes, only saves note) */}
+                {/* "টাকা পাঠিয়েছি" TrxID Note Form */}
                 <form
                   onSubmit={handleSaveTrxNote}
                   className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-4 space-y-2.5"
@@ -1481,7 +2133,8 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
                   {trxNoteError && <p className="text-xs text-[#E4572E]">{trxNoteError}</p>}
                   {trxNoteSaved && (
                     <p className="text-xs text-[#2FBF71]">
-                      TrxID নোট সংরক্ষিত হয়েছে। PayVerify নিশ্চিত করলেই স্বয়ংক্রিয়ভাবে মিনিট যোগ হবে।
+                      TrxID নোট সংরক্ষিত হয়েছে। PayVerify নিশ্চিত করলেই স্বয়ংক্রিয়ভাবে মিনিট যোগ
+                      হবে।
                     </p>
                   )}
                 </form>
@@ -1491,7 +2144,7 @@ export function TenantBillingTab({ tenant, onNavigateTab }: TenantBillingTabProp
         </div>
       )}
 
-      {/* PRINTABLE RECEIPT MODAL */}
+      {/* PRINTABLE & DOWNLOADABLE RECEIPT MODAL */}
       <BillingReceiptModal
         order={receiptOrder}
         tenant={tenant}

@@ -540,30 +540,45 @@ export function SupervisorLiveView({
             </h2>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-[#0E6B5C] dark:text-[#7CEAD0] tabular-nums">
-              <Radio className="h-3.5 w-3.5 animate-pulse" />
-              <span>{liveCalls.length}টি কল চালু</span>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-[#0E6B5C] dark:text-[#7CEAD0] xona-digits">
+              <Radio className={`h-3.5 w-3.5 ${liveCalls.length > 0 ? 'animate-pulse' : ''}`} />
+              <span>{toBanglaNumber(liveCalls.length)}টি কল চালু</span>
             </span>
-            {isOwner && (
+            {isOwner ? (
               <button
                 type="button"
                 onClick={() => onNavigateTab('settings')}
                 className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
                   recordingConsentAllowed
-                    ? 'border-[#2FBF71]/40 bg-[#2FBF71]/10 text-[#1A7D48] dark:text-[#6EE7A8]'
-                    : 'border-[#E9A426]/40 bg-[#E9A426]/10 text-[#9A650B] dark:text-[#E9A426]'
+                    ? 'border-[#2FBF71]/40 bg-[#2FBF71]/12 text-[#1A7D48] dark:text-[#6EE7A8]'
+                    : 'border-[#E9A426]/45 bg-[#E9A426]/12 text-[#8F5F09] dark:text-[#F6CB73]'
                 }`}
               >
                 {recordingConsentAllowed ? (
-                  <ShieldCheck className="h-3 w-3" />
+                  <ShieldCheck className="h-3.5 w-3.5" />
                 ) : (
-                  <Lock className="h-3 w-3" />
+                  <Lock className="h-3.5 w-3.5" />
                 )}
                 <span>
-                  {recordingConsentAllowed ? 'শ্রবণ সম্মতি চালু' : 'শ্রবণ সম্মতি বন্ধ'}
+                  {recordingConsentAllowed ? 'শ্রবণ সম্মতি চালু · লগড' : 'শ্রবণ সম্মতি বন্ধ · সেটিংস'}
                 </span>
               </button>
+            ) : (
+              <span
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${
+                  recordingConsentAllowed
+                    ? 'border-[#2FBF71]/40 bg-[#2FBF71]/10 text-[#1A7D48] dark:text-[#6EE7A8]'
+                    : 'border-[#E9A426]/40 bg-[#E9A426]/10 text-[#8F5F09] dark:text-[#F6CB73]'
+                }`}
+              >
+                {recordingConsentAllowed ? (
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                ) : (
+                  <Lock className="h-3.5 w-3.5" />
+                )}
+                <span>{recordingConsentAllowed ? 'শ্রবণ সম্মতি চালু' : 'শ্রবণ সম্মতি বন্ধ'}</span>
+              </span>
             )}
           </div>
         </div>
@@ -572,41 +587,41 @@ export function SupervisorLiveView({
           <div className="px-4 py-3.5">
             <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">অপেক্ষমাণ / রিং</p>
             <p
-              className={`mt-1 text-2xl font-bold tabular-nums ${
+              className={`mt-1 text-2xl font-bold xona-digits ${
                 queueHealth.waitingCount > 0
                   ? 'text-[#E9A426]'
                   : 'text-[#06231E] dark:text-[#FAF6F0]'
               }`}
             >
-              {queueHealth.waitingCount}
+              {toBanglaNumber(queueHealth.waitingCount)}
             </p>
           </div>
 
           <div className="px-4 py-3.5">
             <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">সর্বোচ্চ অপেক্ষা</p>
-            <p className="mt-1 text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+            <p className="mt-1 text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
               {formatDurationDigits(queueHealth.longestWaitSec)}
             </p>
           </div>
 
           <div className="px-4 py-3.5">
             <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">উপলব্ধ স্টাফ</p>
-            <p className="mt-1 text-2xl font-bold text-[#1A7D48] dark:text-[#6EE7A8] tabular-nums">
-              {queueHealth.available}
+            <p className="mt-1 text-2xl font-bold text-[#1A7D48] dark:text-[#6EE7A8] xona-digits">
+              {toBanglaNumber(queueHealth.available)}
             </p>
           </div>
 
           <div className="px-4 py-3.5">
             <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">ব্যস্ত / দূরে</p>
-            <p className="mt-1 text-2xl font-bold text-[#9A650B] dark:text-[#E9A426] tabular-nums">
-              {queueHealth.busy}
+            <p className="mt-1 text-2xl font-bold text-[#9A650B] dark:text-[#E9A426] xona-digits">
+              {toBanglaNumber(queueHealth.busy)}
             </p>
           </div>
 
           <div className="px-4 py-3.5 col-span-2 sm:col-span-1">
             <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">অফলাইন স্টাফ</p>
-            <p className="mt-1 text-2xl font-bold text-[#4C7169] dark:text-[#B9CFC9] tabular-nums">
-              {queueHealth.offline}
+            <p className="mt-1 text-2xl font-bold text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+              {toBanglaNumber(queueHealth.offline)}
             </p>
           </div>
         </div>
@@ -627,23 +642,56 @@ export function SupervisorLiveView({
           <h3 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
             এই মুহূর্তে চলমান কল
           </h3>
-          <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9] tabular-nums">
-            {liveCalls.length}টি সক্রিয় কল
+          <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+            {toBanglaNumber(liveCalls.length)}টি সক্রিয় কল
           </span>
         </div>
 
         {liveCalls.length === 0 ? (
-          <div className="xona-glass px-6 py-12 text-center space-y-2">
+          <div className="xona-glass px-5 py-8 sm:px-7 text-center space-y-4">
             <Users
-              className="mx-auto h-7 w-7 text-[#0E6B5C]/60 dark:text-[#E9A426]/70"
+              className="mx-auto h-7 w-7 text-[#0E6B5C]/65 dark:text-[#E9A426]/75"
               strokeWidth={1.7}
             />
-            <p className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              এখন কোনো লাইভ কল চলছে না
-            </p>
-            <p className="text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9] max-w-md mx-auto">
-              কাস্টমার উইজেট, 096, ক্যাম্পেইন বা SIM-এ কল করলেই তাৎক্ষণিকভাবে এখানে সময়, সারাংশ ও সুপারভাইজার কন্ট্রোল দেখা যাবে।
-            </p>
+            <div className="space-y-1">
+              <p className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                এখন কোনো লাইভ কল চলছে না
+              </p>
+              <p className="text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9] max-w-md mx-auto">
+                কাস্টমার উইজেট, ০৯৬, ক্যাম্পেইন বা SIM-এ কল করলেই তাৎক্ষণিকভাবে এখানে সুপারভাইজার কন্ট্রোল চালু হবে।
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 text-left text-xs">
+              <div className="rounded-xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 px-3 py-2.5">
+                <p className="font-bold text-[#06231E] dark:text-[#FAF6F0] flex items-center gap-1.5">
+                  <Ear className="h-3.5 w-3.5 text-[#E9A426]" />
+                  <span>নীরবে শুনুন</span>
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                  {recordingConsentAllowed
+                    ? 'সম্মতি চালু — অডিট লগসহ লাইভ শ্রবণ সক্রিয়।'
+                    : 'সেটিংস থেকে শ্রবণ সম্মতি চালু করলে সক্রিয় হবে।'}
+                </p>
+              </div>
+              <div className="rounded-xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 px-3 py-2.5">
+                <p className="font-bold text-[#06231E] dark:text-[#FAF6F0] flex items-center gap-1.5">
+                  <MessageSquare className="h-3.5 w-3.5 text-[#E9A426]" />
+                  <span>ফিসফিস নির্দেশনা</span>
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                  স্টাফ কলে থাকলে কেবল স্টাফকে গোপন গাইড পাঠান।
+                </p>
+              </div>
+              <div className="rounded-xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 px-3 py-2.5">
+                <p className="font-bold text-[#06231E] dark:text-[#FAF6F0] flex items-center gap-1.5">
+                  <PhoneForwarded className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#7CEAD0]" />
+                  <span>কল টেকওভার</span>
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                  AI বা স্টাফের কাছ থেকে এক ক্লিকে কল নিজের হাতে নিন।
+                </p>
+              </div>
+            </div>
           </div>
         ) : (
           <div className="space-y-3">

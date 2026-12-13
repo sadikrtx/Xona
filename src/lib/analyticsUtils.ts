@@ -17,8 +17,24 @@ import type {
   TenantCallRecord,
 } from '../types/xona';
 
-export type ReportDatePreset = 'today' | '7d' | '30d' | 'custom';
+import { toBanglaNumber } from '../types/xona';
+
+export type ReportDatePreset = 'today' | '7d' | '30d' | '90d' | 'custom';
 export type ReportChannelFilter = 'all' | 'widget' | '096' | 'sim' | 'campaign';
+
+export function parseReportDatePreset(raw?: string | null): ReportDatePreset {
+  if (raw === 'today' || raw === '7d' || raw === '30d' || raw === '90d' || raw === 'custom') {
+    return raw;
+  }
+  return '7d';
+}
+
+export function parseReportChannelFilter(raw?: string | null): ReportChannelFilter {
+  if (raw === 'all' || raw === 'widget' || raw === '096' || raw === 'sim' || raw === 'campaign') {
+    return raw;
+  }
+  return 'all';
+}
 
 export interface DateRangeWindow {
   startMs: number;
@@ -85,6 +101,25 @@ export interface MoneyForecastMetrics {
   currentBalanceMinutes: number;
 }
 
+export interface PeriodMetricDelta {
+  current: number;
+  previous: number;
+  delta: number;
+  pctChange: number | null;
+  direction: 'up' | 'down' | 'flat';
+  labelBn: string;
+}
+
+export interface PreviousPeriodComparison {
+  startDateStr: string;
+  endDateStr: string;
+  totalCalls: PeriodMetricDelta;
+  answeredByAiCount: PeriodMetricDelta;
+  transferredToStaffCount: PeriodMetricDelta;
+  missedCount: PeriodMetricDelta;
+  minutesUsed: PeriodMetricDelta;
+}
+
 export interface AnalyticsReportSummary {
   window: DateRangeWindow;
   channel: ReportChannelFilter;
@@ -112,6 +147,7 @@ export interface AnalyticsReportSummary {
   unansweredTop: UnansweredQuestionGroup[];
   staffPerformance: StaffPerformanceRow[];
   money: MoneyForecastMetrics;
+  previousPeriod: PreviousPeriodComparison;
 }
 
 function pad2(n: number): string {
@@ -179,6 +215,19 @@ export function resolveDateRangeWindow(
       endDateStr: formatLocalDateInput(todayEnd),
       daysCount: 30,
       label: 'গত ৩০ দিন',
+    };
+  }
+
+  if (preset === '90d') {
+    const start = new Date(todayStart);
+    start.setDate(start.getDate() - 89);
+    return {
+      startMs: start.getTime(),
+      endMs: todayEnd.getTime(),
+      startDateStr: formatLocalDateInput(start),
+      endDateStr: formatLocalDateInput(todayEnd),
+      daysCount: 90,
+      label: 'গত ৯০ দিন',
     };
   }
 
@@ -285,6 +334,56 @@ function safePct(part: number, total: number): number {
 function getRecordTimestampMs(value: unknown): number {
   const d = parseDateValue(value as string | undefined);
   return d ? d.getTime() : 0;
+}
+
+export function computeMetricDelta(current: number, previous: number): PeriodMetricDelta {
+  const cur = Number.isFinite(current) ? Math.round(current * 100) / 100 : 0;
+  const prev = Number.isFinite(previous) ? Math.round(previous * 100) / 100 : 0;
+  const delta = Math.round((cur - prev) * 100) / 100;
+
+  if (prev <= 0 && cur <= 0) {
+    return {
+      current: cur,
+      previous: prev,
+      delta: 0,
+      pctChange: 0,
+      direction: 'flat',
+      labelBn: 'অপরিবর্তিত',
+    };
+  }
+
+  if (prev <= 0 && cur > 0) {
+    return {
+      current: cur,
+      previous: prev,
+      delta,
+      pctChange: null,
+      direction: 'up',
+      labelBn: 'আগের সময়ে ডেটা ছিল না',
+    };
+  }
+
+  const pct = Math.round(((cur - prev) / prev) * 100);
+  if (pct === 0) {
+    return {
+      current: cur,
+      previous: prev,
+      delta,
+      pctChange: 0,
+      direction: 'flat',
+      labelBn: 'অপরিবর্তিত (০%)',
+    };
+  }
+
+  const sign = pct > 0 ? '+' : '';
+  return {
+    current: cur,
+    previous: prev,
+    delta,
+    pctChange: pct,
+    direction: pct > 0 ? 'up' : 'down',
+    labelBn: `${sign}${toBanglaNumber(String(pct))}%`,
+  };
 }
 
 export interface BuildAnalyticsInput {
@@ -574,6 +673,42 @@ export function buildAnalyticsReport(input: BuildAnalyticsInput): AnalyticsRepor
         ? 0
         : null;
 
+  // Previous Period Comparison (exact equal-length preceding window)
+  const spanMs = Math.max(86_400_000, window.endMs - window.startMs + 1);
+  const prevEndMs = window.startMs - 1;
+  const prevStartMs = prevEndMs - spanMs + 1;
+
+  const prevCalls = merged.filter((call) => {
+    const ts = getCallTimestampMs(call);
+    if (ts < prevStartMs || ts > prevEndMs) return false;
+    if (channel !== 'all' && classifyCallChannel(call) !== channel) return false;
+    return true;
+  });
+
+  let prevAiCount = 0;
+  let prevStaffCount = 0;
+  let prevMissedCount = 0;
+  let prevMinutesUsed = 0;
+  for (const call of prevCalls) {
+    const missed = isCallMissed(call);
+    const transferred = !missed && isCallTransferredToStaff(call);
+    if (missed) prevMissedCount += 1;
+    else if (transferred) prevStaffCount += 1;
+    else prevAiCount += 1;
+    prevMinutesUsed += Math.max(0, Number(call.minutesUsed) || 0);
+  }
+
+  const roundedMinutesUsed = Math.round(minutesUsed * 100) / 100;
+  const previousPeriod: PreviousPeriodComparison = {
+    startDateStr: formatLocalDateInput(new Date(prevStartMs)),
+    endDateStr: formatLocalDateInput(new Date(prevEndMs)),
+    totalCalls: computeMetricDelta(totalCalls, prevCalls.length),
+    answeredByAiCount: computeMetricDelta(answeredByAiCount, prevAiCount),
+    transferredToStaffCount: computeMetricDelta(transferredToStaffCount, prevStaffCount),
+    missedCount: computeMetricDelta(missedCount, prevMissedCount),
+    minutesUsed: computeMetricDelta(roundedMinutesUsed, Math.round(prevMinutesUsed * 100) / 100),
+  };
+
   return {
     window,
     channel,
@@ -587,7 +722,7 @@ export function buildAnalyticsReport(input: BuildAnalyticsInput): AnalyticsRepor
     missedPct: safePct(missedCount, totalCalls),
     avgDurationSeconds: totalCalls > 0 ? Math.round(totalDurationSeconds / totalCalls) : 0,
     totalDurationSeconds,
-    minutesUsed: Math.round(minutesUsed * 100) / 100,
+    minutesUsed: roundedMinutesUsed,
     campaignTotalCalls,
     campaignConfirmedCount,
     orderConfirmationRatePct:
@@ -605,7 +740,7 @@ export function buildAnalyticsReport(input: BuildAnalyticsInput): AnalyticsRepor
     money: {
       minutesBoughtTotal,
       minutesBoughtInRange,
-      minutesUsedInRange: Math.round(minutesUsed * 100) / 100,
+      minutesUsedInRange: roundedMinutesUsed,
       totalSpendBdt,
       spendInRangeBdt,
       avgRatePerMinBdt,
@@ -616,6 +751,7 @@ export function buildAnalyticsReport(input: BuildAnalyticsInput): AnalyticsRepor
       forecastDaysRemaining,
       currentBalanceMinutes: Math.max(0, Number(minutesBalance) || 0),
     },
+    previousPeriod,
   };
 }
 

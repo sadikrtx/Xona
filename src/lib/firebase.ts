@@ -1,13 +1,23 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import { getAuth, type Auth } from 'firebase/auth';
 import { doc, getDocFromServer, initializeFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
+// Primary Firebase App ([DEFAULT]) — exclusively for Merchant / Staff & public sessions
 const app = initializeApp(firebaseConfig);
 export const db = initializeFirestore(app, {
   experimentalAutoDetectLongPolling: true,
 });
 export const auth = getAuth(app);
+
+// Secondary isolated Firebase App ('xona-admin') — exclusively for Super Admin Console.
+// Firebase Auth keys IndexedDB storage per app name, keeping /admin sessions strictly isolated
+// from /app merchant sessions across same-tab navigation, reloads, and multi-tab browsing.
+const adminApp = initializeApp(firebaseConfig, 'xona-admin');
+export const adminDb = initializeFirestore(adminApp, {
+  experimentalAutoDetectLongPolling: true,
+});
+export const adminAuth = getAuth(adminApp);
 
 export enum OperationType {
   CREATE = 'create',
@@ -35,21 +45,23 @@ export interface FirestoreErrorInfo {
   };
 }
 
-export function handleFirestoreError(
+function buildFirestoreErrorInfo(
   error: unknown,
   operationType: OperationType,
   path: string | null,
-): never {
-  const errInfo: FirestoreErrorInfo = {
+  targetAuth: Auth,
+): FirestoreErrorInfo {
+  const current = targetAuth.currentUser;
+  return {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: current?.uid,
+      email: current?.email,
+      emailVerified: current?.emailVerified,
+      isAnonymous: current?.isAnonymous,
+      tenantId: current?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        current?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -57,7 +69,25 @@ export function handleFirestoreError(
     operationType,
     path,
   };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null,
+): never {
+  const errInfo = buildFirestoreErrorInfo(error, operationType, path, auth);
   console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+export function handleAdminFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null,
+): never {
+  const errInfo = buildFirestoreErrorInfo(error, operationType, path, adminAuth);
+  console.error('Admin Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
 
@@ -92,8 +122,11 @@ export function translateAuthError(error: unknown): string {
 
   switch (code) {
     case 'auth/invalid-credential':
+    case 'auth/invalid-login-credentials':
     case 'auth/wrong-password':
-      return 'ইমেইল বা পাসওয়ার্ড ভুল হয়েছে। আবার চেষ্টা করুন।';
+      return 'ইমেইল বা পাসওয়ার্ড ভুল হয়েছে। অনুগ্রহ করে যাচাই করে আবার চেষ্টা করুন।';
+    case 'auth/missing-password':
+      return 'আপনার পাসওয়ার্ড লিখুন।';
     case 'auth/user-not-found':
       return 'এই ইমেইলে কোনো অ্যাকাউন্ট পাওয়া যায়নি।';
     case 'auth/email-already-in-use':
@@ -106,14 +139,23 @@ export function translateAuthError(error: unknown): string {
     case 'auth/weak-password':
       return 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।';
     case 'auth/too-many-requests':
-      return 'অনেকবার ভুল চেষ্টা হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন।';
+      return 'অনেকবার ভুল চেষ্টা হয়েছে। নিরাপত্তা কারণে কিছুক্ষণ পর আবার চেষ্টা করুন।';
     case 'auth/user-disabled':
       return 'এই অ্যাকাউন্টটি সাময়িকভাবে বন্ধ রাখা হয়েছে।';
+    case 'auth/user-token-expired':
+    case 'auth/requires-recent-login':
+      return 'সেশনের মেয়াদ শেষ হয়েছে — অনুগ্রহ করে পুনরায় লগইন করুন।';
+    case 'auth/expired-action-code':
+    case 'auth/invalid-action-code':
+      return 'রিসেট বা যাচাই লিংকটির মেয়াদ শেষ অথবা অকার্যকর হয়ে গেছে।';
     case 'auth/network-request-failed':
       return 'ইন্টারনেট সংযোগ বিচ্ছিন্ন। সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।';
     case 'auth/operation-not-allowed':
       return 'ইমেইল ও পাসওয়ার্ড লগইন এখনও সক্রিয় করা হয়নি। Firebase Console থেকে Email/Password সাইন-ইন চালু করুন।';
     default:
-      return 'অনুরোধটি সম্পন্ন করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।';
+      if (message.includes('no_merchant_profile')) {
+        return 'এই ইমেইলে কোনো মার্চেন্ট বা স্টাফ ব্যবসা প্রোফাইল নেই। নতুন ব্যবসা শুরু করতে সাইনআপ করুন।';
+      }
+      return 'লগইন সম্পন্ন করা যায়নি। ইমেইল, পাসওয়ার্ড ও ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।';
   }
 }

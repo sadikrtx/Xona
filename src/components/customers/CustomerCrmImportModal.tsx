@@ -250,13 +250,13 @@ export const CustomerCrmImportModal: React.FC<CustomerCrmImportModalProps> = ({
                 value={rawText}
                 onChange={(e) => setRawText(e.target.value)}
                 rows={6}
-                placeholder={'রাকিব হাসান, 01711000111, নিয়মিত\nতানিয়া আক্তার, 01819222333, ঢাকা\nসাব্বির আহমেদ, 01911444555, পাইকারি'}
-                className="w-full rounded-2xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#06231E] px-3.5 py-3 text-xs font-mono text-[#06231E] dark:text-[#FAF6F0] focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
+                placeholder={'উদাহরণ:\nরাকিব হাসান, 01711000111, নিয়মিত\nতানিয়া আক্তার, 01819222333, ঢাকা'}
+                className="w-full rounded-2xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#06231E] px-3.5 py-3 text-xs font-mono text-[#06231E] dark:text-[#FAF6F0] placeholder:italic placeholder:text-[#6E8B84]/70 dark:placeholder:text-[#8FB0A8]/45 focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
               />
 
               {preview.rows.length > 0 && (
                 <div className="space-y-3">
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-bold">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-bold xona-digits">
                     <span className="text-[#1D884F] dark:text-[#6EE7A8]">
                       নতুন যোগ হবে: {toBanglaNumber(preview.validCount)}টি
                     </span>
@@ -334,8 +334,8 @@ export const CustomerCrmImportModal: React.FC<CustomerCrmImportModalProps> = ({
                     type="text"
                     value={manualName}
                     onChange={(e) => setManualName(e.target.value)}
-                    placeholder="যেমন: তানভীর আহমেদ"
-                    className="w-full rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#06231E] px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
+                    placeholder="নাম লিখুন (ঐচ্ছিক)..."
+                    className="w-full rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#06231E] px-3 py-2.5 text-sm placeholder:italic placeholder:text-[#6E8B84]/70 dark:placeholder:text-[#8FB0A8]/45 focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
                   />
                 </div>
                 <div>
@@ -345,8 +345,8 @@ export const CustomerCrmImportModal: React.FC<CustomerCrmImportModalProps> = ({
                     required
                     value={manualPhone}
                     onChange={(e) => setManualPhone(e.target.value)}
-                    placeholder="01711223344"
-                    className="w-full rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#06231E] px-3 py-2.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
+                    placeholder="01XXXXXXXXX"
+                    className="w-full rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#06231E] px-3 py-2.5 text-sm font-mono placeholder:italic placeholder:text-[#6E8B84]/70 dark:placeholder:text-[#8FB0A8]/45 focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
                   />
                 </div>
               </div>
@@ -358,8 +358,8 @@ export const CustomerCrmImportModal: React.FC<CustomerCrmImportModalProps> = ({
                     type="text"
                     value={manualTags}
                     onChange={(e) => setManualTags(e.target.value)}
-                    placeholder="VIP, রিপিট, ঢাকা"
-                    className="w-full rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#06231E] px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
+                    placeholder="ট্যাগ লিখুন (যেমন: VIP, ঢাকা)..."
+                    className="w-full rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#06231E] px-3 py-2.5 text-sm placeholder:italic placeholder:text-[#6E8B84]/70 dark:placeholder:text-[#8FB0A8]/45 focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
                   />
                 </div>
                 <div>
@@ -368,8 +368,8 @@ export const CustomerCrmImportModal: React.FC<CustomerCrmImportModalProps> = ({
                     type="text"
                     value={manualPreferredTime}
                     onChange={(e) => setManualPreferredTime(e.target.value)}
-                    placeholder="সন্ধ্যা ৬টা - ৮টা"
-                    className="w-full rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#06231E] px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
+                    placeholder="উদাহরণ: সন্ধ্যা ৬টা–৮টা"
+                    className="w-full rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#06231E] px-3 py-2.5 text-sm placeholder:italic placeholder:text-[#6E8B84]/70 dark:placeholder:text-[#8FB0A8]/45 focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
                   />
                 </div>
               </div>
@@ -380,8 +380,8 @@ export const CustomerCrmImportModal: React.FC<CustomerCrmImportModalProps> = ({
                   type="text"
                   value={manualAddress}
                   onChange={(e) => setManualAddress(e.target.value)}
-                  placeholder="বাসা/রোড/এলাকা..."
-                  className="w-full rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#06231E] px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
+                  placeholder="ডেলিভারি ঠিকানা লিখুন..."
+                  className="w-full rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#06231E] px-3 py-2.5 text-sm placeholder:italic placeholder:text-[#6E8B84]/70 dark:placeholder:text-[#8FB0A8]/45 focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
                 />
               </div>
 

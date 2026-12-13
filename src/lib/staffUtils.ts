@@ -219,14 +219,46 @@ export function buildInviteUrl(origin: string, token: string): string {
   return `${base}/invite/${token}`;
 }
 
+export function normalizeInviteBdPhone(raw?: string | null): string | null {
+  if (!raw) return null;
+  const digits = raw
+    .replace(/[০-৯]/g, (ch) => String('০১২৩৪৫৬৭৮৯'.indexOf(ch)))
+    .replace(/\D/g, '');
+  if (digits.length === 11 && digits.startsWith('01')) {
+    return digits;
+  }
+  if (digits.length === 13 && digits.startsWith('8801')) {
+    return digits.slice(2);
+  }
+  if (digits.length === 10 && digits.startsWith('1')) {
+    return `0${digits}`;
+  }
+  return null;
+}
+
 export function buildWhatsAppShareUrl(
   businessName: string,
   inviteeName: string,
   extension: number,
   inviteUrl: string,
+  recipientPhone?: string | null,
 ): string {
   const msg = `আসসালামু আলাইকুম ${inviteeName}, ${businessName}-এর Xona স্টাফ প্যানেলে আপনাকে আমন্ত্রণ জানানো হয়েছে (Extension: ${extension})। নিচের লিংক থেকে অ্যাকাউন্ট চালু করুন:\n${inviteUrl}`;
-  return `https://wa.me/?text=${encodeURIComponent(msg)}`;
+  const normalized = normalizeInviteBdPhone(recipientPhone);
+  const target = normalized ? `88${normalized}` : '';
+  return `https://wa.me/${target}?text=${encodeURIComponent(msg)}`;
+}
+
+export function buildSmsShareUrl(
+  businessName: string,
+  inviteeName: string,
+  extension: number,
+  inviteUrl: string,
+  recipientPhone: string,
+): string {
+  const normalized = normalizeInviteBdPhone(recipientPhone) || recipientPhone.replace(/\D/g, '');
+  const msg = `${businessName}-এর Xona স্টাফ আমন্ত্রণ (Ext ${extension}): ${inviteeName}, চালু করতে খুলুন: ${inviteUrl}`;
+  return `sms:${normalized}?body=${encodeURIComponent(msg)}`;
 }
 
 export function getEligibleRingRecipients(

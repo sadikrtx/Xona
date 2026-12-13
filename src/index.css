@@ -36,94 +36,146 @@
   }
 }
 
-/* Glass surface system */
-.xona-glass {
-  background: rgba(255, 255, 255, 0.78);
-  border: 1px solid rgba(14, 107, 92, 0.14);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border-radius: 20px;
-}
+@layer components {
+  /* Glass surface system */
+  .xona-glass {
+    background: rgba(255, 255, 255, 0.78);
+    border: 1px solid rgba(14, 107, 92, 0.14);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border-radius: 20px;
+  }
 
-.dark .xona-glass {
-  background: rgba(10, 46, 39, 0.62);
-  border: 1px solid rgba(250, 246, 240, 0.12);
-}
+  .dark .xona-glass {
+    background: rgba(10, 46, 39, 0.62);
+    border: 1px solid rgba(250, 246, 240, 0.12);
+  }
 
-.xona-glass-elevated {
-  background: rgba(255, 255, 255, 0.9);
-  border: 1px solid rgba(233, 164, 38, 0.55);
-  backdrop-filter: blur(22px);
-  -webkit-backdrop-filter: blur(22px);
-  border-radius: 20px;
-  box-shadow: 0 24px 60px -20px rgba(233, 164, 38, 0.24), 0 0 0 1px rgba(233, 164, 38, 0.18);
-}
+  .xona-glass-elevated {
+    background: rgba(255, 255, 255, 0.9);
+    border: 1px solid rgba(233, 164, 38, 0.55);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    border-radius: 20px;
+    box-shadow: 0 24px 60px -20px rgba(233, 164, 38, 0.24), 0 0 0 1px rgba(233, 164, 38, 0.18);
+  }
 
-.dark .xona-glass-elevated {
-  background: linear-gradient(160deg, rgba(14, 107, 92, 0.38) 0%, rgba(10, 46, 39, 0.85) 65%);
-  border: 1px solid rgba(233, 164, 38, 0.65);
-  box-shadow: 0 28px 70px -18px rgba(233, 164, 38, 0.22), inset 0 1px 0 rgba(250, 246, 240, 0.14);
-}
+  .dark .xona-glass-elevated {
+    background: linear-gradient(160deg, rgba(14, 107, 92, 0.38) 0%, rgba(10, 46, 39, 0.85) 65%);
+    border: 1px solid rgba(233, 164, 38, 0.65);
+    box-shadow: 0 28px 70px -18px rgba(233, 164, 38, 0.22), inset 0 1px 0 rgba(250, 246, 240, 0.14);
+  }
 
-/* Primary marigold pill button */
-.xona-btn-primary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  background: linear-gradient(135deg, #F2B53D 0%, #E9A426 55%, #D99117 100%);
-  color: #06231E;
-  font-weight: 700;
-  border-radius: 9999px;
-  box-shadow: 0 10px 28px -6px rgba(233, 164, 38, 0.48), inset 0 1px 0 rgba(255, 250, 235, 0.45);
-  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1), filter 180ms ease;
-  white-space: nowrap;
-}
+  /* Primary marigold pill button */
+  .xona-btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    background: linear-gradient(135deg, #F2B53D 0%, #E9A426 55%, #D99117 100%);
+    color: #06231E;
+    font-weight: 700;
+    border-radius: 9999px;
+    box-shadow: 0 10px 28px -6px rgba(233, 164, 38, 0.48), inset 0 1px 0 rgba(255, 250, 235, 0.45);
+    transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1), filter 180ms ease;
+    white-space: nowrap;
+  }
 
-.xona-btn-primary:hover:not(:disabled) {
-  transform: translateY(-1.5px);
-  box-shadow: 0 16px 34px -6px rgba(233, 164, 38, 0.6), inset 0 1px 0 rgba(255, 250, 235, 0.55);
-  filter: brightness(1.03);
-}
+  .xona-btn-primary:hover:not(:disabled) {
+    transform: translateY(-1.5px);
+    box-shadow: 0 16px 34px -6px rgba(233, 164, 38, 0.6), inset 0 1px 0 rgba(255, 250, 235, 0.55);
+    filter: brightness(1.03);
+  }
 
-.xona-btn-primary:active:not(:disabled) {
-  transform: translateY(0);
-}
+  .xona-btn-primary:active:not(:disabled) {
+    transform: translateY(0);
+  }
 
-.xona-btn-primary:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
+  .xona-btn-primary:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
 
-/* Secondary bordered pill button */
-.xona-btn-secondary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  background: transparent;
-  color: #06231E;
-  border: 1px solid rgba(14, 107, 92, 0.38);
-  font-weight: 600;
-  border-radius: 9999px;
-  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), background-color 180ms ease, border-color 180ms ease;
-  white-space: nowrap;
-}
+  /* Secondary bordered pill button */
+  .xona-btn-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    background: transparent;
+    color: #06231E;
+    border: 1px solid rgba(14, 107, 92, 0.38);
+    font-weight: 600;
+    border-radius: 9999px;
+    transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), background-color 180ms ease, border-color 180ms ease;
+    white-space: nowrap;
+  }
 
-.dark .xona-btn-secondary {
-  color: #FAF6F0;
-  border-color: rgba(250, 246, 240, 0.36);
-}
+  .dark .xona-btn-secondary {
+    color: #FAF6F0;
+    border-color: rgba(250, 246, 240, 0.36);
+  }
 
-.xona-btn-secondary:hover:not(:disabled) {
-  transform: translateY(-1.5px);
-  background: rgba(14, 107, 92, 0.08);
-  border-color: rgba(14, 107, 92, 0.65);
-}
+  .xona-btn-secondary:hover:not(:disabled) {
+    transform: translateY(-1.5px);
+    background: rgba(14, 107, 92, 0.08);
+    border-color: rgba(14, 107, 92, 0.65);
+  }
 
-.dark .xona-btn-secondary:hover:not(:disabled) {
-  background: rgba(250, 246, 240, 0.08);
-  border-color: rgba(250, 246, 240, 0.72);
+  .dark .xona-btn-secondary:hover:not(:disabled) {
+    background: rgba(250, 246, 240, 0.08);
+    border-color: rgba(250, 246, 240, 0.72);
+  }
+
+  /* Subtle surface hover lift */
+  .xona-card-lift {
+    transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1), border-color 200ms ease, box-shadow 200ms ease;
+  }
+
+  .xona-card-lift:hover {
+    transform: translateY(-3px);
+  }
+
+  /* Input styling */
+  .xona-input {
+    width: 100%;
+    border-radius: 14px;
+    padding: 0.75rem 1rem;
+    font-size: 0.95rem;
+    background: rgba(14, 107, 92, 0.05);
+    border: 1px solid rgba(14, 107, 92, 0.22);
+    color: #06231E;
+    transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+  }
+
+  .dark .xona-input {
+    background: rgba(6, 35, 30, 0.72);
+    border-color: rgba(250, 246, 240, 0.16);
+    color: #FAF6F0;
+  }
+
+  .xona-input::placeholder {
+    color: rgba(92, 124, 117, 0.72);
+    font-style: italic;
+  }
+
+  .dark .xona-input::placeholder {
+    color: rgba(185, 207, 201, 0.48);
+    font-style: italic;
+  }
+
+  .xona-input:focus {
+    outline: none;
+    border-color: #E9A426;
+    box-shadow: 0 0 0 3px rgba(233, 164, 38, 0.18);
+  }
+
+  /* Consistent legible tabular numerals for Bangla & Latin digits */
+  .xona-digits {
+    font-family: var(--font-sans-bn);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.01em;
+  }
 }
 
 /* Orb animations */
@@ -183,47 +235,6 @@
   .animate-xona-wave {
     animation: none;
   }
-}
-
-/* Subtle surface hover lift */
-.xona-card-lift {
-  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1), border-color 200ms ease, box-shadow 200ms ease;
-}
-
-.xona-card-lift:hover {
-  transform: translateY(-3px);
-}
-
-/* Input styling */
-.xona-input {
-  width: 100%;
-  border-radius: 14px;
-  padding: 0.75rem 1rem;
-  font-size: 0.95rem;
-  background: rgba(14, 107, 92, 0.05);
-  border: 1px solid rgba(14, 107, 92, 0.22);
-  color: #06231E;
-  transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
-}
-
-.dark .xona-input {
-  background: rgba(6, 35, 30, 0.72);
-  border-color: rgba(250, 246, 240, 0.16);
-  color: #FAF6F0;
-}
-
-.xona-input::placeholder {
-  color: #5C7C75;
-}
-
-.dark .xona-input::placeholder {
-  color: rgba(185, 207, 201, 0.55);
-}
-
-.xona-input:focus {
-  outline: none;
-  border-color: #E9A426;
-  box-shadow: 0 0 0 3px rgba(233, 164, 38, 0.18);
 }
 
 @media print {

@@ -482,12 +482,17 @@ export function ReportsAnalyticsTab({
               type="button"
               onClick={handlePrint}
               disabled={!canExport}
+              aria-disabled={!canExport}
               title={
                 !canExport
                   ? 'এই সময়কালে কোনো কল না থাকায় প্রিন্ট বন্ধ আছে'
                   : 'রিপোর্ট প্রিন্ট বা PDF করুন'
               }
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#0E6B5C]/22 dark:border-[#FAF6F0]/16 px-3.5 py-2 text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] hover:border-[#E9A426] transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              className={
+                !canExport
+                  ? 'inline-flex items-center gap-1.5 rounded-xl border border-dashed border-[#0E6B5C]/22 dark:border-[#FAF6F0]/18 bg-[#0E6B5C]/[0.05] dark:bg-[#FAF6F0]/[0.04] px-3.5 py-2 text-xs font-semibold text-[#6B857F] dark:text-[#7E9B94] opacity-65 cursor-not-allowed select-none'
+                  : 'inline-flex items-center gap-1.5 rounded-xl border border-[#0E6B5C]/22 dark:border-[#FAF6F0]/16 px-3.5 py-2 text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] hover:border-[#E9A426] transition-colors cursor-pointer'
+              }
             >
               <Printer className="h-3.5 w-3.5" strokeWidth={2} />
               <span>প্রিন্ট সামারি</span>
@@ -497,12 +502,17 @@ export function ReportsAnalyticsTab({
               type="button"
               onClick={handleExportCsv}
               disabled={!canExport}
+              aria-disabled={!canExport}
               title={
                 !canExport
                   ? 'এই সময়কালে কোনো কল না থাকায় CSV এক্সপোর্ট বন্ধ আছে'
                   : 'ফিল্টার করা রিপোর্ট CSV ডাউনলোড করুন'
               }
-              className="xona-btn-primary px-4 py-2 text-xs cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              className={
+                !canExport
+                  ? 'inline-flex items-center justify-center gap-1.5 rounded-full border border-dashed border-[#0E6B5C]/22 dark:border-[#FAF6F0]/18 bg-[#0E6B5C]/[0.06] dark:bg-[#FAF6F0]/[0.05] px-4 py-2 text-xs font-semibold text-[#6B857F] dark:text-[#7E9B94] opacity-65 cursor-not-allowed select-none shadow-none'
+                  : 'xona-btn-primary px-4 py-2 text-xs cursor-pointer'
+              }
             >
               <Download className="h-3.5 w-3.5" strokeWidth={2.2} />
               <span>CSV ডাউনলোড</span>

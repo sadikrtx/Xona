@@ -512,8 +512,8 @@ export function TenantBillingTab({
     [calls, minutesBalance],
   );
   const ledgerEntries = useMemo(
-    () => buildUsageLedgerEntries(tenant, orders, calls),
-    [tenant, orders, calls],
+    () => buildUsageLedgerEntries(tenant, orders, calls, trialMinutes),
+    [tenant, orders, calls, trialMinutes],
   );
   const filteredLedgerEntries = useMemo(() => {
     if (ledgerFilter === 'all') return ledgerEntries;
@@ -1393,13 +1393,18 @@ export function TenantBillingTab({
               <button
                 type="button"
                 disabled={filteredLedgerEntries.length === 0}
+                aria-disabled={filteredLedgerEntries.length === 0}
                 onClick={handleDownloadLedgerCsv}
                 title={
                   filteredLedgerEntries.length === 0
                     ? 'কোনো লেজার এন্ট্রি না থাকায় ডাউনলোড বন্ধ আছে'
                     : 'লেজার CSV ডাউনলোড করুন'
                 }
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#0E6B5C]/24 dark:border-[#FAF6F0]/18 px-3 py-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#FAF6F0] hover:border-[#E9A426] transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                className={
+                  filteredLedgerEntries.length === 0
+                    ? 'inline-flex items-center gap-1.5 rounded-xl border border-dashed border-[#0E6B5C]/22 dark:border-[#FAF6F0]/18 bg-[#0E6B5C]/[0.05] dark:bg-[#FAF6F0]/[0.04] px-3 py-1.5 text-xs font-semibold text-[#6B857F] dark:text-[#7E9B94] opacity-65 cursor-not-allowed select-none'
+                    : 'inline-flex items-center gap-1.5 rounded-xl border border-[#0E6B5C]/24 dark:border-[#FAF6F0]/18 px-3 py-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#FAF6F0] hover:border-[#E9A426] transition-colors cursor-pointer'
+                }
               >
                 <Download className="h-3.5 w-3.5" strokeWidth={2} />
                 <span>CSV ডাউনলোড</span>

@@ -979,8 +979,10 @@ export function buildUsageLedgerEntries(
   tenant: TenantRecord | null,
   orders: BillingOrderRecord[],
   calls: TenantCallRecord[],
+  fallbackTrialMinutes = 5,
 ): UsageLedgerEntry[] {
   const entries: UsageLedgerEntry[] = [];
+  let hasPaidOrder = false;
 
   for (const ord of orders) {
     if (ord.status !== 'paid' && ord.status !== 'manual-approved') continue;
@@ -993,6 +995,7 @@ export function buildUsageLedgerEntries(
             ord.planSnapshot?.bonusMinutes || 0,
           );
     if (mins <= 0) continue;
+    hasPaidOrder = true;
     const tsRaw = ord.paidAt ?? ord.createdAt ?? null;
     const tsMs = parseDateValue(tsRaw)?.getTime() ?? 0;
     entries.push({
@@ -1012,17 +1015,38 @@ export function buildUsageLedgerEntries(
     });
   }
 
-  const trialMins = Math.max(0, Number(tenant?.trialMinutesCredited) || 0);
-  if (tenant?.trialGranted && trialMins > 0) {
+  let totalCallMinutesDebited = 0;
+  for (const call of calls) {
+    const mins = getCallMinutesCharged(call);
+    if (mins > 0) totalCallMinutesDebited += mins;
+  }
+
+  const explicitTrialMins = Math.max(0, Number(tenant?.trialMinutesCredited) || 0);
+  const currentBalance = Math.max(0, Number(tenant?.minutesBalance) || 0);
+  const reconstructedFromBalance = !hasPaidOrder
+    ? Math.max(0, Math.round((currentBalance + totalCallMinutesDebited) * 10) / 10)
+    : 0;
+
+  let inferredTrialMins = 0;
+  if (explicitTrialMins > 0) {
+    inferredTrialMins = explicitTrialMins;
+  } else if (tenant?.trialGranted) {
+    const fallbackMins = Math.max(0, Math.round(Number(fallbackTrialMinutes) || 0));
+    inferredTrialMins = Math.max(fallbackMins, reconstructedFromBalance);
+  } else if (tenant && tenant.plan === 'trial' && !hasPaidOrder && reconstructedFromBalance > 0) {
+    inferredTrialMins = reconstructedFromBalance;
+  }
+
+  if (tenant && inferredTrialMins > 0) {
     const tsRaw = tenant.trialGrantedAt ?? tenant.createdAt ?? null;
     const tsMs = parseDateValue(tsRaw)?.getTime() ?? 0;
     entries.push({
       id: `trial_${tenant.tenantId}`,
       kind: 'credit_trial',
       direction: 'credit',
-      minutesDelta: trialMins,
+      minutesDelta: inferredTrialMins,
       title: 'ফ্রি ট্রায়াল ক্রেডিট',
-      subtitle: 'নতুন অ্যাকাউন্ট ট্রায়াল ব্যালান্স',
+      subtitle: 'নতুন অ্যাকাউন্ট ফ্রি ট্রায়াল ব্যালান্স',
       reference: 'TRIAL',
       timestampMs: tsMs,
       timestampRaw: tsRaw,

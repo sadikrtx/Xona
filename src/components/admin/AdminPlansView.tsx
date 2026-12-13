@@ -120,6 +120,7 @@ export function AdminPlansView() {
 
   const autoSeededRef = useRef(false);
   const autoDedupedRef = useRef(false);
+  const paymentDirtyRef = useRef(false);
 
   // Subscribe to canonical plans/{planId} collection without orderBy so docs missing sortOrder never vanish
   useEffect(() => {
@@ -174,14 +175,16 @@ export function AdminPlansView() {
     }
 
     const dedupeCheck = computePlanDedupePlan(plans);
-    if (dedupeCheck.duplicateCount > 0 && !autoDedupedRef.current) {
+    if (dedupeCheck.needsSync && !autoDedupedRef.current) {
       autoDedupedRef.current = true;
       setSyncingCanonical(true);
       void executePlanDedupeAndCanonicalSync(db, plans)
         .then((res) => {
-          if (res.removedCount > 0 || res.updatedCount > 0) {
+          if (res.removedCount > 0 || res.updatedCount > 0 || res.createdCount > 0) {
             setDedupeNotice(
-              `${formatBnNumber(res.removedCount)}টি ডুপ্লিকেট প্যাকেজ স্বয়ংক্রিয়ভাবে মুছে মূল ৩টি সক্রিয় প্যাকেজ (স্টার্টার, গ্রোথ, বিজনেস) সংরক্ষণ করা হয়েছে।`,
+              res.removedCount > 0
+                ? `${formatBnNumber(res.removedCount)}টি ডুপ্লিকেট প্যাকেজ স্বয়ংক্রিয়ভাবে মুছে মূল ৩টি সক্রিয় প্যাকেজ (স্টার্টার, গ্রোথ, বিজনেস) সংরক্ষণ করা হয়েছে।`
+                : 'মূল ৩টি ক্যানোনিকাল প্যাকেজ (স্টার্টার, গ্রোথ, বিজনেস) স্বয়ংক্রিয়ভাবে হালনাগাদ করা হয়েছে।',
             );
           }
         })
@@ -195,32 +198,34 @@ export function AdminPlansView() {
     }
   }, [loadingPlans, plansLoadError, plans]);
 
-  // Subscribe to settings/payment
+  // Subscribe to settings/payment (never overwrite unsaved edits in Support WhatsApp or PayVerify URLs)
   useEffect(() => {
     const unsub = onSnapshot(
       doc(db, 'settings', 'payment'),
       (snap) => {
-        if (snap.exists()) {
-          const data = snap.data() as Partial<PaymentSettings>;
-          setPayVerifyEnabled(data.payVerifyEnabled === true);
-          setPayBaseUrl(
-            typeof data.payBaseUrl === 'string' && data.payBaseUrl.trim()
-              ? data.payBaseUrl.trim()
-              : DEFAULT_PAYVERIFY_BASE_URL,
-          );
-          setPayWebUrl(
-            typeof data.payWebUrl === 'string' && data.payWebUrl.trim()
-              ? data.payWebUrl.trim()
-              : DEFAULT_PAYVERIFY_WEB_URL,
-          );
-          setSupportWhatsApp(
-            typeof data.supportWhatsApp === 'string' ? data.supportWhatsApp : '',
-          );
-        } else {
-          setPayVerifyEnabled(false);
-          setPayBaseUrl(DEFAULT_PAYVERIFY_BASE_URL);
-          setPayWebUrl(DEFAULT_PAYVERIFY_WEB_URL);
-          setSupportWhatsApp('');
+        if (!paymentDirtyRef.current) {
+          if (snap.exists()) {
+            const data = snap.data() as Partial<PaymentSettings>;
+            setPayVerifyEnabled(data.payVerifyEnabled === true);
+            setPayBaseUrl(
+              typeof data.payBaseUrl === 'string' && data.payBaseUrl.trim()
+                ? data.payBaseUrl.trim()
+                : DEFAULT_PAYVERIFY_BASE_URL,
+            );
+            setPayWebUrl(
+              typeof data.payWebUrl === 'string' && data.payWebUrl.trim()
+                ? data.payWebUrl.trim()
+                : DEFAULT_PAYVERIFY_WEB_URL,
+            );
+            setSupportWhatsApp(
+              typeof data.supportWhatsApp === 'string' ? data.supportWhatsApp : '',
+            );
+          } else {
+            setPayVerifyEnabled(false);
+            setPayBaseUrl(DEFAULT_PAYVERIFY_BASE_URL);
+            setPayWebUrl(DEFAULT_PAYVERIFY_WEB_URL);
+            setSupportWhatsApp('');
+          }
         }
         setPaymentLoaded(true);
       },
@@ -488,6 +493,7 @@ export function AdminPlansView() {
         },
         { merge: true },
       );
+      paymentDirtyRef.current = false;
       setPaymentSavedNotice(true);
       window.setTimeout(() => setPaymentSavedNotice(false), 3500);
     } catch (err) {
@@ -595,9 +601,19 @@ export function AdminPlansView() {
       )}
 
       {dedupeNotice && (
-        <div className="rounded-2xl border border-[#2FBF71]/40 bg-[#2FBF71]/10 px-4 py-3 flex items-center gap-2.5 text-sm font-semibold text-[#177442] dark:text-[#7CE8AB]">
-          <Check className="h-4 w-4 shrink-0" strokeWidth={2.2} />
-          <span>{dedupeNotice}</span>
+        <div className="rounded-2xl border border-[#2FBF71]/40 bg-[#2FBF71]/10 px-4 py-3 flex items-center justify-between gap-2.5 text-sm font-semibold text-[#177442] dark:text-[#7CE8AB]">
+          <div className="flex items-center gap-2.5">
+            <Check className="h-4 w-4 shrink-0" strokeWidth={2.2} />
+            <span>{dedupeNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDedupeNotice(null)}
+            aria-label="বার্তা বন্ধ করুন"
+            className="rounded-full p-1 hover:bg-[#2FBF71]/15 cursor-pointer shrink-0"
+          >
+            <X className="h-3.5 w-3.5" strokeWidth={2.2} />
+          </button>
         </div>
       )}
 
@@ -1176,7 +1192,10 @@ export function AdminPlansView() {
                 <input
                   type="checkbox"
                   checked={payVerifyEnabled}
-                  onChange={(e) => setPayVerifyEnabled(e.target.checked)}
+                  onChange={(e) => {
+                    paymentDirtyRef.current = true;
+                    setPayVerifyEnabled(e.target.checked);
+                  }}
                   className="h-5 w-5 accent-[#0E6B5C] dark:accent-[#E9A426] cursor-pointer"
                 />
               </label>
@@ -1194,7 +1213,10 @@ export function AdminPlansView() {
                     type="url"
                     maxLength={300}
                     value={payBaseUrl}
-                    onChange={(e) => setPayBaseUrl(e.target.value)}
+                    onChange={(e) => {
+                      paymentDirtyRef.current = true;
+                      setPayBaseUrl(e.target.value);
+                    }}
                     className="xona-input font-mono text-xs"
                   />
                 </div>
@@ -1211,7 +1233,10 @@ export function AdminPlansView() {
                     type="url"
                     maxLength={300}
                     value={payWebUrl}
-                    onChange={(e) => setPayWebUrl(e.target.value)}
+                    onChange={(e) => {
+                      paymentDirtyRef.current = true;
+                      setPayWebUrl(e.target.value);
+                    }}
                     className="xona-input font-mono text-xs"
                   />
                 </div>
@@ -1222,7 +1247,7 @@ export function AdminPlansView() {
                   htmlFor="pay-support-whatsapp"
                   className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
                 >
-                  সাপোর্ট WhatsApp নাম্বার (ঐচ্ছিক — পেমেন্ট গেটওয়ে না থাকলে দেখাবে)
+                  সাপোর্ট WhatsApp নাম্বার (ঐচ্ছিক — সবসময় এডিটযোগ্য)
                 </label>
                 <div className="relative">
                   <MessageCircle
@@ -1234,7 +1259,10 @@ export function AdminPlansView() {
                     type="text"
                     maxLength={30}
                     value={supportWhatsApp}
-                    onChange={(e) => setSupportWhatsApp(e.target.value)}
+                    onChange={(e) => {
+                      paymentDirtyRef.current = true;
+                      setSupportWhatsApp(e.target.value);
+                    }}
                     placeholder="01XXXXXXXXX"
                     className="xona-input pl-10 font-mono text-sm"
                   />

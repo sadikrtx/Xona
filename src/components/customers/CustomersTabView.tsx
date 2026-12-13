@@ -422,7 +422,17 @@ export const CustomersTabView: React.FC<CustomersTabViewProps> = ({
               type="button"
               onClick={handleExportCsv}
               disabled={exportingCsv || filteredCustomers.length === 0}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#0E6B5C]/40 bg-[#FFFFFF] dark:bg-[#0B2823] text-xs font-bold text-[#0E6B5C] dark:text-[#7CEAD0] hover:bg-[#0E6B5C]/10 disabled:opacity-45 transition-colors"
+              aria-disabled={exportingCsv || filteredCustomers.length === 0}
+              title={
+                filteredCustomers.length === 0
+                  ? 'কোনো কাস্টমার না থাকায় CSV এক্সপোর্ট বন্ধ আছে'
+                  : 'ফিল্টার করা কাস্টমার CSV ডাউনলোড করুন'
+              }
+              className={
+                exportingCsv || filteredCustomers.length === 0
+                  ? 'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-dashed border-[#0E6B5C]/22 dark:border-[#FAF6F0]/18 bg-[#0E6B5C]/[0.05] dark:bg-[#FAF6F0]/[0.04] text-xs font-bold text-[#6B857F] dark:text-[#7E9B94] opacity-65 cursor-not-allowed select-none'
+                  : 'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#0E6B5C]/40 bg-[#FFFFFF] dark:bg-[#0B2823] text-xs font-bold text-[#0E6B5C] dark:text-[#7CEAD0] hover:bg-[#0E6B5C]/10 transition-colors cursor-pointer'
+              }
             >
               <Download className="w-3.5 h-3.5" />
               <span>{exportingCsv ? 'তৈরি হচ্ছে...' : 'CSV এক্সপোর্ট'}</span>

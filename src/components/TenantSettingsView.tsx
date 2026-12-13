@@ -35,6 +35,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
@@ -77,6 +78,37 @@ type SettingsSectionId =
   | 'security'
   | 'abuse'
   | 'privacy';
+
+function translateSettingsError(error: unknown, actionLabel: string): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: string }).code).toLowerCase()
+      : '';
+  const rawMessage = error instanceof Error ? error.message : String(error ?? '');
+  const lower = rawMessage.toLowerCase();
+
+  if (
+    code === 'permission-denied' ||
+    lower.includes('permission-denied') ||
+    lower.includes('insufficient permissions')
+  ) {
+    return `${actionLabel} সংরক্ষণ/লোড করার অনুমতি মেলেনি (permission-denied)। আপনার মালিক অ্যাকাউন্ট সক্রিয় কিনা এবং Firebase Console-এ সর্বশেষ firestore.rules পাবলিশ করা আছে কিনা যাচাই করুন।`;
+  }
+  if (code === 'unauthenticated' || lower.includes('unauthenticated')) {
+    return `${actionLabel} ব্যর্থ — আপনার লগইন সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।`;
+  }
+  if (code === 'unavailable' || lower.includes('unavailable') || lower.includes('offline')) {
+    return `${actionLabel} ব্যর্থ — Firestore সার্ভারে সংযোগ পাওয়া যাচ্ছে না। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।`;
+  }
+  if (code === 'invalid-argument' || lower.includes('invalid-argument')) {
+    return `${actionLabel} ব্যর্থ — প্রদত্ত তথ্যের ফরম্যাট সঠিক নয় (invalid-argument)। প্রতিটি ঘর যাচাই করে আবার চেষ্টা করুন।`;
+  }
+  if (code === 'not-found' || lower.includes('not-found')) {
+    return `${actionLabel} ব্যর্থ — ব্যবসার প্রোফাইল ডকুমেন্ট খুঁজে পাওয়া যায়নি (not-found)।`;
+  }
+  const suffix = code ? ` (${code})` : '';
+  return `${actionLabel} সম্পন্ন করা যায়নি${suffix}। অনুগ্রহ করে আবার চেষ্টা করুন।`;
+}
 
 export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
   const { user, userLink, totpEnabled, markTotpVerifiedForSession } = useAuth();
@@ -311,12 +343,19 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
     }
   };
 
+  const isOwnerAccount =
+    userLink?.role === 'owner' || (Boolean(tenant?.ownerUid) && tenant?.ownerUid === user?.uid);
+
   const handleSaveBusiness = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorBanner(null);
 
     if (!tenant?.tenantId) {
       setErrorBanner('অ্যাকাউন্টের তথ্য পাওয়া যায়নি। অনুগ্রহ করে আবার লগইন করুন।');
+      return;
+    }
+    if (!isOwnerAccount) {
+      setErrorBanner('শুধু ব্যবসার মালিক ব্যবসার তথ্য পরিবর্তন করতে পারবেন।');
       return;
     }
 
@@ -345,13 +384,10 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
       });
       void syncPublicWidgetIfPresent(tenant, { businessName: cleanName });
       setEditingBusiness(false);
-      showToast('সেভ হয়েছে');
+      showToast('ব্যবসার তথ্য সেভ হয়েছে');
     } catch (error) {
-      try {
-        handleFirestoreError(error, OperationType.UPDATE, `tenants/${tenant.tenantId}`);
-      } catch {
-        setErrorBanner('ব্যবসার তথ্য সংরক্ষণ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
-      }
+      console.error('Business info save failed:', error);
+      setErrorBanner(translateSettingsError(error, 'ব্যবসার তথ্য'));
     } finally {
       setSavingBusiness(false);
     }
@@ -374,6 +410,10 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
       setErrorBanner('অ্যাকাউন্টের তথ্য পাওয়া যায়নি।');
       return;
     }
+    if (!isOwnerAccount) {
+      setErrorBanner('শুধু ব্যবসার মালিক AI পরিচিতি পরিবর্তন করতে পারবেন।');
+      return;
+    }
 
     const cleanBotName = botName.trim().slice(0, 80);
     const cleanGreeting = greeting.trim().slice(0, 300);
@@ -393,13 +433,10 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
         },
       });
       void syncPublicWidgetIfPresent(tenant, { botName: cleanBotName });
-      showToast('সেভ হয়েছে');
+      showToast('AI পরিচিতি সেভ হয়েছে');
     } catch (error) {
-      try {
-        handleFirestoreError(error, OperationType.UPDATE, `tenants/${tenant.tenantId}`);
-      } catch {
-        setErrorBanner('AI পরিচিতি সংরক্ষণ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
-      }
+      console.error('AI identity save failed:', error);
+      setErrorBanner(translateSettingsError(error, 'AI পরিচিতি'));
     } finally {
       setSavingAi(false);
     }
@@ -419,6 +456,10 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
       setErrorBanner('অ্যাকাউন্টের তথ্য পাওয়া যায়নি।');
       return;
     }
+    if (!isOwnerAccount) {
+      setErrorBanner('শুধু ব্যবসার মালিক অফিস সময় পরিবর্তন করতে পারবেন।');
+      return;
+    }
 
     if (!openTime || !closeTime) {
       setErrorBanner('অফিস খোলা ও বন্ধের সময় নির্বাচন করুন।');
@@ -434,13 +475,10 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
           holidays: holidays.slice(0, 7),
         },
       });
-      showToast('সেভ হয়েছে');
+      showToast('অফিস সময় সেভ হয়েছে');
     } catch (error) {
-      try {
-        handleFirestoreError(error, OperationType.UPDATE, `tenants/${tenant.tenantId}`);
-      } catch {
-        setErrorBanner('অফিস সময় সংরক্ষণ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
-      }
+      console.error('Office hours save failed:', error);
+      setErrorBanner(translateSettingsError(error, 'অফিস সময়'));
     } finally {
       setSavingHours(false);
     }
@@ -449,6 +487,10 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
   const handleSaveAlerts = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!tenant) return;
+    if (!isOwnerAccount) {
+      setErrorBanner('শুধু ব্যবসার মালিক অ্যালার্ট সেটিংস পরিবর্তন করতে পারবেন।');
+      return;
+    }
     setErrorBanner(null);
     setSavingAlerts(true);
     try {
@@ -469,11 +511,8 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
       });
       showToast('অ্যালার্ট ও সুপারভাইজার নীতি সেভ হয়েছে');
     } catch (error) {
-      try {
-        handleFirestoreError(error, OperationType.UPDATE, `tenants/${tenant.tenantId}`);
-      } catch {
-        setErrorBanner('অ্যালার্ট সেটিংস সংরক্ষণ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
-      }
+      console.error('Alert settings save failed:', error);
+      setErrorBanner(translateSettingsError(error, 'অ্যালার্ট সেটিংস'));
     } finally {
       setSavingAlerts(false);
     }
@@ -482,6 +521,10 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
   const handleSavePrivacy = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!tenant?.tenantId) return;
+    if (!isOwnerAccount) {
+      setErrorBanner('শুধু ব্যবসার মালিক CRM প্রাইভেসি সেটিংস পরিবর্তন করতে পারবেন।');
+      return;
+    }
     setErrorBanner(null);
     setSavingPrivacy(true);
     try {
@@ -493,18 +536,13 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
       });
       showToast('CRM ও প্রাইভেসি সেটিংস সেভ হয়েছে');
     } catch (error) {
-      try {
-        handleFirestoreError(error, OperationType.UPDATE, `tenants/${tenant.tenantId}`);
-      } catch {
-        setErrorBanner('CRM প্রাইভেসি সেটিংস সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।');
-      }
+      console.error('CRM privacy settings save failed:', error);
+      setErrorBanner(translateSettingsError(error, 'CRM প্রাইভেসি সেটিংস'));
     } finally {
       setSavingPrivacy(false);
     }
   };
 
-  const isOwnerAccount =
-    userLink?.role === 'owner' || (Boolean(tenant?.ownerUid) && tenant?.ownerUid === user?.uid);
   const hasPasswordProvider = Boolean(
     user?.providerData?.some((p) => p.providerId === 'password'),
   );
@@ -626,11 +664,8 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
       setSessionIdleMinutes(cleanMins);
       showToast('সেশন ও নিরাপত্তা সেটিংস সেভ হয়েছে');
     } catch (error) {
-      try {
-        handleFirestoreError(error, OperationType.UPDATE, `tenants/${tenant.tenantId}`);
-      } catch {
-        setErrorBanner('সেশন নিরাপত্তা সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।');
-      }
+      console.error('Session security save failed:', error);
+      setErrorBanner(translateSettingsError(error, 'সেশন নিরাপত্তা'));
     } finally {
       setSavingSecurity(false);
     }
@@ -674,11 +709,8 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
       setBlockedOriginsText(normalized.blockedOrigins.join('\n'));
       showToast('অপব্যবহার ও খরচ সুরক্ষা সেটিংস সেভ হয়েছে');
     } catch (error) {
-      try {
-        handleFirestoreError(error, OperationType.UPDATE, `tenants/${tenant.tenantId}`);
-      } catch {
-        setErrorBanner('খরচ সুরক্ষা সেটিংস সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।');
-      }
+      console.error('Abuse protection save failed:', error);
+      setErrorBanner(translateSettingsError(error, 'খরচ সুরক্ষা সেটিংস'));
     } finally {
       setSavingAbuse(false);
     }
@@ -689,11 +721,32 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
     setErrorBanner(null);
     setExportingJson(true);
     try {
-      const [knowledgeSnap, callsSnap, customersSnap] = await Promise.all([
-        getDocs(query(collection(db, 'tenants', tenant.tenantId, 'knowledgeItems'), limit(500))),
+      const [knowledgeRes, callsRes, customersRes] = await Promise.allSettled([
+        getDocs(
+          query(
+            collection(db, 'tenants', tenant.tenantId, 'knowledgeItems'),
+            where('tenantId', '==', tenant.tenantId),
+            limit(500),
+          ),
+        ),
         getDocs(query(collection(db, 'tenants', tenant.tenantId, 'calls'), limit(500))),
         getDocs(query(collection(db, 'tenants', tenant.tenantId, 'customers'), limit(500))),
       ]);
+
+      const failedSections: { label: string; reason: unknown }[] = [];
+      if (knowledgeRes.status === 'rejected') {
+        failedSections.push({ label: 'জ্ঞানভাণ্ডার', reason: knowledgeRes.reason });
+      }
+      if (callsRes.status === 'rejected') {
+        failedSections.push({ label: 'কল হিস্ট্রি', reason: callsRes.reason });
+      }
+      if (customersRes.status === 'rejected') {
+        failedSections.push({ label: 'কাস্টমার CRM', reason: customersRes.reason });
+      }
+
+      if (failedSections.length === 3) {
+        throw failedSections[0].reason;
+      }
 
       const exportBundle = sanitizeForExport({
         exportedAt: new Date().toISOString(),
@@ -701,16 +754,32 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
         businessProfile: {
           ...tenant,
         },
-        knowledge: knowledgeSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
-        recentCalls: callsSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
-        customers: customersSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+        knowledge:
+          knowledgeRes.status === 'fulfilled'
+            ? knowledgeRes.value.docs.map((d) => ({ id: d.id, ...d.data() }))
+            : [],
+        recentCalls:
+          callsRes.status === 'fulfilled'
+            ? callsRes.value.docs.map((d) => ({ id: d.id, ...d.data() }))
+            : [],
+        customers:
+          customersRes.status === 'fulfilled'
+            ? customersRes.value.docs.map((d) => ({ id: d.id, ...d.data() }))
+            : [],
       });
 
       const dateTag = new Date().toISOString().slice(0, 10);
       triggerJsonDownload(`xona-backup-${tenant.tenantId}-${dateTag}.json`, exportBundle);
-      showToast('নিরাপদ JSON ব্যাকআপ ডাউনলোড শুরু হয়েছে');
-    } catch {
-      setErrorBanner('ডেটা এক্সপোর্ট করতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।');
+      if (failedSections.length > 0) {
+        setErrorBanner(
+          `আংশিক ব্যাকআপ ডাউনলোড হয়েছে — ${failedSections.map((f) => f.label).join(', ')} পড়া যায়নি (${translateSettingsError(failedSections[0].reason, failedSections[0].label)})`,
+        );
+      } else {
+        showToast('নিরাপদ JSON ব্যাকআপ ডাউনলোড শুরু হয়েছে');
+      }
+    } catch (error) {
+      console.error('JSON backup export failed:', error);
+      setErrorBanner(translateSettingsError(error, 'JSON ব্যাকআপ এক্সপোর্ট'));
     } finally {
       setExportingJson(false);
     }

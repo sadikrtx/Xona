@@ -278,20 +278,31 @@ export function AdminCallsView({
             </select>
           </div>
 
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            disabled={loading || visibleCalls.length === 0 || activeSubTab === 'unanswered'}
-            title={
-              visibleCalls.length === 0
-                ? 'এক্সপোর্ট করার মতো কোনো কল নেই'
-                : 'বর্তমান তালিকা CSV ফাইল হিসেবে ডাউনলোড করুন'
-            }
-            className="xona-btn-secondary py-2.5 px-4 text-xs sm:text-sm cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
-          >
-            <Download className="h-4 w-4" strokeWidth={1.9} />
-            <span>CSV এক্সপোর্ট</span>
-          </button>
+          {(() => {
+            const csvDisabled =
+              loading || visibleCalls.length === 0 || activeSubTab === 'unanswered';
+            return (
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                disabled={csvDisabled}
+                aria-disabled={csvDisabled}
+                title={
+                  csvDisabled
+                    ? 'এক্সপোর্ট করার মতো কোনো কল নেই'
+                    : 'বর্তমান তালিকা CSV ফাইল হিসেবে ডাউনলোড করুন'
+                }
+                className={`inline-flex items-center gap-2 rounded-xl py-2.5 px-4 text-xs sm:text-sm font-medium whitespace-nowrap transition-colors ${
+                  csvDisabled
+                    ? 'border border-dashed border-[#0F2421]/18 dark:border-[#FAF6F0]/18 bg-[#0F2421]/[0.04] dark:bg-[#FAF6F0]/[0.04] text-[#0F2421]/40 dark:text-[#FAF6F0]/40 cursor-not-allowed select-none'
+                    : 'xona-btn-secondary cursor-pointer'
+                }`}
+              >
+                <Download className="h-4 w-4" strokeWidth={1.9} />
+                <span>CSV এক্সপোর্ট</span>
+              </button>
+            );
+          })()}
         </div>
       </div>
 

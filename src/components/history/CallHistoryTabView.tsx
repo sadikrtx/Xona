@@ -598,6 +598,7 @@ export function CallHistoryTabView({
                 <button
                   type="button"
                   disabled={filteredCalls.length === 0}
+                  aria-disabled={filteredCalls.length === 0}
                   title={
                     filteredCalls.length === 0
                       ? 'ডাউনলোড করার মতো কোনো কল নেই'
@@ -608,7 +609,11 @@ export function CallHistoryTabView({
                   }}
                   onMouseLeave={() => setShowCsvTooltip(false)}
                   onClick={() => exportCallsToCsv(filteredCalls, tenant?.businessName)}
-                  className="xona-btn-secondary px-4 py-2 text-xs sm:text-sm cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                  className={
+                    filteredCalls.length === 0
+                      ? 'inline-flex items-center justify-center gap-1.5 rounded-full border border-dashed border-[#0E6B5C]/22 dark:border-[#FAF6F0]/18 bg-[#0E6B5C]/[0.05] dark:bg-[#FAF6F0]/[0.04] px-4 py-2 text-xs sm:text-sm font-semibold text-[#6B857F] dark:text-[#7E9B94] opacity-65 cursor-not-allowed select-none'
+                      : 'xona-btn-secondary px-4 py-2 text-xs sm:text-sm cursor-pointer'
+                  }
                 >
                   <Download className="h-3.5 w-3.5" strokeWidth={2} />
                   <span>CSV ডাউনলোড</span>

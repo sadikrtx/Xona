@@ -458,7 +458,8 @@ service cloud.firestore {
           'alertSettings', 'recordingConsentEnabled', 'crmSettings',
           'securitySettings', 'abuseSettings', 'billingPreferences',
           'trialGranted', 'trialGrantedAt', 'trialMinutesCredited',
-          'plan', 'minutesBalance', 'status', 'statusReason', 'todayCalls', 'totalCalls', 'createdAt'
+          'plan', 'minutesBalance', 'status', 'statusReason', 'todayCalls', 'totalCalls',
+          'createdAt', 'updatedAt', 'lastCallAt'
         ]) &&
         data.tenantId is string &&
         data.tenantId == tenantId &&
@@ -466,7 +467,7 @@ service cloud.firestore {
         data.businessName is string &&
         data.businessName.size() >= 1 &&
         data.businessName.size() <= 120 &&
-        (!('businessType' in data) || (data.businessType is string && data.businessType.size() <= 80)) &&
+        (!('businessType' in data) || data.businessType == null || (data.businessType is string && data.businessType.size() <= 80)) &&
         data.ownerUid is string &&
         isValidId(data.ownerUid) &&
         data.ownerName is string &&
@@ -475,15 +476,15 @@ service cloud.firestore {
         data.ownerEmail is string &&
         data.ownerEmail.size() >= 3 &&
         data.ownerEmail.size() <= 254 &&
-        (!('phone' in data) || (data.phone is string && data.phone.size() <= 30)) &&
-        (!('address' in data) || (data.address is string && data.address.size() <= 250)) &&
-        (!('websiteUrl' in data) || (data.websiteUrl is string && data.websiteUrl.size() <= 200)) &&
+        (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 30)) &&
+        (!('address' in data) || data.address == null || (data.address is string && data.address.size() <= 250)) &&
+        (!('websiteUrl' in data) || data.websiteUrl == null || (data.websiteUrl is string && data.websiteUrl.size() <= 200)) &&
         (!('setup' in data) || isValidTenantSetup(data.setup)) &&
         (!('aiSettings' in data) || isValidAiSettings(data.aiSettings)) &&
         (!('officeHours' in data) || isValidOfficeHours(data.officeHours)) &&
         (!('aiRules' in data) || isValidAiRules(data.aiRules)) &&
         (!('liveData' in data) || isValidLiveData(data.liveData)) &&
-        (!('widgetKey' in data) || (data.widgetKey is string && isValidId(data.widgetKey) && data.widgetKey.size() >= 5)) &&
+        (!('widgetKey' in data) || data.widgetKey == null || (data.widgetKey is string && isValidId(data.widgetKey) && data.widgetKey.size() >= 5)) &&
         (!('allowedOrigins' in data) || (
           data.allowedOrigins is list &&
           data.allowedOrigins.size() <= 30 &&
@@ -513,7 +514,38 @@ service cloud.firestore {
         data.totalCalls is number &&
         data.totalCalls >= 0 &&
         data.totalCalls <= 100000000 &&
-        data.createdAt is timestamp;
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp) &&
+        (!('lastCallAt' in data) || data.lastCallAt == null || data.lastCallAt is timestamp);
+    }
+
+    // Validates only the changed owner-editable fields on update so existing server/Worker metadata never blocks settings saves
+    function isValidTenantEditableChanges(data, diffKeys) {
+      return (!diffKeys.hasAny(['businessName']) || (data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120)) &&
+        (!diffKeys.hasAny(['businessType']) || data.businessType == null || (data.businessType is string && data.businessType.size() <= 80)) &&
+        (!diffKeys.hasAny(['ownerName']) || (data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 100)) &&
+        (!diffKeys.hasAny(['phone']) || data.phone == null || (data.phone is string && data.phone.size() <= 30)) &&
+        (!diffKeys.hasAny(['address']) || data.address == null || (data.address is string && data.address.size() <= 250)) &&
+        (!diffKeys.hasAny(['websiteUrl']) || data.websiteUrl == null || (data.websiteUrl is string && data.websiteUrl.size() <= 200)) &&
+        (!diffKeys.hasAny(['setup']) || isValidTenantSetup(data.setup)) &&
+        (!diffKeys.hasAny(['aiSettings']) || isValidAiSettings(data.aiSettings)) &&
+        (!diffKeys.hasAny(['officeHours']) || isValidOfficeHours(data.officeHours)) &&
+        (!diffKeys.hasAny(['aiRules']) || isValidAiRules(data.aiRules)) &&
+        (!diffKeys.hasAny(['liveData']) || isValidLiveData(data.liveData)) &&
+        (!diffKeys.hasAny(['widgetKey']) || data.widgetKey == null || (data.widgetKey is string && isValidId(data.widgetKey) && data.widgetKey.size() >= 5)) &&
+        (!diffKeys.hasAny(['allowedOrigins']) || (
+          data.allowedOrigins is list &&
+          data.allowedOrigins.size() <= 30 &&
+          (data.allowedOrigins.size() == 0 || (data.allowedOrigins[0] is string && data.allowedOrigins[0].size() >= 8 && data.allowedOrigins[0].size() <= 200))
+        )) &&
+        (!diffKeys.hasAny(['widgetSettings']) || isValidWidgetSettings(data.widgetSettings)) &&
+        (!diffKeys.hasAny(['alertSettings']) || isValidAlertSettings(data.alertSettings)) &&
+        (!diffKeys.hasAny(['recordingConsentEnabled']) || data.recordingConsentEnabled is bool) &&
+        (!diffKeys.hasAny(['crmSettings']) || isValidCrmSettings(data.crmSettings)) &&
+        (!diffKeys.hasAny(['securitySettings']) || isValidTenantSecuritySettings(data.securitySettings)) &&
+        (!diffKeys.hasAny(['abuseSettings']) || isValidTenantAbuseSettings(data.abuseSettings)) &&
+        (!diffKeys.hasAny(['billingPreferences']) || isValidBillingPreferences(data.billingPreferences)) &&
+        (!diffKeys.hasAny(['updatedAt']) || data.updatedAt == request.time);
     }
 
     function isExpectedTrialMinutes(mins) {
@@ -1657,7 +1689,6 @@ service cloud.firestore {
 
       allow update: if isSignedIn() &&
         isValidId(tenantId) &&
-        isValidTenant(incoming(), tenantId) &&
         incoming().tenantId == existing().tenantId &&
         incoming().ownerUid == existing().ownerUid &&
         incoming().ownerEmail == existing().ownerEmail &&
@@ -1672,8 +1703,19 @@ service cloud.firestore {
               'alertSettings', 'recordingConsentEnabled', 'crmSettings',
               'securitySettings', 'abuseSettings', 'billingPreferences',
               'trialGranted', 'trialGrantedAt', 'trialMinutesCredited',
-              'plan', 'minutesBalance', 'status', 'statusReason', 'todayCalls', 'totalCalls'
-            ])
+              'plan', 'minutesBalance', 'status', 'statusReason', 'todayCalls', 'totalCalls',
+              'updatedAt'
+            ]) &&
+            isValidTenantEditableChanges(incoming(), incoming().diff(existing()).affectedKeys()) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['plan']) || (incoming().plan is string && incoming().plan in ['trial', 'starter', 'growth', 'business'])) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['minutesBalance']) || (incoming().minutesBalance is number && incoming().minutesBalance >= 0 && incoming().minutesBalance <= 10000000)) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['status']) || (incoming().status is string && incoming().status in ['active', 'paused', 'suspended'])) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['statusReason']) || incoming().statusReason == null || (incoming().statusReason is string && incoming().statusReason.size() <= 300)) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['todayCalls']) || (incoming().todayCalls is number && incoming().todayCalls >= 0 && incoming().todayCalls <= 10000000)) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['totalCalls']) || (incoming().totalCalls is number && incoming().totalCalls >= 0 && incoming().totalCalls <= 100000000)) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['trialGranted']) || incoming().trialGranted is bool) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['trialGrantedAt']) || incoming().trialGrantedAt == null || incoming().trialGrantedAt is timestamp) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['trialMinutesCredited']) || (incoming().trialMinutesCredited is number && incoming().trialMinutesCredited >= 0 && incoming().trialMinutesCredited <= 60))
           ) ||
           (
             existing().ownerUid == request.auth.uid &&
@@ -1683,8 +1725,9 @@ service cloud.firestore {
               'setup', 'aiSettings', 'officeHours', 'aiRules', 'liveData',
               'widgetKey', 'allowedOrigins', 'widgetSettings',
               'alertSettings', 'recordingConsentEnabled', 'crmSettings',
-              'securitySettings', 'abuseSettings', 'billingPreferences'
-            ])
+              'securitySettings', 'abuseSettings', 'billingPreferences', 'updatedAt'
+            ]) &&
+            isValidTenantEditableChanges(incoming(), incoming().diff(existing()).affectedKeys())
           ) ||
           (
             existing().ownerUid == request.auth.uid &&
@@ -1710,12 +1753,11 @@ service cloud.firestore {
         allow get: if isSignedIn() &&
           isValidId(tenantId) &&
           isValidId(itemId) &&
-          (isSuperAdmin() || (resource != null && existing().tenantId == tenantId && isTenantOwner(tenantId)));
+          (isSuperAdmin() || isTenantOwner(tenantId) || isActiveTenantStaff(tenantId));
 
         allow list: if isSignedIn() &&
           isValidId(tenantId) &&
-          resource.data.tenantId == tenantId &&
-          (isTenantOwner(tenantId) || isSuperAdmin());
+          (isTenantOwner(tenantId) || isActiveTenantStaff(tenantId) || isSuperAdmin());
 
         allow create: if isSignedIn() &&
           isValidId(tenantId) &&
@@ -2150,7 +2192,6 @@ service cloud.firestore {
 
         allow list: if isSignedIn() &&
           isValidId(tenantId) &&
-          resource.data.startedAt is timestamp &&
           (isActiveTenantMember(tenantId) || isSuperAdmin());
 
         allow create: if isSignedIn() &&
@@ -2193,7 +2234,6 @@ service cloud.firestore {
 
         allow list: if isSignedIn() &&
           isValidId(tenantId) &&
-          resource.data.createdAt is timestamp &&
           (isActiveTenantMember(tenantId) || isSuperAdmin());
 
         allow create: if isSuperAdmin() || (

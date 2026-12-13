@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -49,6 +49,7 @@ import {
   normalizeBillingPlanDoc,
   normalizePlanType,
   sortBillingPlans,
+  syncPublicPlansCatalogSnapshot,
   translateFirestoreBillingError,
 } from '../../lib/billingUtils';
 import { adminDb as db } from '../../lib/firebase';
@@ -116,6 +117,8 @@ export function AdminPlansView() {
   const [paymentSavedNotice, setPaymentSavedNotice] = useState(false);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
 
+  const autoSeededRef = useRef(false);
+
   // Subscribe to canonical plans/{planId} collection without orderBy so docs missing sortOrder never vanish
   useEffect(() => {
     setLoadingPlans(true);
@@ -130,6 +133,9 @@ export function AdminPlansView() {
         setPlans(list);
         setPlansLoadError(null);
         setLoadingPlans(false);
+        if (list.length > 0) {
+          void syncPublicPlansCatalogSnapshot(db, list).catch(() => undefined);
+        }
       },
       (err) => {
         console.error('Admin plans listener failed:', err);
@@ -139,6 +145,28 @@ export function AdminPlansView() {
     );
     return () => unsub();
   }, []);
+
+  // Guarded one-shot seed of exact 3 canonical plans when catalog is completely empty
+  useEffect(() => {
+    if (loadingPlans || plansLoadError || plans.length > 0 || autoSeededRef.current) return;
+    autoSeededRef.current = true;
+    setSyncingCanonical(true);
+    void executePlanDedupeAndCanonicalSync(db, [])
+      .then((res) => {
+        if (res.createdCount > 0) {
+          setDedupeNotice(
+            `মূল ${formatBnNumber(res.createdCount)}টি ক্যানোনিকাল প্যাকেজ (স্টার্টার, গ্রোথ, বিজনেস) স্বয়ংক্রিয়ভাবে যুক্ত হয়েছে।`,
+          );
+        }
+      })
+      .catch((err) => {
+        console.error('Auto-seed canonical plans failed:', err);
+        setPlanError(translateFirestoreBillingError(err, 'plans_write'));
+      })
+      .finally(() => {
+        setSyncingCanonical(false);
+      });
+  }, [loadingPlans, plansLoadError, plans.length]);
 
   // Subscribe to settings/payment
   useEffect(() => {

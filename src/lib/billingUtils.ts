@@ -2,6 +2,7 @@ import {
   doc,
   runTransaction,
   serverTimestamp,
+  setDoc,
   Timestamp,
   updateDoc,
   writeBatch,
@@ -17,6 +18,7 @@ import {
   type BillingOrderStatus,
   type BillingPlanRecord,
   type BillingPlanType,
+  type PublicPlanCatalogItem,
   type TenantCallRecord,
   type TenantRecord,
 } from '../types/xona';
@@ -343,6 +345,43 @@ export function computePlanDedupePlan(existingPlans: BillingPlanRecord[]): PlanD
   return { toDelete, toUpdate, toCreate, duplicateCount, needsSync };
 }
 
+export function toPublicPlanCatalogItems(plans: BillingPlanRecord[]): PublicPlanCatalogItem[] {
+  return sortBillingPlans(plans.filter((p) => p.isActive))
+    .slice(0, 30)
+    .map((p) => ({
+      planId: p.planId || p.id,
+      name: p.name,
+      minutes: p.minutes,
+      bonusMinutes: p.bonusMinutes ?? 0,
+      priceBdt: p.priceBdt,
+      validityDays: p.validityDays ?? 0,
+      type: normalizePlanType(p.type),
+      isPopular: Boolean(p.isPopular),
+      badgeText: p.badgeText ?? null,
+      sortOrder: p.sortOrder ?? 0,
+    }));
+}
+
+export async function syncPublicPlansCatalogSnapshot(
+  db: Firestore,
+  plans: BillingPlanRecord[],
+): Promise<void> {
+  const publicCatalog = toPublicPlanCatalogItems(plans);
+  const starter = publicCatalog.find((p) => detectCanonicalTierKey(p) === 'starter');
+  const growth = publicCatalog.find((p) => detectCanonicalTierKey(p) === 'growth');
+  const business = publicCatalog.find((p) => detectCanonicalTierKey(p) === 'business');
+
+  const payload: Record<string, unknown> = {
+    publicCatalog,
+    updatedAt: serverTimestamp(),
+  };
+  if (starter) payload.starterPrice = String(starter.priceBdt);
+  if (growth) payload.growthPrice = String(growth.priceBdt);
+  if (business) payload.businessPrice = String(business.priceBdt);
+
+  await setDoc(doc(db, 'settings', 'plans'), payload, { merge: true });
+}
+
 export async function executePlanDedupeAndCanonicalSync(
   db: Firestore,
   existingPlans: BillingPlanRecord[],
@@ -354,14 +393,24 @@ export async function executePlanDedupeAndCanonicalSync(
 }> {
   const plan = computePlanDedupePlan(existingPlans);
   if (!plan.needsSync) {
+    try {
+      await syncPublicPlansCatalogSnapshot(db, existingPlans);
+    } catch {
+      // Best-effort public catalog mirror
+    }
     return { removedCount: 0, updatedCount: 0, createdCount: 0, removedNames: [] };
   }
 
   const batch = writeBatch(db);
+  const deletedIds = new Set(plan.toDelete.map((d) => d.id));
+  const updatedMap = new Map<string, CanonicalCorePlanSpec>();
+  const createdRecords: BillingPlanRecord[] = [];
+
   for (const dup of plan.toDelete) {
     batch.delete(doc(db, 'plans', dup.id));
   }
   for (const { existing, spec } of plan.toUpdate) {
+    updatedMap.set(existing.id, spec);
     batch.update(doc(db, 'plans', existing.id), {
       name: spec.name,
       minutes: spec.minutes,
@@ -378,6 +427,20 @@ export async function executePlanDedupeAndCanonicalSync(
   }
   for (const spec of plan.toCreate) {
     const planId = generateBillingPlanId();
+    createdRecords.push({
+      id: planId,
+      planId,
+      name: spec.name,
+      minutes: spec.minutes,
+      bonusMinutes: spec.bonusMinutes,
+      priceBdt: spec.priceBdt,
+      validityDays: spec.validityDays,
+      type: spec.type,
+      isActive: spec.isActive,
+      sortOrder: spec.sortOrder,
+      isPopular: spec.isPopular,
+      badgeText: spec.badgeText,
+    });
     batch.set(doc(db, 'plans', planId), {
       planId,
       name: spec.name,
@@ -396,6 +459,37 @@ export async function executePlanDedupeAndCanonicalSync(
   }
 
   await batch.commit();
+
+  // Best-effort mirror of active public plan summaries to settings/plans
+  const nextPlans: BillingPlanRecord[] = [
+    ...existingPlans
+      .filter((p) => !deletedIds.has(p.id))
+      .map((p) => {
+        const spec = updatedMap.get(p.id);
+        return spec
+          ? {
+              ...p,
+              name: spec.name,
+              minutes: spec.minutes,
+              bonusMinutes: spec.bonusMinutes,
+              priceBdt: spec.priceBdt,
+              validityDays: spec.validityDays,
+              type: spec.type,
+              isActive: spec.isActive,
+              sortOrder: spec.sortOrder,
+              isPopular: spec.isPopular,
+              badgeText: spec.badgeText,
+            }
+          : p;
+      }),
+    ...createdRecords,
+  ];
+  try {
+    await syncPublicPlansCatalogSnapshot(db, nextPlans);
+  } catch {
+    // Primary plans/{planId} write already succeeded
+  }
+
   return {
     removedCount: plan.toDelete.length,
     updatedCount: plan.toUpdate.length,
@@ -406,7 +500,7 @@ export async function executePlanDedupeAndCanonicalSync(
 
 export function translateFirestoreBillingError(
   error: unknown,
-  context: 'plans_read' | 'plans_write' | 'payment' | 'billing_prefs' = 'plans_write',
+  context: 'plans_read' | 'plans_read_public' | 'plans_write' | 'payment' | 'billing_prefs' = 'plans_write',
 ): string {
   const code =
     typeof error === 'object' && error !== null && 'code' in error
@@ -416,6 +510,9 @@ export function translateFirestoreBillingError(
   const lower = rawMessage.toLowerCase();
 
   if (code === 'permission-denied' || lower.includes('permission-denied') || lower.includes('insufficient permissions')) {
+    if (context === 'plans_read_public') {
+      return 'প্যাকেজের তালিকা পড়া যায়নি (permission-denied)। প্রোজেক্টের আপডেটেড firestore.rules ডিপ্লয় করুন যাতে সক্রিয় প্যাকেজগুলো মার্চেন্ট ও ল্যান্ডিং পেজে পড়া যায়।';
+    }
     if (context === 'plans_read') {
       return 'প্যাকেজ তালিকা পড়ার অনুমতি মিলছে না (permission-denied)। আপনার প্রোজেক্টের আপডেটেড firestore.rules ডিপ্লয় করা আছে কিনা এবং আপনার ইমেইল settings/superAdmins-এ আছে কিনা যাচাই করুন।';
     }

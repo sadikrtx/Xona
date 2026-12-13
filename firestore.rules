@@ -111,11 +111,101 @@ service cloud.firestore {
     }
 
     function isValidPlanSettings(data) {
-      return data.keys().hasOnly(['starterPrice', 'growthPrice', 'businessPrice', 'updatedAt']) &&
+      return data.keys().hasOnly(['starterPrice', 'growthPrice', 'businessPrice', 'publicCatalog', 'updatedAt']) &&
         (!('starterPrice' in data) || (data.starterPrice is string && data.starterPrice.size() <= 40)) &&
         (!('growthPrice' in data) || (data.growthPrice is string && data.growthPrice.size() <= 40)) &&
         (!('businessPrice' in data) || (data.businessPrice is string && data.businessPrice.size() <= 40)) &&
+        (!('publicCatalog' in data) || (data.publicCatalog is list && data.publicCatalog.size() <= 30)) &&
         (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidTenantIntegration(data, providerId) {
+      return providerId in ['kenax', 'payverify', 'wordpress', 'shopify', 'webhook'] &&
+        data.keys().hasAll(['providerId', 'enabled', 'events', 'hasSecret', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'providerId', 'enabled', 'endpointUrl', 'storeDomain', 'events',
+          'hasSecret', 'secretPrefix', 'secretLast4', 'secretHash',
+          'lastTestedAt', 'lastTestOk', 'lastTestStatus', 'lastTestLatencyMs',
+          'lastTestMessage', 'updatedAt'
+        ]) &&
+        data.providerId == providerId &&
+        data.enabled is bool &&
+        (!('endpointUrl' in data) || data.endpointUrl == null || (data.endpointUrl is string && data.endpointUrl.size() <= 500 && (data.endpointUrl == '' || data.endpointUrl.matches('^https://.*')))) &&
+        (!('storeDomain' in data) || data.storeDomain == null || (data.storeDomain is string && data.storeDomain.size() <= 200)) &&
+        data.events is list &&
+        data.events.size() <= 10 &&
+        data.hasSecret is bool &&
+        (!('secretPrefix' in data) || data.secretPrefix == null || (data.secretPrefix is string && data.secretPrefix.size() <= 30)) &&
+        (!('secretLast4' in data) || data.secretLast4 == null || (data.secretLast4 is string && data.secretLast4.size() <= 8)) &&
+        (!('secretHash' in data) || data.secretHash == null || (data.secretHash is string && data.secretHash.size() == 64)) &&
+        (!('lastTestedAt' in data) || data.lastTestedAt == null || data.lastTestedAt is timestamp) &&
+        (!('lastTestOk' in data) || data.lastTestOk == null || data.lastTestOk is bool) &&
+        (!('lastTestStatus' in data) || data.lastTestStatus == null || (data.lastTestStatus is number && data.lastTestStatus >= 0 && data.lastTestStatus <= 999)) &&
+        (!('lastTestLatencyMs' in data) || data.lastTestLatencyMs == null || (data.lastTestLatencyMs is number && data.lastTestLatencyMs >= 0 && data.lastTestLatencyMs <= 120000)) &&
+        (!('lastTestMessage' in data) || data.lastTestMessage == null || (data.lastTestMessage is string && data.lastTestMessage.size() <= 300)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTenantApiKey(data, keyId) {
+      return data.keys().hasAll([
+          'keyId', 'label', 'provider', 'keyPrefix', 'last4',
+          'keyHash', 'scopes', 'active', 'createdByUid', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'keyId', 'label', 'provider', 'keyPrefix', 'last4',
+          'keyHash', 'scopes', 'active', 'createdByUid', 'createdAt',
+          'lastUsedAt', 'revokedAt'
+        ]) &&
+        data.keyId == keyId &&
+        isValidId(data.keyId) &&
+        data.label is string &&
+        data.label.size() >= 1 &&
+        data.label.size() <= 80 &&
+        data.provider in ['general', 'kenax', 'payverify', 'wordpress', 'shopify', 'webhook'] &&
+        data.keyPrefix is string &&
+        data.keyPrefix.size() >= 3 &&
+        data.keyPrefix.size() <= 30 &&
+        data.last4 is string &&
+        data.last4.size() == 4 &&
+        data.keyHash is string &&
+        data.keyHash.size() == 64 &&
+        data.scopes is list &&
+        data.scopes.size() <= 10 &&
+        data.active is bool &&
+        data.createdByUid is string &&
+        data.createdByUid.size() >= 1 &&
+        data.createdByUid.size() <= 128 &&
+        data.createdAt is timestamp &&
+        (!('lastUsedAt' in data) || data.lastUsedAt == null || data.lastUsedAt is timestamp) &&
+        (!('revokedAt' in data) || data.revokedAt == null || data.revokedAt is timestamp);
+    }
+
+    function isValidTenantWebhookLog(data, logId) {
+      return data.keys().hasAll([
+          'logId', 'providerId', 'event', 'targetUrl', 'ok',
+          'via', 'message', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'logId', 'providerId', 'event', 'targetUrl', 'ok',
+          'statusCode', 'latencyMs', 'via', 'message', 'payloadPreview', 'createdAt'
+        ]) &&
+        data.logId == logId &&
+        isValidId(data.logId) &&
+        data.providerId in ['kenax', 'payverify', 'wordpress', 'shopify', 'webhook'] &&
+        data.event in ['test.ping', 'call.ended', 'call.missed', 'callback.created', 'order.confirmed', 'campaign.completed'] &&
+        data.targetUrl is string &&
+        data.targetUrl.size() >= 8 &&
+        data.targetUrl.size() <= 500 &&
+        data.targetUrl.matches('^https://.*') &&
+        data.ok is bool &&
+        (!('statusCode' in data) || data.statusCode == null || (data.statusCode is number && data.statusCode >= 0 && data.statusCode <= 999)) &&
+        (!('latencyMs' in data) || data.latencyMs == null || (data.latencyMs is number && data.latencyMs >= 0 && data.latencyMs <= 120000)) &&
+        data.via in ['worker', 'direct'] &&
+        data.message is string &&
+        data.message.size() >= 1 &&
+        data.message.size() <= 300 &&
+        (!('payloadPreview' in data) || data.payloadPreview == null || (data.payloadPreview is string && data.payloadPreview.size() <= 400)) &&
+        data.createdAt is timestamp;
     }
 
     function isValidSuperAdminSettings(data) {
@@ -1419,7 +1509,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Settings: Pricing plans
+    // Settings: Pricing plans (public active catalog summary mirror — name/minutes/price/validity only)
     match /settings/plans {
       allow get: if true;
       allow create: if isSignedIn() &&
@@ -1428,7 +1518,7 @@ service cloud.firestore {
         isSuperAdmin();
       allow update: if isSignedIn() &&
         isValidPlanSettings(incoming()) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['starterPrice', 'growthPrice', 'businessPrice', 'updatedAt']) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['starterPrice', 'growthPrice', 'businessPrice', 'publicCatalog', 'updatedAt']) &&
         (!('updatedAt' in incoming()) || incoming().updatedAt == request.time) &&
         isSuperAdmin();
       allow delete: if false;
@@ -1467,9 +1557,10 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Billing Plans Catalog (Super Admin CRUD; deleting never affects past order snapshots)
+    // Billing Plans Catalog (active plans readable by signed-in merchants + public landing; Super Admin write only)
     match /plans/{planId} {
-      allow get: if isValidId(planId);
+      allow get: if isValidId(planId) &&
+        (resource == null || resource.data.isActive == true || isSuperAdmin());
       allow list: if resource.data.isActive == true || isSuperAdmin();
 
       allow create: if isSignedIn() &&
@@ -2461,6 +2552,79 @@ service cloud.firestore {
             (isTenantOwner(tenantId) && incoming().actorRole == 'owner') ||
             (staffHasCrmExportPermission(tenantId) && incoming().actorRole == 'staff')
           );
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(logId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+      }
+
+      // Merchant Integrations (KenaX, PayVerify, WordPress, Shopify, Custom Webhook — tenant owner & Super Admin only)
+      match /integrations/{providerId} {
+        allow get, list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+
+        allow create, update: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidTenantIntegration(incoming(), providerId) &&
+          incoming().updatedAt == request.time &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+
+        allow delete: if isSignedIn() &&
+          isValidId(tenantId) &&
+          providerId in ['kenax', 'payverify', 'wordpress', 'shopify', 'webhook'] &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+      }
+
+      // Merchant API Keys Vault (stores SHA-256 hash + prefix + last4 only — never plaintext; tenant owner & Super Admin only)
+      match /apiKeys/{keyId} {
+        allow get, list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(keyId) &&
+          isValidTenantApiKey(incoming(), keyId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().active == true &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+
+        allow update: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(keyId) &&
+          isValidTenantApiKey(incoming(), keyId) &&
+          incoming().keyId == existing().keyId &&
+          incoming().keyHash == existing().keyHash &&
+          incoming().keyPrefix == existing().keyPrefix &&
+          incoming().last4 == existing().last4 &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['active', 'revokedAt', 'lastUsedAt', 'label']) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+
+        allow delete: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(keyId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+      }
+
+      // Immutable Merchant Webhook Delivery Logs (tenant owner & Super Admin only)
+      match /webhookLogs/{logId} {
+        allow get, list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(logId) &&
+          isValidTenantWebhookLog(incoming(), logId) &&
+          incoming().createdAt == request.time &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
 
         allow update: if false;
 

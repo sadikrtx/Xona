@@ -20,6 +20,7 @@ import {
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { useSiteSettings } from '../../contexts/SiteSettingsContext';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { isSafeIntegrationHttpsUrl } from '../../lib/integrationsUtils';
 import {
   formatFreshnessBangla,
   generateRotatedApiKey,
@@ -279,21 +280,24 @@ export function LiveDataCard({ tenant, onSavedToast }: LiveDataCardProps) {
     setTestFeedback(null);
 
     if (!tenant?.tenantId) return;
-    const targetUrl = (saved?.endpointUrl ?? '').trim();
-    const targetKey = (saved?.apiKey ?? '').trim();
+    const targetUrl = (editing ? endpointUrl : (saved?.endpointUrl ?? endpointUrl)).trim();
+    const targetKey = (
+      editing ? newApiKey.trim() || saved?.apiKey || '' : saved?.apiKey || ''
+    ).trim();
 
     const nowFormatted = new Intl.DateTimeFormat('bn-BD', {
       hour: 'numeric',
       minute: '2-digit',
     }).format(new Date());
 
-    if (!targetUrl || !targetUrl.startsWith('https://')) {
+    if (!isSafeIntegrationHttpsUrl(targetUrl)) {
       setTestFeedback({
         ok: false,
         via: cleanWorkerUrl ? 'worker' : 'direct',
         statusCode: null,
         latencyMs: null,
-        message: 'ঠিকানা ভুল — আগে একটি বৈধ https:// এন্ডপয়েন্ট সেভ করুন।',
+        message: 'ঠিকানা ভুল — আগে একটি বৈধ পাবলিক https:// এন্ডপয়েন্ট URL লিখুন।',
+        detail: 'লোকালহোস্ট বা প্রাইভেট IP ঠিকানা অনুমোদিত নয়।',
         timeLabel: nowFormatted,
       });
       return;
@@ -783,12 +787,12 @@ export function LiveDataCard({ tenant, onSavedToast }: LiveDataCardProps) {
                 {testing ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
-                    <span>Worker দিয়ে টেস্ট হচ্ছে...</span>
+                    <span>সংযোগ টেস্ট হচ্ছে...</span>
                   </>
                 ) : (
                   <>
                     <Activity className="h-4 w-4" strokeWidth={2} />
-                    <span>Worker ফেচ টেস্ট করুন</span>
+                    <span>সংযোগ টেস্ট করুন</span>
                   </>
                 )}
               </button>
@@ -984,6 +988,26 @@ export function LiveDataCard({ tenant, onSavedToast }: LiveDataCardProps) {
                 </>
               )}
             </button>
+
+            <button
+              type="button"
+              disabled={testing || !endpointUrl.trim()}
+              onClick={() => void handleTestConnection()}
+              className="xona-btn-secondary px-5 py-2.5 text-sm cursor-pointer disabled:opacity-50"
+            >
+              {testing ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                  <span>সংযোগ টেস্ট হচ্ছে...</span>
+                </>
+              ) : (
+                <>
+                  <Activity className="h-4 w-4" strokeWidth={2} />
+                  <span>সংযোগ টেস্ট করুন</span>
+                </>
+              )}
+            </button>
+
             {hasSavedConfig && (
               <button
                 type="button"
@@ -995,6 +1019,49 @@ export function LiveDataCard({ tenant, onSavedToast }: LiveDataCardProps) {
               </button>
             )}
           </div>
+
+          {/* Freshness & Exact Bangla Test Result while in form view */}
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+            <Clock className="h-3.5 w-3.5 shrink-0 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={2} />
+            <span className="xona-digits">
+              উৎস সতেজতা: {freshness.relative}
+              {freshness.exact ? ` (${freshness.exact})` : ''}
+            </span>
+          </div>
+
+          {testFeedback && (
+            <div
+              role="status"
+              className={`rounded-2xl border p-4 text-xs sm:text-sm space-y-1.5 ${
+                testFeedback.ok
+                  ? 'border-[#2FBF71]/40 bg-[#2FBF71]/10 text-[#135C35] dark:text-[#9AF0BE]'
+                  : 'border-[#E4572E]/40 bg-[#E4572E]/10 text-[#8F2407] dark:text-[#FFB09A]'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
+                <span className="inline-flex items-center gap-2">
+                  {testFeedback.ok ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0" strokeWidth={2.2} />
+                  ) : (
+                    <XCircle className="h-4 w-4 shrink-0" strokeWidth={2.2} />
+                  )}
+                  <span className="xona-digits">{testFeedback.message}</span>
+                </span>
+                <span className="text-[11px] font-semibold opacity-85 xona-digits">
+                  {testFeedback.via === 'worker' ? 'মাধ্যম: Worker' : 'মাধ্যম: সরাসরি'}
+                  {testFeedback.latencyMs
+                    ? ` · ${toBanglaNumber(testFeedback.latencyMs)} মি.সে.`
+                    : ''}
+                  {` · ${testFeedback.timeLabel}`}
+                </span>
+              </div>
+              {testFeedback.detail && (
+                <p className="text-xs opacity-90 break-words leading-relaxed">
+                  {testFeedback.detail}
+                </p>
+              )}
+            </div>
+          )}
         </form>
       )}
 

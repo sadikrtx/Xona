@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   collection,
@@ -78,9 +78,10 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
     adminSessionIdleMinutes: DEFAULT_SESSION_IDLE_MINUTES,
   });
   const [plans, setPlans] = useState<PlanSettings | null>(null);
-  const [activePlans, setActivePlans] = useState<BillingPlanRecord[]>([]);
+  const [catalogFromPlans, setCatalogFromPlans] = useState<BillingPlanRecord[]>([]);
+  const [plansQueryFailed, setPlansQueryFailed] = useState(false);
   const [plansLoaded, setPlansLoaded] = useState(false);
-  const [plansError, setPlansError] = useState<string | null>(null);
+  const [rawPlansError, setRawPlansError] = useState<string | null>(null);
   const [launchSettings, setLaunchSettings] = useState<LaunchSettings>(DEFAULT_LAUNCH_SETTINGS);
   const [launchLoaded, setLaunchLoaded] = useState(false);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
@@ -221,14 +222,16 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
         const list = sortBillingPlans(
           snap.docs.map((d) => normalizeBillingPlanDoc(d.id, d.data() as Record<string, unknown>)),
         );
-        setActivePlans(list);
-        setPlansError(null);
+        setCatalogFromPlans(list);
+        setPlansQueryFailed(false);
+        setRawPlansError(null);
         setPlansLoaded(true);
       },
       (error) => {
         console.warn('Could not listen to public plans catalog:', error.message);
-        setActivePlans([]);
-        setPlansError(translateFirestoreBillingError(error, 'plans_read'));
+        setCatalogFromPlans([]);
+        setPlansQueryFailed(true);
+        setRawPlansError(translateFirestoreBillingError(error, 'plans_read_public'));
         setPlansLoaded(true);
       },
     );
@@ -500,6 +503,34 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
       handleAdminFirestoreError(error, OperationType.WRITE, 'settings/launch');
     }
   }, []);
+
+  const fallbackCatalogFromSettings = useMemo<BillingPlanRecord[]>(() => {
+    const raw = plans?.publicCatalog;
+    if (!Array.isArray(raw) || raw.length === 0) return [];
+    const normalized: BillingPlanRecord[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      const item = raw[i];
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as unknown as Record<string, unknown>;
+      const id =
+        typeof rec.planId === 'string' && rec.planId.trim().length > 0
+          ? rec.planId.trim()
+          : `public_plan_${i + 1}`;
+      normalized.push(normalizeBillingPlanDoc(id, { ...rec, isActive: true }));
+    }
+    return sortBillingPlans(normalized);
+  }, [plans]);
+
+  const activePlans = useMemo<BillingPlanRecord[]>(() => {
+    if (!plansQueryFailed) return catalogFromPlans;
+    return fallbackCatalogFromSettings;
+  }, [plansQueryFailed, catalogFromPlans, fallbackCatalogFromSettings]);
+
+  const plansError = useMemo<string | null>(() => {
+    if (!plansQueryFailed) return null;
+    if (fallbackCatalogFromSettings.length > 0) return null;
+    return rawPlansError;
+  }, [plansQueryFailed, fallbackCatalogFromSettings.length, rawPlansError]);
 
   return (
     <SiteSettingsContext.Provider

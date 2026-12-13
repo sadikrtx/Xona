@@ -26,6 +26,19 @@ export interface UserTotpRecord {
   updatedAt?: Timestamp | null;
 }
 
+export interface PublicPlanCatalogItem {
+  planId: string;
+  name: string;
+  minutes: number;
+  bonusMinutes: number;
+  priceBdt: number;
+  validityDays: number;
+  type?: BillingPlanType;
+  isPopular?: boolean;
+  badgeText?: string | null;
+  sortOrder: number;
+}
+
 export interface PlanSettings {
   starterPrice?: string | number;
   growthPrice?: string | number;
@@ -33,6 +46,7 @@ export interface PlanSettings {
   starter?: { price?: string | number };
   growth?: { price?: string | number };
   business?: { price?: string | number };
+  publicCatalog?: PublicPlanCatalogItem[];
   updatedAt?: Timestamp;
 }
 
@@ -808,6 +822,70 @@ export interface BillingAuditRecord {
   createdAt?: Timestamp | null;
 }
 
+export type IntegrationProviderId =
+  | 'kenax'
+  | 'payverify'
+  | 'wordpress'
+  | 'shopify'
+  | 'webhook';
+
+export type IntegrationEventKey =
+  | 'call.ended'
+  | 'call.missed'
+  | 'callback.created'
+  | 'order.confirmed'
+  | 'campaign.completed';
+
+export interface TenantIntegrationRecord {
+  id: IntegrationProviderId;
+  providerId: IntegrationProviderId;
+  enabled: boolean;
+  endpointUrl?: string | null;
+  storeDomain?: string | null;
+  events: IntegrationEventKey[];
+  hasSecret: boolean;
+  secretPrefix?: string | null;
+  secretLast4?: string | null;
+  secretHash?: string | null;
+  lastTestedAt?: Timestamp | null;
+  lastTestOk?: boolean | null;
+  lastTestStatus?: number | null;
+  lastTestLatencyMs?: number | null;
+  lastTestMessage?: string | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface TenantApiKeyRecord {
+  id: string;
+  keyId: string;
+  label: string;
+  provider: IntegrationProviderId | 'general';
+  keyPrefix: string;
+  last4: string;
+  keyHash: string;
+  scopes: string[];
+  active: boolean;
+  createdByUid: string;
+  createdAt?: Timestamp | null;
+  lastUsedAt?: Timestamp | null;
+  revokedAt?: Timestamp | null;
+}
+
+export interface TenantWebhookLogRecord {
+  id: string;
+  logId: string;
+  providerId: IntegrationProviderId;
+  event: IntegrationEventKey | 'test.ping';
+  targetUrl: string;
+  ok: boolean;
+  statusCode: number | null;
+  latencyMs: number | null;
+  via: 'worker' | 'direct';
+  message: string;
+  payloadPreview?: string | null;
+  createdAt?: Timestamp | null;
+}
+
 export type TenantTabId =
   | 'dashboard'
   | 'live-calls'
@@ -815,6 +893,7 @@ export type TenantTabId =
   | 'customers'
   | 'campaigns'
   | 'knowledge'
+  | 'integrations'
   | 'staff'
   | 'numbers'
   | 'billing'

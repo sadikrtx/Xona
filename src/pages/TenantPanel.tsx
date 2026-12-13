@@ -15,6 +15,7 @@ import {
   Megaphone,
   MoreHorizontal,
   Phone,
+  Plug,
   Radio,
   Settings,
   ShieldAlert,
@@ -40,6 +41,7 @@ import { TenantLiveCallTab } from '../components/call/TenantLiveCallTab';
 import { CampaignControlRoomTab } from '../components/campaigns/CampaignControlRoomTab';
 import { CustomersTabView } from '../components/customers/CustomersTabView';
 import { CallHistoryTabView } from '../components/history/CallHistoryTabView';
+import { TenantIntegrationsTab } from '../components/integrations/TenantIntegrationsTab';
 import { KnowledgeTabView } from '../components/knowledge/KnowledgeTabView';
 import { ReportsAnalyticsTab } from '../components/reports/ReportsAnalyticsTab';
 import { IncomingCallOverlay } from '../components/staff/IncomingCallOverlay';
@@ -93,6 +95,7 @@ const TENANT_TABS: {
   { id: 'customers', label: 'কাস্টমার', mobileLabel: 'কাস্টমার', icon: BookUser },
   { id: 'campaigns', label: 'ক্যাম্পেইন', mobileLabel: 'ক্যাম্পেইন', icon: Megaphone, ownerOnly: true },
   { id: 'knowledge', label: 'জ্ঞান', mobileLabel: 'জ্ঞান', icon: BookOpen, ownerOnly: true },
+  { id: 'integrations', label: 'ইন্টিগ্রেশন', mobileLabel: 'ইন্টিগ্রেশন', icon: Plug, ownerOnly: true },
   { id: 'staff', label: 'স্টাফ', mobileLabel: 'স্টাফ', icon: Users },
   { id: 'numbers', label: 'নাম্বার', mobileLabel: 'নাম্বার', icon: Phone, ownerOnly: true },
   { id: 'billing', label: 'বিলিং', mobileLabel: 'বিলিং', icon: Wallet, ownerOnly: true },
@@ -1132,6 +1135,17 @@ export function TenantPanel() {
                   tenant={tenant}
                   urlSubtab={subtab}
                   onSelectSubtab={(nextSub) => selectTab('knowledge', nextSub)}
+                />
+              )}
+              {!isStaff && activeTab === 'integrations' && (
+                <TenantIntegrationsTab
+                  tenant={tenant}
+                  currentUid={user?.uid ?? ''}
+                  initialSubTab={subtab}
+                  onSubTabChange={(nextSub) =>
+                    selectTab('integrations', nextSub === 'connectors' ? undefined : nextSub)
+                  }
+                  onSavedToast={showToast}
                 />
               )}
               {activeTab === 'staff' && (

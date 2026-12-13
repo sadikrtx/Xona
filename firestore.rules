@@ -1557,11 +1557,12 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Billing Plans Catalog (active plans readable by signed-in merchants + public landing; Super Admin write only)
+    // Billing Plans Catalog (active plans public-read with public fields only; Super Admin allow-list write only)
     match /plans/{planId} {
-      allow get: if isValidId(planId) &&
-        (resource == null || resource.data.isActive == true || isSuperAdmin());
-      allow list: if resource.data.isActive == true || isSuperAdmin();
+      allow get: if isValidId(planId) && (resource == null || resource.data.isActive == true);
+      allow get: if isValidId(planId) && isSuperAdmin();
+      allow list: if resource.data.isActive == true;
+      allow list: if isSuperAdmin();
 
       allow create: if isSignedIn() &&
         isValidId(planId) &&
@@ -2561,29 +2562,29 @@ service cloud.firestore {
           (isTenantOwner(tenantId) || isSuperAdmin());
       }
 
-      // Merchant Integrations (KenaX, PayVerify, WordPress, Shopify, Custom Webhook — tenant owner & Super Admin only)
+      // Merchant Integrations (KenaX, PayVerify, WordPress, Shopify, Custom Webhook — tenant owner/staff own tenant only)
       match /integrations/{providerId} {
         allow get, list: if isSignedIn() &&
           isValidId(tenantId) &&
-          (isTenantOwner(tenantId) || isSuperAdmin());
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
 
         allow create, update: if isSignedIn() &&
           isValidId(tenantId) &&
           isValidTenantIntegration(incoming(), providerId) &&
           incoming().updatedAt == request.time &&
-          (isTenantOwner(tenantId) || isSuperAdmin());
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
 
         allow delete: if isSignedIn() &&
           isValidId(tenantId) &&
           providerId in ['kenax', 'payverify', 'wordpress', 'shopify', 'webhook'] &&
-          (isTenantOwner(tenantId) || isSuperAdmin());
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
       }
 
-      // Merchant API Keys Vault (stores SHA-256 hash + prefix + last4 only — never plaintext; tenant owner & Super Admin only)
+      // Merchant API Keys Vault (stores SHA-256 hash + prefix + last4 only — never plaintext; tenant owner/staff own tenant only)
       match /apiKeys/{keyId} {
         allow get, list: if isSignedIn() &&
           isValidId(tenantId) &&
-          (isTenantOwner(tenantId) || isSuperAdmin());
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
 
         allow create: if isSignedIn() &&
           isValidId(tenantId) &&
@@ -2592,7 +2593,7 @@ service cloud.firestore {
           incoming().createdByUid == request.auth.uid &&
           incoming().createdAt == request.time &&
           incoming().active == true &&
-          (isTenantOwner(tenantId) || isSuperAdmin());
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
 
         allow update: if isSignedIn() &&
           isValidId(tenantId) &&
@@ -2605,7 +2606,7 @@ service cloud.firestore {
           incoming().createdByUid == existing().createdByUid &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['active', 'revokedAt', 'lastUsedAt', 'label']) &&
-          (isTenantOwner(tenantId) || isSuperAdmin());
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
 
         allow delete: if isSignedIn() &&
           isValidId(tenantId) &&
@@ -2613,18 +2614,18 @@ service cloud.firestore {
           (isTenantOwner(tenantId) || isSuperAdmin());
       }
 
-      // Immutable Merchant Webhook Delivery Logs (tenant owner & Super Admin only)
+      // Immutable Merchant Webhook Delivery Logs (tenant owner/staff own tenant only)
       match /webhookLogs/{logId} {
         allow get, list: if isSignedIn() &&
           isValidId(tenantId) &&
-          (isTenantOwner(tenantId) || isSuperAdmin());
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
 
         allow create: if isSignedIn() &&
           isValidId(tenantId) &&
           isValidId(logId) &&
           isValidTenantWebhookLog(incoming(), logId) &&
           incoming().createdAt == request.time &&
-          (isTenantOwner(tenantId) || isSuperAdmin());
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
 
         allow update: if false;
 

@@ -17,7 +17,9 @@ import {
   Play,
   RefreshCw,
   ShieldAlert,
+  Smartphone,
   UserCheck,
+  XCircle,
 } from 'lucide-react';
 import {
   doc,
@@ -32,6 +34,12 @@ import { useSiteSettings } from '../../contexts/SiteSettingsContext';
 import { db } from '../../lib/firebase';
 import type { AudioLevels, TranscriptEntry } from '../../lib/geminiLiveSession';
 import {
+  cancelSimDialCommand,
+  evaluateSimGatewayStatus,
+  formatSimCommandStatusBangla,
+  issueSimDialCommand,
+} from '../../lib/simGatewayUtils';
+import {
   SipOutboundController,
   type OutboundCallFinishPayload,
   type OutboundDialPhase,
@@ -45,9 +53,17 @@ import {
   releaseOutboundLockTx,
 } from '../../lib/sipUtils';
 import {
+  formatBdtCompact,
+  lookupCustomerRecognition,
+  syncCustomerFromCall,
+} from '../../lib/customerCrmUtils';
+import {
   formatCallDuration,
   toBanglaNumber,
+  type CustomerRecognitionInfo,
   type OutboundLockRecord,
+  type SimDialCommand,
+  type SimGatewayLinkRecord,
   type SipSettingsRecord,
   type TenantRecord,
   type TenantTabId,
@@ -57,10 +73,12 @@ import { VoiceOrb } from '../VoiceOrb';
 interface SoftphoneDialerStageProps {
   tenant: TenantRecord | null;
   sipSettings: SipSettingsRecord | null;
+  simGatewayLink?: SimGatewayLinkRecord | null;
   activeLocks: OutboundLockRecord[];
   recentPhones: string[];
   prefillPhone?: string | null;
   prefillName?: string | null;
+  prefillMode?: 'staff' | 'sim' | 'ai' | null;
   onClearPrefill?: () => void;
   onNavigateTab: (tab: TenantTabId) => void;
   isStaff?: boolean;
@@ -80,10 +98,12 @@ const WAVE_WEIGHTS = [0.28, 0.55, 0.85, 0.65, 1, 0.72, 0.9, 0.52, 0.3];
 export function SoftphoneDialerStage({
   tenant,
   sipSettings,
+  simGatewayLink = null,
   activeLocks,
   recentPhones,
   prefillPhone,
   prefillName,
+  prefillMode = null,
   onClearPrefill,
   onNavigateTab,
   isStaff = false,
@@ -97,17 +117,23 @@ export function SoftphoneDialerStage({
     staffProfile?.name || userLink?.name || tenant?.ownerName || user?.email || 'স্টাফ';
   const myExtension = staffProfile?.extension ?? 100;
 
-  const [dialMode, setDialMode] = useState<'staff' | 'ai'>('staff');
+  const [dialMode, setDialMode] = useState<'staff' | 'sim' | 'ai'>('staff');
   const [phoneInput, setPhoneInput] = useState('');
   const [phoneError, setPhoneError] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
 
-  // AI outbound fields
+  // AI outbound & SIM overlay fields
   const [customerName, setCustomerName] = useState('');
+  const [simOrderId, setSimOrderId] = useState('');
+  const [simNote, setSimNote] = useState('');
   const [callPurpose, setCallPurpose] = useState('অর্ডার কনফার্মেশন');
   const [extraInstruction, setExtraInstruction] = useState('');
   const [consentChecked, setConsentChecked] = useState(false);
+  const [recognizedCustomer, setRecognizedCustomer] =
+    useState<CustomerRecognitionInfo | null>(null);
+  const [dncOverrideConfirmed, setDncOverrideConfirmed] = useState(false);
 
-  // Active call state
+  // Active 096 call state
   const [phase, setPhase] = useState<OutboundDialPhase>('idle');
   const [phaseDetail, setPhaseDetail] = useState<string | undefined>(undefined);
   const [activeTargetPhone, setActiveTargetPhone] = useState<string>('');
@@ -123,11 +149,23 @@ export function SoftphoneDialerStage({
   const [startingDial, setStartingDial] = useState(false);
   const [stageToast, setStageToast] = useState<string | null>(null);
 
+  // Active SIM dial command state
+  const [activeSimCmdId, setActiveSimCmdId] = useState<string | null>(null);
+  const [simElapsedSeconds, setSimElapsedSeconds] = useState(0);
+  const [cancellingSimCmd, setCancellingSimCmd] = useState(false);
+  const [simFinishedSummary, setSimFinishedSummary] = useState<{
+    phone: string;
+    status: SimDialCommand['status'];
+    durationSeconds: number;
+    reason?: string | null;
+  } | null>(null);
+
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const controllerRef = useRef<SipOutboundController | null>(null);
   const heldLockPhoneRef = useRef<string | null>(null);
   const callStartedEpochRef = useRef<number>(Date.now());
   const activeModeRef = useRef<'staff' | 'ai'>('staff');
+  const autoSelectedSimRef = useRef(false);
 
   const showStageToast = (msg: string) => {
     setStageToast(msg);
@@ -136,23 +174,174 @@ export function SoftphoneDialerStage({
     }, 3600);
   };
 
-  // Prefill from History / Callback ticket
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 5000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const sipReadyCheck = useMemo(() => isSipSoftphoneReady(sipSettings), [sipSettings]);
+  const hasPairedSim = simGatewayLink?.status === 'active';
+  const simStatus = useMemo(
+    () => evaluateSimGatewayStatus(simGatewayLink, nowTick),
+    [simGatewayLink, nowTick],
+  );
+
+  // Auto-select SIM mode once when 096 is not ready but SIM gateway is paired
+  useEffect(() => {
+    if (
+      !autoSelectedSimRef.current &&
+      !sipReadyCheck.ready &&
+      hasPairedSim &&
+      phase === 'idle' &&
+      !activeSimCmdId
+    ) {
+      autoSelectedSimRef.current = true;
+      setDialMode('sim');
+    }
+  }, [activeSimCmdId, hasPairedSim, phase, sipReadyCheck.ready]);
+
+  // Repeat-caller lookup when dialed phone number is valid BD phone
+  useEffect(() => {
+    let cancelled = false;
+    setDncOverrideConfirmed(false);
+    const norm = normalizeBdPhone(phoneInput);
+    if (!tenantId || !norm.valid) {
+      setRecognizedCustomer(null);
+      return;
+    }
+    void lookupCustomerRecognition(db, tenantId, norm.normalized).then((info) => {
+      if (!cancelled) setRecognizedCustomer(info);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [phoneInput, tenantId]);
+
+  // Prefill from History / Callback / CRM Drawer
   useEffect(() => {
     if (!prefillPhone) return;
-    if (phase === 'idle' || phase === 'ended' || phase === 'error') {
+    if ((phase === 'idle' || phase === 'ended' || phase === 'error') && !activeSimCmdId) {
       const norm = normalizeBdPhone(prefillPhone);
       setPhoneInput(norm.valid ? norm.normalized : prefillPhone);
       if (prefillName) setCustomerName(prefillName);
       setPhoneError(null);
+      setDncOverrideConfirmed(false);
       if (phase !== 'idle') {
         setPhase('idle');
         setFinishedSummary(null);
       }
+      if (simFinishedSummary) {
+        setSimFinishedSummary(null);
+      }
+      if (prefillMode === 'sim' && hasPairedSim) {
+        setDialMode('sim');
+      } else if (prefillMode === 'ai') {
+        setDialMode('ai');
+      } else if (prefillMode === 'staff') {
+        setDialMode('staff');
+      } else if (!sipReadyCheck.ready && hasPairedSim) {
+        setDialMode('sim');
+      }
       onClearPrefill?.();
     }
-  }, [prefillName, prefillPhone, phase, onClearPrefill]);
+  }, [
+    activeSimCmdId,
+    hasPairedSim,
+    onClearPrefill,
+    phase,
+    prefillMode,
+    prefillName,
+    prefillPhone,
+    simFinishedSummary,
+    sipReadyCheck.ready,
+  ]);
 
-  const sipReadyCheck = useMemo(() => isSipSoftphoneReady(sipSettings), [sipSettings]);
+  const activeSimCommand = useMemo(() => {
+    if (!activeSimCmdId) return null;
+    if (simGatewayLink?.activeCommand?.commandId === activeSimCmdId) {
+      return simGatewayLink.activeCommand;
+    }
+    return null;
+  }, [activeSimCmdId, simGatewayLink?.activeCommand]);
+
+  // Tick timer while SIM call is answered
+  useEffect(() => {
+    if (!activeSimCommand || activeSimCommand.status !== 'answered') return;
+    const id = window.setInterval(() => {
+      setSimElapsedSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [activeSimCommand]);
+
+  // Detect SIM command completion/termination and release shared outbound lock
+  useEffect(() => {
+    if (!activeSimCmdId) return;
+    if (!simGatewayLink || simGatewayLink.status !== 'active') {
+      if (heldLockPhoneRef.current && tenantId && myUid) {
+        const locked = heldLockPhoneRef.current;
+        heldLockPhoneRef.current = null;
+        void releaseOutboundLockTx(db, tenantId, locked, myUid, !isStaff).catch(() => undefined);
+      }
+      setActiveSimCmdId(null);
+      setSimFinishedSummary({
+        phone: activeTargetPhone,
+        status: 'failed',
+        durationSeconds: simElapsedSeconds,
+        reason: 'SIM গেটওয়ে বিচ্ছিন্ন হয়েছে',
+      });
+      return;
+    }
+
+    const cmd = simGatewayLink.activeCommand;
+    if (!cmd || cmd.commandId !== activeSimCmdId) return;
+
+    const isTerminal =
+      cmd.status === 'completed' ||
+      cmd.status === 'no-answer' ||
+      cmd.status === 'busy' ||
+      cmd.status === 'failed' ||
+      cmd.status === 'rejected' ||
+      cmd.status === 'cancelled';
+
+    if (isTerminal) {
+      if (heldLockPhoneRef.current && tenantId && myUid) {
+        const locked = heldLockPhoneRef.current;
+        heldLockPhoneRef.current = null;
+        void releaseOutboundLockTx(db, tenantId, locked, myUid, !isStaff).catch(() => undefined);
+      }
+      const dur =
+        typeof cmd.durationSeconds === 'number' && cmd.durationSeconds > 0
+          ? cmd.durationSeconds
+          : simElapsedSeconds;
+      if (tenantId) {
+        void syncCustomerFromCall(db, tenantId, {
+          callId: `sim_${cmd.commandId}`,
+          customerPhone: cmd.phone,
+          customerName: cmd.customerName || customerName.trim() || null,
+          status: cmd.status,
+          summary: cmd.note || cmd.reason || null,
+          channel: 'SIM',
+          source: 'call',
+        });
+      }
+      setActiveSimCmdId(null);
+      setSimFinishedSummary({
+        phone: cmd.phone,
+        status: cmd.status,
+        durationSeconds: dur,
+        reason: cmd.reason,
+      });
+    }
+  }, [
+    activeSimCmdId,
+    activeTargetPhone,
+    customerName,
+    isStaff,
+    myUid,
+    simElapsedSeconds,
+    simGatewayLink,
+    tenantId,
+  ]);
 
   const channelCapacity = useMemo(() => {
     const maxCh = sipSettings?.channelCount ?? 1;
@@ -229,9 +418,10 @@ export function SoftphoneDialerStage({
     const cleanPurpose = callPurpose.trim() || null;
 
     try {
+      let savedCallId = '';
       if (modeUsed === 'staff') {
-        const callId = `sip_${startedMs}_${Math.random().toString(36).slice(2, 7)}`;
-        await setDoc(doc(db, 'tenants', tenantId, 'calls', callId), {
+        savedCallId = `sip_${startedMs}_${Math.random().toString(36).slice(2, 7)}`;
+        await setDoc(doc(db, 'tenants', tenantId, 'calls', savedCallId), {
           tenantId,
           source: 'sip-outbound',
           direction: 'outbound',
@@ -246,11 +436,8 @@ export function SoftphoneDialerStage({
           startedAt: startedTs,
           endedAt: serverTimestamp(),
         });
-        return;
-      }
-
-      // AI outbound mode
-      if (payload.workerSessionId) {
+      } else if (payload.workerSessionId) {
+        savedCallId = payload.workerSessionId;
         const workerCallRef = doc(db, 'tenants', tenantId, 'calls', payload.workerSessionId);
         const snap = await getDoc(workerCallRef);
         if (snap.exists()) {
@@ -286,8 +473,8 @@ export function SoftphoneDialerStage({
           });
         }
       } else {
-        const callId = `sip_ai_${startedMs}_${Math.random().toString(36).slice(2, 7)}`;
-        await setDoc(doc(db, 'tenants', tenantId, 'calls', callId), {
+        savedCallId = `sip_ai_${startedMs}_${Math.random().toString(36).slice(2, 7)}`;
+        await setDoc(doc(db, 'tenants', tenantId, 'calls', savedCallId), {
           tenantId,
           source: 'sip-ai-outbound',
           direction: 'outbound',
@@ -304,12 +491,124 @@ export function SoftphoneDialerStage({
           endedAt: serverTimestamp(),
         });
       }
+
+      if (savedCallId) {
+        await syncCustomerFromCall(db, tenantId, {
+          callId: savedCallId,
+          customerPhone: targetPhone,
+          customerName: cleanCustomerName || recognizedCustomer?.name || null,
+          status: payload.status,
+          outcome: payload.recordedOutcome?.outcome ?? null,
+          summary: cleanPurpose || payload.recordedOutcome?.note || null,
+          channel: modeUsed === 'ai' ? '096 AI' : '096',
+          source: 'call',
+        });
+      }
     } catch (err) {
       console.warn('Could not save outbound call history record:', err);
     }
   };
 
+  const handleStartSimCall = async () => {
+    if (!tenantId || !myUid || startingDial) return;
+    if (!simGatewayLink || simGatewayLink.status !== 'active') {
+      setPhoneError('কোনো Android SIM গেটওয়ে যুক্ত নেই।');
+      return;
+    }
+
+    setPhoneError(null);
+    const phoneRes = normalizeBdPhone(phoneInput);
+    if (!phoneRes.valid) {
+      setPhoneError(phoneRes.error || 'সঠিক বাংলাদেশি মোবাইল নাম্বার দিন (01XXXXXXXXX)');
+      return;
+    }
+
+    if (!simStatus.canDial) {
+      setPhoneError(simStatus.detail);
+      return;
+    }
+
+    const latestRec =
+      recognizedCustomer?.normalizedPhone === phoneRes.normalized
+        ? recognizedCustomer
+        : await lookupCustomerRecognition(db, tenantId, phoneRes.normalized);
+    if (latestRec?.doNotCall && !dncOverrideConfirmed) {
+      setPhoneError(
+        'এই নাম্বারটি "কল করবেন না" তালিকায় আছে — নিচের সতর্কতা টিক না দিলে ডায়াল হবে না।',
+      );
+      return;
+    }
+
+    const targetPhone = phoneRes.normalized;
+    setPhoneInput(targetPhone);
+
+    setStartingDial(true);
+    try {
+      // Shared duplicate-call lock across SIM, 096 staff, and AI
+      const lockRes = await claimOutboundLockTx(
+        db,
+        tenantId,
+        targetPhone,
+        myUid,
+        myName,
+        'sim',
+      );
+      if (!lockRes.ok) {
+        setPhoneError(`এই নাম্বারে ${lockRes.lockedByName} কথা বলছেন`);
+        setStartingDial(false);
+        return;
+      }
+
+      heldLockPhoneRef.current = targetPhone;
+      setActiveTargetPhone(targetPhone);
+      setSimElapsedSeconds(0);
+      setSimFinishedSummary(null);
+
+      const cmd = await issueSimDialCommand(db, simGatewayLink.gatewayKey, {
+        phone: targetPhone,
+        customerName: customerName.trim() || null,
+        orderId: simOrderId.trim() || null,
+        note: simNote.trim() || null,
+        requestedByUid: myUid,
+        requestedByName: myName,
+        requestedByExtension: myExtension,
+      });
+
+      setActiveSimCmdId(cmd.commandId);
+      showStageToast('পেয়ার্ড ফোনে ডায়াল কমান্ড পাঠানো হয়েছে');
+    } catch (err) {
+      if (heldLockPhoneRef.current) {
+        const locked = heldLockPhoneRef.current;
+        heldLockPhoneRef.current = null;
+        void releaseOutboundLockTx(db, tenantId, locked, myUid, !isStaff).catch(() => undefined);
+      }
+      setPhoneError(
+        err instanceof Error ? err.message : 'SIM-এ কল কমান্ড পাঠানো যায়নি। আবার চেষ্টা করুন।',
+      );
+    } finally {
+      setStartingDial(false);
+    }
+  };
+
+  const handleCancelSimCommand = async () => {
+    if (!simGatewayLink || !activeSimCommand || cancellingSimCmd) return;
+    setCancellingSimCmd(true);
+    try {
+      await cancelSimDialCommand(db, simGatewayLink.gatewayKey, activeSimCommand);
+    } catch (err) {
+      console.warn('Could not cancel SIM command:', err);
+      showStageToast('কমান্ড বাতিল করা যায়নি');
+    } finally {
+      setCancellingSimCmd(false);
+    }
+  };
+
   const handleStartCall = async () => {
+    if (dialMode === 'sim') {
+      await handleStartSimCall();
+      return;
+    }
+
     if (!sipReadyCheck.ready || !sipSettings || !tenantId || !myUid || startingDial) {
       return;
     }
@@ -321,15 +620,29 @@ export function SoftphoneDialerStage({
       return;
     }
 
+    const latestRec =
+      recognizedCustomer?.normalizedPhone === phoneRes.normalized
+        ? recognizedCustomer
+        : await lookupCustomerRecognition(db, tenantId, phoneRes.normalized);
+
     if (dialMode === 'ai') {
       if (!tenant?.widgetKey || !workerUrl) {
         setPhoneError('AI আউটবাউন্ড কলের জন্য ওয়েবসাইট উইজেট ও সার্ভিস চালু থাকতে হবে।');
+        return;
+      }
+      if (latestRec?.doNotCall) {
+        setPhoneError('এই নাম্বারটি "কল করবেন না" তালিকায় আছে — AI কল করা যাবে না।');
         return;
       }
       if (!consentChecked) {
         setPhoneError('AI কল করার আগে কাস্টমারের সম্মতি চেকবক্সে টিক দিন।');
         return;
       }
+    } else if (latestRec?.doNotCall && !dncOverrideConfirmed) {
+      setPhoneError(
+        'এই নাম্বারটি "কল করবেন না" তালিকায় আছে — নিচের সতর্কতা টিক না দিলে ডায়াল হবে না।',
+      );
+      return;
     }
 
     const targetPhone = phoneRes.normalized;
@@ -415,12 +728,15 @@ export function SoftphoneDialerStage({
         },
       });
 
+      const resolvedCallerName =
+        (customerName.trim() || latestRec?.name || '').trim() || undefined;
       controllerRef.current = controller;
       await controller.start({
         mode: modeSnapshot,
         sip: sipSettings,
         targetPhone,
-        customerName: customerName.trim() || undefined,
+        customerName: resolvedCallerName,
+        useCustomerNameInGreeting: Boolean(tenant?.crmSettings?.useCallerNameInAiGreeting),
         callPurpose: callPurpose.trim() || undefined,
         extraInstruction: extraInstruction.trim() || undefined,
         workerUrl,
@@ -478,6 +794,8 @@ export function SoftphoneDialerStage({
     setPhase('idle');
     setPhaseDetail(undefined);
     setFinishedSummary(null);
+    setSimFinishedSummary(null);
+    setSimElapsedSeconds(0);
     setTranscript([]);
     setElapsedSeconds(0);
     setMuted(false);
@@ -533,32 +851,52 @@ export function SoftphoneDialerStage({
   }, [tenant?.widgetKey, workerUrl]);
 
   const inCallView = phase !== 'idle' && phase !== 'ended' && phase !== 'error';
+  const simInFlightView = Boolean(activeSimCmdId);
+  const simSummaryView = Boolean(simFinishedSummary) && !simInFlightView;
+  const idleDialerView = phase === 'idle' && !simInFlightView && !simSummaryView;
 
   return (
     <div className="max-w-2xl mx-auto space-y-4">
       {/* Persistent audio element for SIP remote WebRTC audio */}
       <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
 
-      {/* Top 096 Line Status Strip */}
+      {/* Top Line Status Strip (096 + Paired SIM) */}
       <div className="xona-glass px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
-        <div className="flex items-center gap-2 min-w-0">
-          <span
-            className={`h-2.5 w-2.5 rounded-full shrink-0 ${
-              sipReadyCheck.ready ? 'bg-[#2FBF71] shadow-[0_0_8px_#2FBF71]' : 'bg-[#7D928C]'
-            }`}
-          />
-          <span className="font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
-            {sipSettings?.sipNumber ? (
-              <>
-                096 লাইন:{' '}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className={`h-2.5 w-2.5 rounded-full shrink-0 ${
+                sipReadyCheck.ready ? 'bg-[#2FBF71] shadow-[0_0_8px_#2FBF71]' : 'bg-[#7D928C]'
+              }`}
+            />
+            <span className="font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
+              {sipSettings?.sipNumber ? (
+                <>
+                  096:{' '}
+                  <span className="font-mono text-[#0E6B5C] dark:text-[#E9A426]">
+                    {sipSettings.sipNumber}
+                  </span>
+                </>
+              ) : (
+                '096 সংযুক্ত নয়'
+              )}
+            </span>
+          </div>
+
+          {hasPairedSim && (
+            <div className="flex items-center gap-2 min-w-0">
+              <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${simStatus.dotClass}`} />
+              <span className="font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
+                SIM:{' '}
                 <span className="font-mono text-[#0E6B5C] dark:text-[#E9A426]">
-                  {sipSettings.sipNumber}
+                  {simGatewayLink?.simNumber || simGatewayLink?.deviceModel || 'যুক্ত'}
                 </span>
-              </>
-            ) : (
-              '096 লাইন সংযুক্ত নয়'
-            )}
-          </span>
+                <span className={`ml-1.5 text-[11px] font-medium ${simStatus.textClass}`}>
+                  ({simStatus.label})
+                </span>
+              </span>
+            </div>
+          )}
         </div>
 
         <span className="text-[#4C7169] dark:text-[#B9CFC9] font-medium tabular-nums">
@@ -567,8 +905,8 @@ export function SoftphoneDialerStage({
         </span>
       </div>
 
-      {/* Honest Disabled Reason Banner when SIP / WSS not ready */}
-      {!sipReadyCheck.ready && (
+      {/* Honest Disabled Reason Banner (096 or SIM depending on selected mode) */}
+      {dialMode !== 'sim' && !sipReadyCheck.ready && (
         <div
           role="status"
           className="rounded-2xl border border-[#E9A426]/45 bg-[#E9A426]/12 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-[#8F5F09] dark:text-[#F6CB73]"
@@ -590,6 +928,30 @@ export function SoftphoneDialerStage({
         </div>
       )}
 
+      {dialMode === 'sim' && !simStatus.canDial && (
+        <div
+          role="status"
+          className="rounded-2xl border border-[#E9A426]/45 bg-[#E9A426]/12 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-[#8F5F09] dark:text-[#F6CB73]"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5 text-[#E9A426]" strokeWidth={1.9} />
+            <p className="leading-relaxed font-medium">
+              SIM গেটওয়ে প্রস্তুত নয় ({simStatus.label}): {simStatus.detail}
+            </p>
+          </div>
+          {!isStaff && (
+            <button
+              type="button"
+              onClick={() => onNavigateTab('numbers')}
+              className="xona-btn-secondary px-4 py-2 text-xs shrink-0 self-start sm:self-auto cursor-pointer"
+            >
+              <span>SIM স্ট্যাটাস দেখুন</span>
+              <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
+            </button>
+          )}
+        </div>
+      )}
+
       {/* MAIN SOFTPHONE STAGE (Dark Teal Theatrical Stage in CallStage family) */}
       <section className="relative overflow-hidden rounded-[24px] bg-[#06231E] text-[#FAF6F0] border border-[#FAF6F0]/12 px-4 py-6 sm:px-8 sm:py-8 shadow-[0_28px_72px_-20px_rgba(6,35,30,0.85)]">
         <div
@@ -603,14 +965,14 @@ export function SoftphoneDialerStage({
 
         <div className="relative z-10 space-y-6">
           {/* IDLE DIALER VIEW */}
-          {phase === 'idle' && (
+          {idleDialerView && (
             <>
-              {/* Mode Toggle: "আমি কথা বলবো" / "AI কথা বলবে" */}
+              {/* Mode Toggle: "096 থেকে কল" / "SIM থেকে কল" (when paired) / "AI কথা বলবে" */}
               <div className="flex flex-col items-center gap-3">
                 <div
                   role="tablist"
                   aria-label="কল করার ধরন"
-                  className="inline-flex w-full max-w-sm rounded-full border border-[#FAF6F0]/16 bg-[#0A2E27]/85 p-1"
+                  className="inline-flex w-full max-w-md rounded-full border border-[#FAF6F0]/16 bg-[#0A2E27]/85 p-1 gap-0.5"
                 >
                   <button
                     type="button"
@@ -620,15 +982,35 @@ export function SoftphoneDialerStage({
                       setDialMode('staff');
                       setPhoneError(null);
                     }}
-                    className={`flex-1 inline-flex items-center justify-center gap-2 rounded-full px-3.5 py-2 text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                    className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-2 text-xs sm:text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
                       dialMode === 'staff'
                         ? 'bg-[#E9A426] text-[#06231E] shadow-sm'
                         : 'text-[#B9CFC9] hover:text-[#FAF6F0]'
                     }`}
                   >
-                    <Headphones className="h-3.5 w-3.5" strokeWidth={2} />
-                    <span>আমি কথা বলবো</span>
+                    <Headphones className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+                    <span>{hasPairedSim ? '096 কল' : 'আমি কথা বলবো'}</span>
                   </button>
+
+                  {hasPairedSim && (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={dialMode === 'sim'}
+                      onClick={() => {
+                        setDialMode('sim');
+                        setPhoneError(null);
+                      }}
+                      className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-2 text-xs sm:text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                        dialMode === 'sim'
+                          ? 'bg-[#2FBF71] text-[#06231E] shadow-sm'
+                          : 'text-[#B9CFC9] hover:text-[#FAF6F0]'
+                      }`}
+                    >
+                      <Smartphone className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+                      <span>SIM থেকে কল</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -638,16 +1020,25 @@ export function SoftphoneDialerStage({
                       setDialMode('ai');
                       setPhoneError(null);
                     }}
-                    className={`flex-1 inline-flex items-center justify-center gap-2 rounded-full px-3.5 py-2 text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                    className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-2 text-xs sm:text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
                       dialMode === 'ai'
                         ? 'bg-[#0E6B5C] text-[#FAF6F0] shadow-sm ring-1 ring-[#E9A426]/45'
                         : 'text-[#B9CFC9] hover:text-[#FAF6F0]'
                     }`}
                   >
-                    <Bot className="h-3.5 w-3.5" strokeWidth={2} />
+                    <Bot className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
                     <span>AI কথা বলবে</span>
                   </button>
                 </div>
+
+                {dialMode === 'sim' && (
+                  <div className="w-full max-w-md rounded-2xl border border-[#2FBF71]/35 bg-[#2FBF71]/12 px-3.5 py-2.5 flex items-center justify-center gap-2 text-xs text-[#C6F6DB] text-center">
+                    <Smartphone className="h-4 w-4 shrink-0 text-[#2FBF71]" strokeWidth={2} />
+                    <span>
+                      কলটি আপনার পেয়ার্ড Android ফোনে ডায়াল হবে · ফোনের হ্যান্ডসেটে কথা বলুন · AI মিনিট কাটবে না
+                    </span>
+                  </div>
+                )}
 
                 {dialMode === 'ai' && (
                   <div className="w-full max-w-md rounded-2xl border border-[#E9A426]/35 bg-[#E9A426]/12 px-3.5 py-2.5 flex items-center justify-center gap-2 text-xs text-[#FFE5A8] text-center">
@@ -690,6 +1081,55 @@ export function SoftphoneDialerStage({
                   </p>
                 )}
 
+                {/* Repeat-Caller Recognition Card + Do-Not-Call Guardrail */}
+                {recognizedCustomer && (
+                  <div
+                    className={`rounded-2xl border px-3.5 py-2.5 text-left text-xs space-y-1.5 ${
+                      recognizedCustomer.doNotCall
+                        ? 'border-[#E4572E]/60 bg-[#E4572E]/16 text-[#FFD0C2]'
+                        : 'border-[#2FBF71]/35 bg-[#2FBF71]/12 text-[#D9F8E6]'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-[#FAF6F0]">
+                        পরিচিত কাস্টমার: {recognizedCustomer.name || recognizedCustomer.normalizedPhone}
+                      </span>
+                      <span className="font-mono text-[11px] opacity-90">
+                        {recognizedCustomer.operator} · {toBanglaNumber(recognizedCustomer.totalCalls)} বার কল
+                      </span>
+                    </div>
+                    {(recognizedCustomer.confirmedOrders > 0 || recognizedCustomer.lastCallSummary) && (
+                      <p className="text-[11px] opacity-90 leading-relaxed">
+                        {recognizedCustomer.confirmedOrders > 0 &&
+                          `${toBanglaNumber(recognizedCustomer.confirmedOrders)}টি কনফার্ম অর্ডার (${formatBdtCompact(recognizedCustomer.totalValueBdt)})`}
+                        {recognizedCustomer.confirmedOrders > 0 && recognizedCustomer.lastCallSummary && ' · '}
+                        {recognizedCustomer.lastCallSummary && `শেষ সারসংক্ষেপ: ${recognizedCustomer.lastCallSummary}`}
+                      </p>
+                    )}
+                    {recognizedCustomer.doNotCall && (
+                      <div className="pt-1 border-t border-[#E4572E]/35 space-y-1.5">
+                        <p className="font-bold text-[#FFB09A]">
+                          সতর্কতা: এই নাম্বারটি &quot;কল করবেন না&quot; তালিকায় আছে।
+                        </p>
+                        {dialMode !== 'ai' && (
+                          <label className="flex items-start gap-2 cursor-pointer text-[11px]">
+                            <input
+                              type="checkbox"
+                              checked={dncOverrideConfirmed}
+                              onChange={(e) => {
+                                setDncOverrideConfirmed(e.target.checked);
+                                if (phoneError) setPhoneError(null);
+                              }}
+                              className="mt-0.5 h-3.5 w-3.5 accent-[#E9A426]"
+                            />
+                            <span>তবুও নিজ দায়িত্বে ম্যানুয়াল কল করতে চাই</span>
+                          </label>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Recent Numbers from real call records */}
                 {recentPhones.length > 0 && (
                   <div className="pt-1">
@@ -715,19 +1155,59 @@ export function SoftphoneDialerStage({
                 )}
               </div>
 
-              {/* STAFF MODE: 3x4 Thumb-Sized Numeric Dial Pad (360px friendly) */}
-              {dialMode === 'staff' && (
-                <div className="max-w-[300px] mx-auto grid grid-cols-3 gap-2.5">
-                  {DIAL_PAD_KEYS.map((key) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => handleAppendKey(key)}
-                      className="min-h-[54px] rounded-2xl border border-[#FAF6F0]/14 bg-[#0A2E27]/85 text-xl font-bold font-mono text-[#FAF6F0] hover:border-[#E9A426]/60 hover:bg-[#0E6B5C]/40 active:scale-95 transition-all cursor-pointer tabular-nums"
-                    >
-                      {key}
-                    </button>
-                  ))}
+              {/* STAFF / SIM MODE: 3x4 Thumb-Sized Numeric Dial Pad (360px friendly) */}
+              {(dialMode === 'staff' || dialMode === 'sim') && (
+                <div className="space-y-4">
+                  <div className="max-w-[300px] mx-auto grid grid-cols-3 gap-2.5">
+                    {DIAL_PAD_KEYS.map((key) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => handleAppendKey(key)}
+                        className="min-h-[54px] rounded-2xl border border-[#FAF6F0]/14 bg-[#0A2E27]/85 text-xl font-bold font-mono text-[#FAF6F0] hover:border-[#E9A426]/60 hover:bg-[#0E6B5C]/40 active:scale-95 transition-all cursor-pointer tabular-nums"
+                      >
+                        {key}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Optional Caller Context Sent to Android Phone Overlay Card */}
+                  {dialMode === 'sim' && (
+                    <div className="max-w-md mx-auto space-y-2.5 pt-1 text-left">
+                      <p className="text-[11px] font-medium text-[#9ABAB2] text-center">
+                        ফোনের ইন-কল কার্ডে দেখানোর তথ্য (ঐচ্ছিক)
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <input
+                          type="text"
+                          maxLength={80}
+                          value={customerName}
+                          onChange={(e) => setCustomerName(e.target.value)}
+                          placeholder="কাস্টমারের নাম"
+                          aria-label="কাস্টমারের নাম"
+                          className="w-full rounded-xl border border-[#FAF6F0]/16 bg-[#0A2E27]/80 px-3.5 py-2.5 text-sm text-[#FAF6F0] placeholder:text-[#7D928C] focus:border-[#E9A426] focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          maxLength={40}
+                          value={simOrderId}
+                          onChange={(e) => setSimOrderId(e.target.value)}
+                          placeholder="অর্ডার আইডি (যেমন: ORD-1042)"
+                          aria-label="অর্ডার আইডি"
+                          className="w-full rounded-xl border border-[#FAF6F0]/16 bg-[#0A2E27]/80 px-3.5 py-2.5 text-sm font-mono text-[#FAF6F0] placeholder:text-[#7D928C] focus:border-[#E9A426] focus:outline-none"
+                        />
+                      </div>
+                      <input
+                        type="text"
+                        maxLength={180}
+                        value={simNote}
+                        onChange={(e) => setSimNote(e.target.value)}
+                        placeholder="সংক্ষিপ্ত নোট (যেমন: ক্যাশ অন ডেলিভারি ১,২৫০ টাকা)"
+                        aria-label="সংক্ষিপ্ত নোট"
+                        className="w-full rounded-xl border border-[#FAF6F0]/16 bg-[#0A2E27]/80 px-3.5 py-2.5 text-sm text-[#FAF6F0] placeholder:text-[#7D928C] focus:border-[#E9A426] focus:outline-none"
+                      />
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -836,9 +1316,18 @@ export function SoftphoneDialerStage({
                 <button
                   type="button"
                   disabled={
-                    !sipReadyCheck.ready ||
                     startingDial ||
-                    (dialMode === 'ai' && (Boolean(aiUnavailableReason) || !consentChecked))
+                    (dialMode === 'sim'
+                      ? !simStatus.canDial ||
+                        (Boolean(recognizedCustomer?.doNotCall) && !dncOverrideConfirmed)
+                      : !sipReadyCheck.ready ||
+                        (dialMode === 'ai' &&
+                          (Boolean(aiUnavailableReason) ||
+                            !consentChecked ||
+                            Boolean(recognizedCustomer?.doNotCall))) ||
+                        (dialMode === 'staff' &&
+                          Boolean(recognizedCustomer?.doNotCall) &&
+                          !dncOverrideConfirmed))
                   }
                   onClick={() => void handleStartCall()}
                   className="w-full min-h-[54px] inline-flex items-center justify-center gap-2.5 rounded-full bg-[#2FBF71] text-[#06231E] text-base font-extrabold shadow-[0_14px_34px_-8px_rgba(47,191,113,0.6)] hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
@@ -846,17 +1335,129 @@ export function SoftphoneDialerStage({
                   {startingDial ? (
                     <>
                       <Loader2 className="h-5 w-5 animate-spin" strokeWidth={2.2} />
-                      <span>সংযোগ হচ্ছে...</span>
+                      <span>
+                        {dialMode === 'sim' ? 'ফোনে কমান্ড যাচ্ছে...' : 'সংযোগ হচ্ছে...'}
+                      </span>
                     </>
                   ) : (
                     <>
-                      <PhoneCall className="h-5 w-5" strokeWidth={2.2} />
-                      <span>{dialMode === 'ai' ? 'AI টেস্ট কল শুরু করুন' : 'কল করুন'}</span>
+                      {dialMode === 'sim' ? (
+                        <Smartphone className="h-5 w-5" strokeWidth={2.2} />
+                      ) : (
+                        <PhoneCall className="h-5 w-5" strokeWidth={2.2} />
+                      )}
+                      <span>
+                        {dialMode === 'sim'
+                          ? 'SIM থেকে কল পাঠান'
+                          : dialMode === 'ai'
+                            ? 'AI টেস্ট কল শুরু করুন'
+                            : 'কল করুন'}
+                      </span>
                     </>
                   )}
                 </button>
               </div>
             </>
+          )}
+
+          {/* ACTIVE SIM COMMAND STAGE */}
+          {simInFlightView && (
+            <div className="flex flex-col items-center text-center space-y-5 py-2">
+              <div className="inline-flex items-center gap-2 rounded-full border border-[#2FBF71]/40 bg-[#2FBF71]/14 px-3.5 py-1 text-xs font-semibold text-[#C6F6DB]">
+                <Smartphone className="h-3.5 w-3.5 text-[#2FBF71]" strokeWidth={2} />
+                <span>
+                  SIM গেটওয়ে · {simGatewayLink?.deviceModel || 'পেয়ার্ড Android ফোন'}
+                </span>
+              </div>
+
+              <div>
+                <p className="font-mono text-2xl sm:text-3xl font-extrabold tracking-wide text-[#FAF6F0] tabular-nums">
+                  {activeSimCommand?.phone || activeTargetPhone}
+                </p>
+                {(activeSimCommand?.customerName || customerName.trim()) && (
+                  <p className="mt-0.5 text-sm text-[#B9CFC9]">
+                    {activeSimCommand?.customerName || customerName.trim()}
+                    {activeSimCommand?.orderId ? ` · #${activeSimCommand.orderId}` : ''}
+                  </p>
+                )}
+                <p className="mt-1.5 text-sm font-semibold text-[#E9A426]">
+                  {formatSimCommandStatusBangla(activeSimCommand?.status || 'pending')}
+                </p>
+              </div>
+
+              <VoiceOrb
+                size="stage"
+                mode={activeSimCommand?.status === 'answered' ? 'active' : 'silent'}
+                showWaveform={false}
+              />
+
+              <p className="font-mono text-2xl font-bold text-[#FAF6F0] tabular-nums">
+                {formatCallDuration(simElapsedSeconds)}
+              </p>
+
+              <p className="max-w-sm text-xs text-[#9ABAB2] leading-relaxed">
+                কলটি আপনার Android ফোনে চলছে। ফোনের হ্যান্ডসেটে কথা বলুন — কল শেষ হলে ফলাফল স্বয়ংক্রিয়ভাবে কল হিস্ট্রিতে (SIM চ্যানেল) যুক্ত হবে।
+              </p>
+
+              {(!activeSimCommand || activeSimCommand.status === 'pending') && (
+                <button
+                  type="button"
+                  disabled={cancellingSimCmd}
+                  onClick={() => void handleCancelSimCommand()}
+                  className="inline-flex items-center justify-center gap-2 rounded-full border border-[#E4572E]/50 bg-[#E4572E]/16 px-5 py-2.5 text-xs font-bold text-[#FFB09A] hover:bg-[#E4572E]/25 cursor-pointer disabled:opacity-50"
+                >
+                  {cancellingSimCmd ? (
+                    <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                  ) : (
+                    <XCircle className="h-4 w-4" strokeWidth={2} />
+                  )}
+                  <span>কমান্ড বাতিল করুন</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* SIM CALL FINISHED SUMMARY STAGE */}
+          {simSummaryView && simFinishedSummary && (
+            <div className="flex flex-col items-center text-center max-w-md mx-auto space-y-5 py-3">
+              <div
+                className={`flex h-14 w-14 items-center justify-center rounded-full ${
+                  simFinishedSummary.status === 'completed'
+                    ? 'bg-[#2FBF71]/20 text-[#7CE8AB]'
+                    : 'bg-[#E9A426]/20 text-[#E9A426]'
+                }`}
+              >
+                {simFinishedSummary.status === 'completed' ? (
+                  <CheckCircle2 className="h-7 w-7" strokeWidth={2} />
+                ) : (
+                  <AlertTriangle className="h-7 w-7" strokeWidth={2} />
+                )}
+              </div>
+
+              <div>
+                <p className="font-mono text-xl font-bold text-[#FAF6F0] tabular-nums">
+                  {simFinishedSummary.phone}
+                </p>
+                <h2 className="mt-1 font-serif-bn text-xl font-bold text-[#FAF6F0]">
+                  {formatSimCommandStatusBangla(simFinishedSummary.status)}
+                </h2>
+                {simFinishedSummary.reason && (
+                  <p className="mt-1 text-xs text-[#FFB09A]">{simFinishedSummary.reason}</p>
+                )}
+                <p className="mt-1.5 text-sm text-[#B9CFC9] tabular-nums">
+                  মোট সময়: {formatCallDuration(simFinishedSummary.durationSeconds)} · চ্যানেল: SIM · AI মিনিট খরচ: ০
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleResetDialer}
+                className="xona-btn-primary px-6 py-3 text-sm cursor-pointer"
+              >
+                <RefreshCw className="h-4 w-4" strokeWidth={2} />
+                <span>ডায়ালারে ফিরে যান</span>
+              </button>
+            </div>
           )}
 
           {/* ACTIVE IN-CALL STAGE */}

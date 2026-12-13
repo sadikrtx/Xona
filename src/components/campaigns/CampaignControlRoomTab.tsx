@@ -47,6 +47,7 @@ import {
   getQueueStatusMeta,
   isSafeHttpsWebhookUrl,
 } from '../../lib/campaignUtils';
+import { fetchDoNotCallPhoneSet } from '../../lib/customerCrmUtils';
 import { db } from '../../lib/firebase';
 import { isSipSoftphoneReady } from '../../lib/sipUtils';
 import {
@@ -129,9 +130,10 @@ export function CampaignControlRoomTab({
   const [formError, setFormError] = useState<string | null>(null);
   const [savingCampaign, setSavingCampaign] = useState(false);
 
-  // Import modal
+  // Import modal & DNC set
   const [importOpen, setImportOpen] = useState(false);
   const [importingRows, setImportingRows] = useState(false);
+  const [doNotCallPhones, setDoNotCallPhones] = useState<Set<string>>(new Set());
 
   // Webhook settings (private doc, secret masked after save)
   const [webhookSettings, setWebhookSettings] = useState<CampaignWebhookSettings | null>(
@@ -250,6 +252,22 @@ export function CampaignControlRoomTab({
       for (const fn of unsubs) fn();
     };
   }, [campaigns, tenantId]);
+
+  useEffect(() => {
+    if (!tenantId) {
+      setDoNotCallPhones(new Set());
+      return;
+    }
+    let cancelled = false;
+    void fetchDoNotCallPhoneSet(db, tenantId)
+      .then((set) => {
+        if (!cancelled) setDoNotCallPhones(set);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [tenantId, importOpen, runnerOpen]);
 
   const selectedCampaign = useMemo(
     () => campaigns.find((c) => c.id === selectedCampaignId) ?? null,
@@ -447,8 +465,20 @@ export function CampaignControlRoomTab({
     if (!tenantId || !selectedCampaign || rows.length === 0) return;
     setImportingRows(true);
     try {
-      for (let i = 0; i < rows.length; i += 350) {
-        const chunk = rows.slice(i, i + 350);
+      const latestDnc = await fetchDoNotCallPhoneSet(db, tenantId).catch(() => doNotCallPhones);
+      setDoNotCallPhones(latestDnc);
+      const allowedRows = rows.filter((r) => !latestDnc.has(r.phone));
+      const skippedDncCount = rows.length - allowedRows.length;
+
+      if (allowedRows.length === 0) {
+        showToast(
+          `${toBanglaNumber(skippedDncCount)}টি নাম্বার "কল করবেন না" তালিকায় থাকায় যোগ করা হয়নি`,
+        );
+        return;
+      }
+
+      for (let i = 0; i < allowedRows.length; i += 350) {
+        const chunk = allowedRows.slice(i, i + 350);
         const batch = writeBatch(db);
         for (const r of chunk) {
           const itemId = `q_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -489,7 +519,11 @@ export function CampaignControlRoomTab({
           updatedAt: serverTimestamp(),
         }).catch(() => undefined);
       }
-      showToast(`${toBanglaNumber(rows.length)} জন কাস্টমার কিউতে যোগ হয়েছে`);
+      showToast(
+        skippedDncCount > 0
+          ? `${toBanglaNumber(allowedRows.length)} জন কাস্টমার কিউতে যোগ হয়েছে (${toBanglaNumber(skippedDncCount)}টি 'কল করবেন না' নাম্বার বাদ)`
+          : `${toBanglaNumber(allowedRows.length)} জন কাস্টমার কিউতে যোগ হয়েছে`,
+      );
     } catch (err) {
       console.error('Import queue rows error:', err);
       showToast('কাস্টমার যোগ করতে সমস্যা হয়েছে');
@@ -668,6 +702,7 @@ export function CampaignControlRoomTab({
         sipSettings={sipSettings}
         activeLocks={activeLocks}
         webhookSettings={webhookSettings}
+        doNotCallPhones={doNotCallPhones}
         onExitStage={() => setRunnerOpen(false)}
       />
     );
@@ -1521,6 +1556,7 @@ export function CampaignControlRoomTab({
           campaignName={selectedCampaign.name}
           existingPhones={existingCampaignPhones}
           otherActiveCampaignPhones={otherActiveCampaignPhones}
+          doNotCallPhones={doNotCallPhones}
           saving={importingRows}
           onClose={() => setImportOpen(false)}
           onImportRows={handleImportCustomers}

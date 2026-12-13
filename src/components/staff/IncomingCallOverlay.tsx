@@ -27,13 +27,15 @@ import {
   INCOMING_RING_TIMEOUT_MS,
   writeStaffWebRtcAnswer,
 } from '../../lib/staffUtils';
-import { toBanglaNumber, type IncomingCallRecord } from '../../types/xona';
+import { formatBdtCompact } from '../../lib/customerCrmUtils';
+import { toBanglaNumber, type CustomerRecognitionInfo, type IncomingCallRecord } from '../../types/xona';
 import { VoiceOrb } from '../VoiceOrb';
 
 interface IncomingCallOverlayProps {
   tenantId: string;
   ringingCall: IncomingCallRecord | null;
   answeredCall: IncomingCallRecord | null;
+  customerRecognition?: CustomerRecognitionInfo | null;
   answering: boolean;
   declining: boolean;
   ending: boolean;
@@ -57,6 +59,7 @@ export function IncomingCallOverlay({
   tenantId,
   ringingCall,
   answeredCall,
+  customerRecognition = null,
   answering,
   declining,
   ending,
@@ -634,6 +637,21 @@ export function IncomingCallOverlay({
                 </div>
               )}
 
+              {/* Private Supervisor Whisper Banner (visible ONLY to staff; customer never hears it) */}
+              {answeredCall && activeCall.supervisorWhisper && (
+                <div
+                  role="status"
+                  className="w-full rounded-2xl border border-[#E9A426] bg-[#E9A426]/18 backdrop-blur-xl px-4 py-3 text-left space-y-1 shadow-lg"
+                >
+                  <p className="text-[11px] font-extrabold text-[#FFE094]">
+                    সুপারভাইজারের গোপন বার্তা ({activeCall.supervisorWhisperBy || 'মালিক'}) · কাস্টমার শুনবে না
+                  </p>
+                  <p className="text-sm font-semibold text-[#FAF6F0] leading-snug">
+                    {activeCall.supervisorWhisper}
+                  </p>
+                </div>
+              )}
+
               <div className="relative flex items-center justify-center">
                 {!answeredCall && (
                   <span
@@ -654,15 +672,52 @@ export function IncomingCallOverlay({
                   <span>{activeCall.isTest ? 'টেস্ট রিং সিস্টেম' : activeCall.source}</span>
                 </div>
                 <h1 className="font-serif-bn text-3xl sm:text-4xl font-bold text-[#FAF6F0]">
-                  {activeCall.customerName}
+                  {customerRecognition?.name?.trim() || activeCall.customerName}
                 </h1>
                 {activeCall.customerPhone && (
                   <p className="inline-flex items-center gap-1.5 text-sm sm:text-base font-medium text-[#B9CFC9] tabular-nums">
                     <Phone className="h-4 w-4 text-[#E9A426]" strokeWidth={1.9} />
                     <span>{activeCall.customerPhone}</span>
+                    {customerRecognition?.operator ? (
+                      <span>· {customerRecognition.operator}</span>
+                    ) : null}
                   </p>
                 )}
               </div>
+
+              {/* REPEAT-CALLER RECOGNITION (shown BEFORE answering as well as during call) */}
+              {customerRecognition && (
+                <div className="w-full rounded-[22px] border border-[#2FBF71]/40 bg-[#0A2E27]/92 backdrop-blur-xl px-4 py-3.5 text-left space-y-1.5 shadow-[0_18px_40px_-14px_rgba(0,0,0,0.6)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-extrabold text-[#6EE7A8]">
+                      পরিচিত কাস্টমার ({toBanglaNumber(customerRecognition.totalCalls)} বার কল করেছেন)
+                    </span>
+                    <span className="font-bold text-[#E9A426] tabular-nums">
+                      {toBanglaNumber(customerRecognition.confirmedOrders)} অর্ডার কনফার্ম
+                      {customerRecognition.totalValueBdt > 0
+                        ? ` · ${formatBdtCompact(customerRecognition.totalValueBdt)}`
+                        : ''}
+                    </span>
+                  </div>
+                  {customerRecognition.lastCallSummary && (
+                    <p className="text-xs text-[#D3E3DE] leading-relaxed line-clamp-2">
+                      শেষ কলের সারাংশ: {customerRecognition.lastCallSummary}
+                    </p>
+                  )}
+                  {(customerRecognition.tags.length > 0 || customerRecognition.doNotCall) && (
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                      {customerRecognition.doNotCall && (
+                        <span className="text-[#FF9E82]">সতর্কতা: কল করবেন না তালিকায় আছেন</span>
+                      )}
+                      {customerRecognition.tags.length > 0 && (
+                        <span className="text-[#7CEAD0]">
+                          {customerRecognition.tags.map((t) => `#${t}`).join('  ')}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* AI SUMMARY BEFORE ANSWERING */}
               {!answeredCall && (

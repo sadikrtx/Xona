@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   BarChart3,
   BookOpen,
+  BookUser,
   Check,
   ChevronDown,
   History,
@@ -33,12 +34,14 @@ import {
   where,
 } from 'firebase/firestore';
 import { BrandWordmark } from '../components/BrandWordmark';
-import { ReportsScene } from '../components/PanelEmptyScenes';
+import { OwnerAlertsCenter } from '../components/alerts/OwnerAlertsCenter';
 import { TenantBillingTab } from '../components/billing/TenantBillingTab';
 import { TenantLiveCallTab } from '../components/call/TenantLiveCallTab';
 import { CampaignControlRoomTab } from '../components/campaigns/CampaignControlRoomTab';
+import { CustomersTabView } from '../components/customers/CustomersTabView';
 import { CallHistoryTabView } from '../components/history/CallHistoryTabView';
 import { KnowledgeTabView } from '../components/knowledge/KnowledgeTabView';
+import { ReportsAnalyticsTab } from '../components/reports/ReportsAnalyticsTab';
 import { IncomingCallOverlay } from '../components/staff/IncomingCallOverlay';
 import { StaffBoardTabView } from '../components/staff/StaffBoardTabView';
 import { TenantDashboardBento } from '../components/TenantDashboardBento';
@@ -47,7 +50,9 @@ import { WidgetSetupStudio } from '../components/widget/WidgetSetupStudio';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { useAuth } from '../contexts/AuthContext';
 import { formatEnNumber, LOW_BALANCE_THRESHOLD_MINUTES } from '../lib/billingUtils';
+import { lookupCustomerRecognition, syncCustomerFromCall } from '../lib/customerCrmUtils';
 import { db } from '../lib/firebase';
+import { evaluateSimGatewayStatus } from '../lib/simGatewayUtils';
 import { isSipSoftphoneReady } from '../lib/sipUtils';
 import {
   answerIncomingCallTx,
@@ -64,7 +69,10 @@ import {
 import {
   getPlanLabel,
   toBanglaNumber,
+  type CustomerRecognitionInfo,
   type IncomingCallRecord,
+  type SimGatewayLinkRecord,
+  type SimGatewayPointerRecord,
   type SipSettingsRecord,
   type StaffAvailability,
   type StaffMemberRecord,
@@ -81,6 +89,7 @@ const TENANT_TABS: {
   { id: 'dashboard', label: 'ড্যাশবোর্ড', mobileLabel: 'ড্যাশবোর্ড', icon: LayoutDashboard },
   { id: 'live-calls', label: 'লাইভ কল', mobileLabel: 'লাইভ কল', icon: Radio },
   { id: 'call-history', label: 'কল হিস্ট্রি', mobileLabel: 'হিস্ট্রি', icon: History },
+  { id: 'customers', label: 'কাস্টমার', mobileLabel: 'কাস্টমার', icon: BookUser },
   { id: 'campaigns', label: 'ক্যাম্পেইন', mobileLabel: 'ক্যাম্পেইন', icon: Megaphone, ownerOnly: true },
   { id: 'knowledge', label: 'জ্ঞান', mobileLabel: 'জ্ঞান', icon: BookOpen, ownerOnly: true },
   { id: 'staff', label: 'স্টাফ', mobileLabel: 'স্টাফ', icon: Users },
@@ -94,13 +103,14 @@ const OWNER_PRIMARY_MOBILE_IDS: TenantTabId[] = [
   'dashboard',
   'live-calls',
   'call-history',
-  'knowledge',
+  'customers',
 ];
 
 const STAFF_ALLOWED_TABS: TenantTabId[] = [
   'dashboard',
   'live-calls',
   'call-history',
+  'customers',
   'staff',
 ];
 
@@ -117,7 +127,8 @@ const AVAILABILITY_OPTIONS: {
 export function TenantPanel() {
   const { tab } = useParams<{ tab?: string }>();
   const navigate = useNavigate();
-  const { user, tenant, userLink, staffProfile, isStaff, isSuperAdmin, logOut } = useAuth();
+  const { user, tenant, userLink, staffProfile, isStaff, wrongPortalNotice, clearWrongPortalNotice, logOut } =
+    useAuth();
 
   const [moreDrawerOpen, setMoreDrawerOpen] = useState(false);
   const [availMenuOpen, setAvailMenuOpen] = useState(false);
@@ -129,12 +140,16 @@ export function TenantPanel() {
   const [incomingCalls, setIncomingCalls] = useState<IncomingCallRecord[]>([]);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
-  // 096 SIP Settings (private per-tenant credential doc) + Dialer prefill trigger
+  // 096 SIP Settings (private per-tenant credential doc) + SIM Gateway + Dialer prefill trigger
   const [sipSettings, setSipSettings] = useState<SipSettingsRecord | null>(null);
   const [loadingSip, setLoadingSip] = useState(true);
+  const [simGatewayPointer, setSimGatewayPointer] = useState<SimGatewayPointerRecord | null>(null);
+  const [simGatewayLink, setSimGatewayLink] = useState<SimGatewayLinkRecord | null>(null);
+  const [loadingSimGateway, setLoadingSimGateway] = useState(true);
   const [prefillDial, setPrefillDial] = useState<{
     phone: string;
     name?: string | null;
+    mode?: 'staff' | 'sim' | 'ai';
     nonce: number;
   } | null>(null);
 
@@ -143,6 +158,7 @@ export function TenantPanel() {
   const [decliningCall, setDecliningCall] = useState(false);
   const [endingCall, setEndingCall] = useState(false);
   const [pendingCallbackCount, setPendingCallbackCount] = useState(0);
+  const [overlayRecognition, setOverlayRecognition] = useState<CustomerRecognitionInfo | null>(null);
   const [panelToast, setPanelToast] = useState<string | null>(null);
 
   const lastPopupCallIdRef = useRef<string | null>(null);
@@ -150,6 +166,9 @@ export function TenantPanel() {
   const prevMyActiveCallRef = useRef<IncomingCallRecord | null>(null);
   const endingLocallyRef = useRef(false);
   const micReleasingRef = useRef(false);
+  const simLinkInitializedRef = useRef(false);
+  const seenSimIncomingIdRef = useRef<string | null>(null);
+  const seenSimMissedIdRef = useRef<string | null>(null);
 
   const showToast = (msg: string) => {
     setPanelToast(msg);
@@ -157,6 +176,12 @@ export function TenantPanel() {
       setPanelToast((prev) => (prev === msg ? null : prev));
     }, 3800);
   };
+
+  useEffect(() => {
+    if (!wrongPortalNotice) return;
+    showToast(wrongPortalNotice);
+    clearWrongPortalNotice();
+  }, [wrongPortalNotice, clearWrongPortalNotice]);
 
   const tenantId = tenant?.tenantId ?? '';
 
@@ -250,6 +275,108 @@ export function TenantPanel() {
     return () => unsubSip();
   }, [tenantId]);
 
+  // Subscribe to tenants/{tenantId}/simGateway/current pointer
+  useEffect(() => {
+    if (!tenantId) {
+      setSimGatewayPointer(null);
+      setSimGatewayLink(null);
+      setLoadingSimGateway(false);
+      return;
+    }
+
+    setLoadingSimGateway(true);
+    const unsubPointer = onSnapshot(
+      doc(db, 'tenants', tenantId, 'simGateway', 'current'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as SimGatewayPointerRecord;
+          setSimGatewayPointer(data);
+        } else {
+          setSimGatewayPointer(null);
+          setSimGatewayLink(null);
+          setLoadingSimGateway(false);
+        }
+      },
+      () => {
+        setSimGatewayPointer(null);
+        setSimGatewayLink(null);
+        setLoadingSimGateway(false);
+      },
+    );
+
+    return () => unsubPointer();
+  }, [tenantId]);
+
+  // Subscribe to simGatewayLinks/{gatewayKey} live telemetry, commands, incoming & missed events
+  useEffect(() => {
+    const gatewayKey =
+      simGatewayPointer?.status === 'active' ? simGatewayPointer.gatewayKey : null;
+    if (!gatewayKey) {
+      setSimGatewayLink(null);
+      simLinkInitializedRef.current = false;
+      seenSimIncomingIdRef.current = null;
+      seenSimMissedIdRef.current = null;
+      return;
+    }
+
+    simLinkInitializedRef.current = false;
+    const unsubLink = onSnapshot(
+      doc(db, 'simGatewayLinks', gatewayKey),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as SimGatewayLinkRecord;
+          setSimGatewayLink(data);
+
+          if (!simLinkInitializedRef.current) {
+            simLinkInitializedRef.current = true;
+            seenSimIncomingIdRef.current = data.liveIncomingCall?.eventId ?? null;
+            seenSimMissedIdRef.current = data.lastMissedCall?.eventId ?? null;
+          } else {
+            const incoming = data.liveIncomingCall;
+            if (
+              incoming &&
+              incoming.status === 'ringing' &&
+              incoming.eventId &&
+              incoming.eventId !== seenSimIncomingIdRef.current
+            ) {
+              seenSimIncomingIdRef.current = incoming.eventId;
+              showToast(`SIM-এ কল আসছে: ${incoming.phone}`);
+            }
+
+            const missed = data.lastMissedCall;
+            if (missed && missed.eventId && missed.eventId !== seenSimMissedIdRef.current) {
+              seenSimMissedIdRef.current = missed.eventId;
+              const occurredMs =
+                typeof missed.occurredAt === 'string'
+                  ? Date.parse(missed.occurredAt)
+                  : getTimestampMs(missed.occurredAt);
+              const timeStr =
+                occurredMs > 0
+                  ? new Date(occurredMs).toLocaleTimeString('en-US', {
+                      hour: 'numeric',
+                      minute: '2-digit',
+                      hour12: true,
+                    })
+                  : '';
+              showToast(
+                `SIM-এ মিসড কল: ${missed.phone}${timeStr ? ` (${timeStr})` : ''} — কলব্যাক টিকেট তৈরি হয়েছে`,
+              );
+            }
+          }
+        } else {
+          setSimGatewayLink(null);
+        }
+        setLoadingSimGateway(false);
+      },
+      () => {
+        setSimGatewayLink(null);
+        setLoadingSimGateway(false);
+      },
+    );
+
+    return () => unsubLink();
+  }, [simGatewayPointer?.gatewayKey, simGatewayPointer?.status]);
+
   // Subscribe to pending callbackTickets count for Dashboard hero status line
   useEffect(() => {
     if (!tenantId) {
@@ -308,6 +435,22 @@ export function TenantPanel() {
       ) ?? null
     );
   }, [incomingCalls, myActiveCall, nowTick, staffProfile]);
+
+  // Lookup repeat-caller recognition for active incoming or answered call overlay
+  const activeOverlayPhone = (myActiveCall || activeRingingCall)?.customerPhone || '';
+  useEffect(() => {
+    if (!tenantId || !activeOverlayPhone) {
+      setOverlayRecognition(null);
+      return;
+    }
+    let cancelled = false;
+    void lookupCustomerRecognition(db, tenantId, activeOverlayPhone).then((info) => {
+      if (!cancelled) setOverlayRecognition(info);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeOverlayPhone, tenantId]);
 
   // Handle customer ending call first: free staff busy status cleanly + toast
   useEffect(() => {
@@ -449,6 +592,17 @@ export function TenantPanel() {
     endingLocallyRef.current = true;
     try {
       await endAnsweredCallTx(db, tenantId, call.id, user.uid, durationSeconds);
+      if (call.customerPhone) {
+        void syncCustomerFromCall(db, tenantId, {
+          callId: `inc_${call.id}`,
+          customerPhone: call.customerPhone,
+          customerName: call.customerName,
+          status: 'ended',
+          summary: call.summary,
+          channel: call.source || 'staff',
+          source: 'call',
+        });
+      }
       showToast('কল শেষ হয়েছে — আপনি এখন উপলব্ধ');
     } catch (err) {
       console.error('End call transaction error:', err);
@@ -636,17 +790,8 @@ export function TenantPanel() {
           })}
         </nav>
 
-        {/* Pinned Bottom Area: Owner Minute Balance Mini-Gauge + Super Admin switch + Sign Out */}
+        {/* Pinned Bottom Area: Owner Minute Balance Mini-Gauge + Sign Out */}
         <div className="p-3.5 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 space-y-2.5 shrink-0">
-          {isSuperAdmin && !isStaff && (
-            <Link
-              to="/admin"
-              className="flex items-center justify-between rounded-xl px-3 py-2 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/10 dark:hover:bg-[#FAF6F0]/5 transition-colors"
-            >
-              <span>Super Admin প্যানেল</span>
-              <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
-            </Link>
-          )}
 
           {!isStaff && (
             <button
@@ -798,12 +943,38 @@ export function TenantPanel() {
               </div>
             )}
 
+            {!isStaff && tenant && (
+              <OwnerAlertsCenter
+                tenant={tenant}
+                staffList={staffList}
+                incomingCalls={incomingCalls}
+                onNavigateTab={selectTab}
+              />
+            )}
+
             <ThemeToggle />
           </div>
         </header>
 
         {/* Main Viewport with Gentle Fade/Slide Page Transition */}
         <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 sm:py-8 pb-24 lg:pb-12 max-w-7xl w-full mx-auto">
+          {tenant?.status === 'suspended' && (
+            <div
+              role="alert"
+              className="mb-5 rounded-2xl border border-[#E4572E]/55 bg-[#E4572E]/14 px-4 py-3.5 flex items-start gap-3 text-xs sm:text-sm text-[#8F2407] dark:text-[#FCA58B]"
+            >
+              <ShieldAlert className="h-5 w-5 shrink-0 text-[#E4572E] mt-0.5" strokeWidth={2} />
+              <div>
+                <p className="font-bold">অ্যাকাউন্ট সাময়িকভাবে স্থগিত করা হয়েছে</p>
+                <p className="opacity-95 mt-0.5">
+                  {tenant.statusReason?.trim()
+                    ? `কারণ: ${tenant.statusReason.trim()}`
+                    : 'বিস্তারিত জানতে প্ল্যাটফর্ম সাপোর্ট বা সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।'}
+                </p>
+              </div>
+            </div>
+          )}
+
           {!isStaff && tenant && activeTab !== 'billing' && minutesBalance <= 0 && (
             <div className="mb-5 rounded-2xl border border-[#E4572E]/45 bg-[#E4572E]/12 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-[#8F2407] dark:text-[#FCA58B]">
               <div className="flex items-start gap-2.5">
@@ -879,7 +1050,9 @@ export function TenantPanel() {
                 <TenantLiveCallTab
                   tenant={tenant}
                   sipSettings={sipSettings}
+                  simGatewayLink={simGatewayLink}
                   incomingCalls={incomingCalls}
+                  staffList={staffList}
                   prefillDial={prefillDial}
                   onClearPrefillDial={() => setPrefillDial(null)}
                   onNavigateTab={selectTab}
@@ -891,9 +1064,28 @@ export function TenantPanel() {
                   tenant={tenant}
                   onNavigateTab={selectTab}
                   isStaff={isStaff}
-                  canDialInApp={isSipSoftphoneReady(sipSettings).ready}
+                  canDialInApp={
+                    isSipSoftphoneReady(sipSettings).ready ||
+                    evaluateSimGatewayStatus(simGatewayLink, nowTick).canDial
+                  }
                   onDialInApp={(phone, name) => {
                     setPrefillDial({ phone, name, nonce: Date.now() });
+                    selectTab('live-calls');
+                  }}
+                />
+              )}
+              {activeTab === 'customers' && tenant && (
+                <CustomersTabView
+                  tenantId={tenantId}
+                  tenant={tenant}
+                  actorUid={user?.uid || ''}
+                  actorName={
+                    staffProfile?.name || userLink?.name || tenant.ownerName || user?.email || 'ইউজার'
+                  }
+                  actorRole={isStaff ? 'staff' : 'owner'}
+                  canExportCrm={!isStaff || Boolean(staffProfile?.permissions?.canExportCrm)}
+                  onDialCustomer={(phone, name, mode) => {
+                    setPrefillDial({ phone, name, mode, nonce: Date.now() });
                     selectTab('live-calls');
                   }}
                 />
@@ -919,12 +1111,21 @@ export function TenantPanel() {
                   tenant={tenant}
                   sipSettings={sipSettings}
                   loadingSip={loadingSip}
+                  simGatewayPointer={simGatewayPointer}
+                  simGatewayLink={simGatewayLink}
+                  loadingSimGateway={loadingSimGateway}
                 />
               )}
               {!isStaff && activeTab === 'billing' && (
                 <TenantBillingTab tenant={tenant} onNavigateTab={selectTab} />
               )}
-              {!isStaff && activeTab === 'reports' && <ReportsScene />}
+              {!isStaff && activeTab === 'reports' && tenant && (
+                <ReportsAnalyticsTab
+                  tenant={tenant}
+                  staffList={staffList}
+                  onNavigateTab={selectTab}
+                />
+              )}
               {!isStaff && activeTab === 'settings' && <TenantSettingsView tenant={tenant} />}
             </motion.div>
           </AnimatePresence>
@@ -936,7 +1137,7 @@ export function TenantPanel() {
         aria-label="মোবাইল নেভিগেশন"
         className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/96 dark:bg-[#0A2E27]/96 backdrop-blur-xl px-1 pt-1.5 pb-2"
       >
-        <div className={`grid ${isStaff ? 'grid-cols-4' : 'grid-cols-5'} gap-0.5`}>
+        <div className="grid grid-cols-5 gap-0.5">
           {primaryMobileTabs.map((item) => {
             const Icon = item.icon;
             const isActive = item.id === activeTab;
@@ -1065,20 +1266,9 @@ export function TenantPanel() {
               </div>
 
               <div className="pt-2 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex items-center justify-between gap-3">
-                {isSuperAdmin ? (
-                  <Link
-                    to="/admin"
-                    onClick={() => setMoreDrawerOpen(false)}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]"
-                  >
-                    <span>Super Admin প্যানেল</span>
-                    <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
-                  </Link>
-                ) : (
-                  <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                    {tenant ? `${getPlanLabel(tenant.plan)} প্ল্যান` : ''}
-                  </span>
-                )}
+                <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                  {tenant ? `${getPlanLabel(tenant.plan)} প্ল্যান` : ''}
+                </span>
 
                 <button
                   type="button"
@@ -1099,6 +1289,7 @@ export function TenantPanel() {
         tenantId={tenantId}
         ringingCall={activeRingingCall}
         answeredCall={myActiveCall}
+        customerRecognition={overlayRecognition}
         answering={answeringCall}
         declining={decliningCall}
         ending={endingCall}

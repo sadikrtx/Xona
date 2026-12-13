@@ -1,17 +1,26 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
+  Calculator,
   Check,
   ChevronDown,
+  Clock,
   FileAudio,
   Globe,
   Headphones,
+  Mail,
+  MapPin,
+  Megaphone,
   Menu,
-  MessageSquareText,
+  MessageCircle,
+  Phone,
   PhoneCall,
   PhoneOutgoing,
-  ShoppingBag,
+  ShieldAlert,
+  Smartphone,
+  Sparkles,
+  Wrench,
   X,
 } from 'lucide-react';
 import { BrandWordmark } from '../components/BrandWordmark';
@@ -20,67 +29,127 @@ import { ThemeToggle } from '../components/ThemeToggle';
 import { VoiceOrb } from '../components/VoiceOrb';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
+import {
+  buildWhatsAppSupportUrl,
+  computePlanPerMinuteRate,
+  computeTotalPlanMinutes,
+  formatBdt,
+  formatEnNumber,
+  formatPerMinuteRate,
+  formatValidityLabel,
+} from '../lib/billingUtils';
+import { computeAgentComparison } from '../lib/launchDefaults';
+import type { BillingPlanRecord } from '../types/xona';
 
-const FAQ_ITEMS = [
-  {
-    q: 'কীভাবে জুড়বো?',
-    a: 'অ্যাকাউন্ট খোলার পর ড্যাশবোর্ড থেকে এক লাইনের একটি স্ক্রিপ্ট কোড পাবেন। সেটি আপনার ওয়েবসাইটে বসালেই ভিজিটররা সরাসরি কথা বলার বাটন দেখতে পাবেন।',
-  },
-  {
-    q: 'কোন নাম্বার ব্যবহার হবে?',
-    a: 'আপনি ওয়েবসাইট কল উইজেট দিয়ে শুরু করতে পারবেন, পাশাপাশি প্রয়োজনে বাংলাদেশের 096 ভার্চুয়াল নাম্বার অথবা আপনার ব্যবসায়িক SIM সংযোগ করার সুবিধাও পাবেন।',
-  },
-  {
-    q: 'AI কি বাংলায় কথা বলে?',
-    a: 'হ্যাঁ, স্বাভাবিক বাংলাদেশি বাংলায় স্পষ্ট ও ভদ্রভাবে কথা বলে। আপনার পণ্যের দাম, ডেলিভারি নিয়ম ও তথ্য জানালে সেই অনুযায়ী কাস্টমারের উত্তর দেয়।',
-  },
-  {
-    q: 'স্টাফ কি কল ধরতে পারবে?',
-    a: 'অবশ্যই। কোনো কাস্টমার জটিল প্রশ্ন করলে বা সরাসরি মানুষের সাথে কথা বলতে চাইলে AI সাথে সাথে কলটি আপনার নির্ধারিত স্টাফের কাছে ট্রান্সফার করে দেয়।',
-  },
-  {
-    q: 'মিনিট শেষ হলে কী হবে?',
-    a: 'মিনিট শেষ হয়ে এলে ড্যাশবোর্ডে সতর্কবার্তা দেখতে পাবেন। কোনো লুকানো চার্জ কাটবে না—আপনি চাইলে মুহূর্তেই নতুন মিনিট প্যাক যোগ করে সেবা চালু রাখতে পারবেন।',
-  },
-];
-
-function extractPlanPrice(
+function extractLegacyPlanPrice(
   direct: string | number | undefined,
   nested: { price?: string | number } | undefined,
-): string {
+): string | null {
   const raw = direct ?? nested?.price;
   if (raw === undefined || raw === null || String(raw).trim() === '') {
-    return 'শীঘ্রই';
+    return null;
   }
   return String(raw).trim();
 }
 
 export function LandingPage() {
-  const { siteName, plans } = useSiteSettings();
-  const { user, isSuperAdmin } = useAuth();
+  const { siteName, workerUrl, plans, activePlans, launchSettings } = useSiteSettings();
+  const { user } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [demoOpen, setDemoOpen] = useState(false);
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
 
-  const starterPrice = extractPlanPrice(plans?.starterPrice, plans?.starter);
-  const growthPrice = extractPlanPrice(plans?.growthPrice, plans?.growth);
-  const businessPrice = extractPlanPrice(plans?.businessPrice, plans?.business);
+  // Editable comparison calculator assumptions (transparently labelled as estimates)
+  const [agentCount, setAgentCount] = useState<number>(2);
+  const [monthlySalaryBdt, setMonthlySalaryBdt] = useState<number>(15000);
+  const [monthlyMinutes, setMonthlyMinutes] = useState<number>(1500);
 
-  const dashboardRoute = isSuperAdmin ? '/admin' : '/app';
+  const comparison = useMemo(
+    () =>
+      computeAgentComparison({
+        agentCount,
+        monthlySalaryPerAgentBdt: monthlySalaryBdt,
+        monthlyMinutes,
+        plans: activePlans,
+      }),
+    [agentCount, monthlySalaryBdt, monthlyMinutes, activePlans],
+  );
+
+  const hasLiveDemoConfigured = Boolean(
+    workerUrl.trim() && launchSettings.demoWidgetKey.trim().length >= 5,
+  );
+  const trialMinutes = Math.max(0, launchSettings.trialMinutes || 0);
+  const contact = launchSettings.contact;
+  const whatsappUrl = buildWhatsAppSupportUrl(contact.whatsapp);
+  const hasAnyContact = Boolean(
+    contact.phone || whatsappUrl || contact.email || contact.address,
+  );
+
+  // Legacy fallback only if activePlans collection is empty AND legacy settings/plans has explicit prices
+  const legacyStarterPrice = extractLegacyPlanPrice(plans?.starterPrice, plans?.starter);
+  const legacyGrowthPrice = extractLegacyPlanPrice(plans?.growthPrice, plans?.growth);
+  const legacyBusinessPrice = extractLegacyPlanPrice(plans?.businessPrice, plans?.business);
+  const hasLegacyPrices = Boolean(legacyStarterPrice || legacyGrowthPrice || legacyBusinessPrice);
+
+  const featuredPlanId = useMemo(() => {
+    if (activePlans.length === 0) return null;
+    const badged = activePlans.find((p) => Boolean(p.badgeText?.trim()));
+    if (badged) return badged.id;
+    return activePlans.length >= 2 ? activePlans[1].id : activePlans[0].id;
+  }, [activePlans]);
 
   const navLinks = [
-    { href: '#features', label: 'ফিচার' },
+    { href: '#features', label: 'চ্যানেল ও ফিচার' },
     { href: '#how-it-works', label: 'যেভাবে কাজ করে' },
+    { href: '#comparison', label: 'খরচ তুলনা' },
     { href: '#pricing', label: 'প্ল্যান' },
     { href: '#faq', label: 'জিজ্ঞাসা' },
+    { href: '#contact', label: 'যোগাযোগ' },
   ];
 
-  const scrollToPricing = () => {
-    const el = document.getElementById('pricing');
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth' });
-    }
+  const scrollToSection = (id: string) => {
+    const el = document.getElementById(id);
+    if (el) el.scrollIntoView({ behavior: 'smooth' });
   };
+
+  if (launchSettings.maintenanceMode) {
+    return (
+      <div className="min-h-screen bg-[#06231E] text-[#FAF6F0] flex flex-col">
+        <header className="border-b border-[#FAF6F0]/10 px-4 sm:px-8 h-16 flex items-center justify-between">
+          <BrandWordmark className="text-2xl" />
+          <div className="flex items-center gap-3">
+            <ThemeToggle />
+            <Link
+              to="/login"
+              className="rounded-full border border-[#FAF6F0]/20 px-4 py-2 text-xs font-semibold text-[#FAF6F0] hover:border-[#E9A426]"
+            >
+              লগইন
+            </Link>
+          </div>
+        </header>
+
+        <main className="flex-1 flex items-center justify-center p-6">
+          <div className="max-w-lg w-full rounded-[28px] border border-[#E9A426]/35 bg-[#0A2E27]/85 backdrop-blur-xl p-8 sm:p-10 text-center space-y-5 shadow-2xl">
+            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full border border-[#E9A426]/45 bg-[#E9A426]/14 text-[#E9A426]">
+              <Wrench className="h-7 w-7" strokeWidth={1.8} />
+            </div>
+            <h1 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#FAF6F0]">
+              {siteName} রক্ষণাবেক্ষণ চলছে
+            </h1>
+            <p className="text-sm sm:text-base leading-relaxed text-[#B9CFC9]">
+              {launchSettings.maintenanceText}
+            </p>
+            {hasAnyContact && (
+              <div className="pt-4 border-t border-[#FAF6F0]/12 flex flex-wrap items-center justify-center gap-4 text-xs text-[#E9A426]">
+                {contact.phone && <span className="font-mono">{contact.phone}</span>}
+                {contact.email && <span className="font-mono">{contact.email}</span>}
+              </div>
+            )}
+          </div>
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#FAF6F0] text-[#06231E] dark:bg-[#06231E] dark:text-[#FAF6F0] transition-colors duration-200">
@@ -94,14 +163,30 @@ export function LandingPage() {
         }}
       />
 
+      {/* OPTIONAL SUPER ADMIN ANNOUNCEMENT RIBBON */}
+      {launchSettings.announcementActive && launchSettings.announcementText && (
+        <div className="bg-[#0E6B5C] text-[#FAF6F0] border-b border-[#E9A426]/35 px-4 py-2 text-center text-xs sm:text-sm font-medium">
+          <div className="mx-auto max-w-7xl flex items-center justify-center gap-2">
+            <Megaphone className="h-3.5 w-3.5 text-[#E9A426] shrink-0" strokeWidth={2} />
+            <span>{launchSettings.announcementText}</span>
+          </div>
+        </div>
+      )}
+
       {/* TOP BAR */}
-      <header className="sticky top-0 z-40 border-b border-[#0E6B5C]/12 bg-[#FAF6F0]/88 dark:border-[#FAF6F0]/10 dark:bg-[#06231E]/84 backdrop-blur-xl">
+      <header className="sticky top-0 z-40 border-b border-[#0E6B5C]/12 bg-[#FAF6F0]/90 dark:border-[#FAF6F0]/10 dark:bg-[#06231E]/86 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8 h-16 sm:h-[72px]">
-          <Link to="/" className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E9A426] rounded-md">
+          <Link
+            to="/"
+            className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E9A426] rounded-md shrink-0"
+          >
             <BrandWordmark className="text-2xl sm:text-[26px]" />
           </Link>
 
-          <nav className="hidden md:flex items-center gap-7 lg:gap-9 text-[15px] font-medium text-[#2A4B44] dark:text-[#B9CFC9]">
+          <nav
+            aria-label="প্রাথমিক নেভিগেশন"
+            className="hidden lg:flex items-center gap-6 xl:gap-8 text-[14px] font-medium text-[#2A4B44] dark:text-[#B9CFC9]"
+          >
             {navLinks.map((item) => (
               <a
                 key={item.href}
@@ -117,10 +202,7 @@ export function LandingPage() {
             <ThemeToggle />
 
             {user ? (
-              <Link
-                to={dashboardRoute}
-                className="xona-btn-primary px-4 sm:px-5 py-2 text-sm"
-              >
+              <Link to="/app" className="xona-btn-primary px-4 sm:px-5 py-2 text-sm whitespace-nowrap shrink-0">
                 <span>ড্যাশবোর্ড</span>
                 <ArrowRight className="h-4 w-4" strokeWidth={2} />
               </Link>
@@ -134,7 +216,7 @@ export function LandingPage() {
                 </Link>
                 <Link
                   to="/signup"
-                  className="xona-btn-primary px-4 sm:px-5 py-2 text-sm"
+                  className="xona-btn-primary px-4 sm:px-5 py-2 text-sm whitespace-nowrap shrink-0"
                 >
                   শুরু করুন
                 </Link>
@@ -146,7 +228,7 @@ export function LandingPage() {
               onClick={() => setMobileMenuOpen((prev) => !prev)}
               aria-label="মেনু খুলুন"
               aria-expanded={mobileMenuOpen}
-              className="md:hidden inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#0E6B5C]/20 text-[#06231E] dark:border-[#FAF6F0]/15 dark:text-[#FAF6F0] cursor-pointer"
+              className="lg:hidden inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#0E6B5C]/20 text-[#06231E] dark:border-[#FAF6F0]/15 dark:text-[#FAF6F0] cursor-pointer"
             >
               {mobileMenuOpen ? <X className="h-5 w-5" strokeWidth={1.8} /> : <Menu className="h-5 w-5" strokeWidth={1.8} />}
             </button>
@@ -155,8 +237,8 @@ export function LandingPage() {
 
         {/* Mobile dropdown menu */}
         {mobileMenuOpen && (
-          <div className="md:hidden border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#FAF6F0] dark:bg-[#06231E] px-4 py-5 space-y-4">
-            <div className="flex flex-col space-y-2">
+          <div className="lg:hidden border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#FAF6F0] dark:bg-[#06231E] px-4 py-5 space-y-4">
+            <div className="flex flex-col space-y-1.5">
               {navLinks.map((item) => (
                 <a
                   key={item.href}
@@ -191,22 +273,21 @@ export function LandingPage() {
       </header>
 
       <main>
-        {/* ASYMMETRIC HERO SECTION */}
+        {/* ASYMMETRIC HERO SECTION WITH REAL LIVE DEMO */}
         <section className="relative overflow-hidden pt-10 pb-20 sm:pt-16 sm:pb-28 lg:pt-20 lg:pb-32">
           <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
             <div className="grid grid-cols-1 lg:grid-cols-12 items-center gap-12 lg:gap-8">
-              {/* Left 7 columns: Oversized editorial Bangla typography */}
               <div className="lg:col-span-7 order-2 lg:order-1 text-center lg:text-left">
                 <p className="text-sm font-semibold tracking-wide text-[#0E6B5C] dark:text-[#E9A426] mb-4">
-                  বাংলাদেশি ব্যবসার জন্য আধুনিক ভয়েস AI
+                  বাংলাদেশি ব্যবসার জন্য আধুনিক বাংলা ভয়েস AI
                 </p>
 
-                <h1 className="font-serif-bn text-[2.45rem] sm:text-5xl lg:text-[3.85rem] font-bold leading-[1.18] tracking-tight text-[#06231E] dark:text-[#FAF6F0] text-balance">
-                  আপনার ব্যবসার AI কল সেন্টার
+                <h1 className="font-serif-bn text-[2.35rem] sm:text-5xl lg:text-[3.75rem] font-bold leading-[1.18] tracking-tight text-[#06231E] dark:text-[#FAF6F0] text-balance">
+                  {launchSettings.heroTitle}
                 </h1>
 
                 <p className="mt-6 max-w-xl mx-auto lg:mx-0 text-base sm:text-lg leading-relaxed text-[#355952] dark:text-[#B9CFC9]">
-                  {siteName} আপনার ওয়েবসাইটে আসা কাস্টমারদের কল বাংলায় ধরে, অর্ডার কনফার্ম করতে নিজেই কল দেয় এবং জটিল আলোচনায় কল সরাসরি আপনার স্টাফের কাছে পৌঁছে দেয়।
+                  {launchSettings.heroSubtitle}
                 </p>
 
                 <div className="mt-9 flex flex-col sm:flex-row items-stretch sm:items-center justify-center lg:justify-start gap-3.5 sm:gap-4">
@@ -216,39 +297,63 @@ export function LandingPage() {
                     className="xona-btn-primary px-7 py-3.5 text-base cursor-pointer"
                   >
                     <PhoneCall className="h-4 w-4" strokeWidth={2} />
-                    <span>এখনই AI-র সাথে কথা বলুন</span>
+                    <span>{launchSettings.heroCtaLabel}</span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={scrollToPricing}
-                    className="xona-btn-secondary px-7 py-3.5 text-base cursor-pointer"
-                  >
-                    <span>প্ল্যান দেখুন</span>
-                  </button>
+                  <Link to="/signup" className="xona-btn-secondary px-7 py-3.5 text-base">
+                    <span>
+                      {trialMinutes > 0
+                        ? `ফ্রি অ্যাকাউন্ট খুলুন (${formatEnNumber(trialMinutes)} মিনিট ফ্রি)`
+                        : 'অ্যাকাউন্ট খুলুন'}
+                    </span>
+                  </Link>
                 </div>
 
                 {/* Quiet editorial value line — zero pill clutter */}
-                <div className="mt-10 flex flex-wrap items-center justify-center lg:justify-start gap-x-5 gap-y-2 text-sm text-[#42665E] dark:text-[#B9CFC9]/85">
+                <div className="mt-9 flex flex-wrap items-center justify-center lg:justify-start gap-x-4 gap-y-2 text-sm text-[#42665E] dark:text-[#B9CFC9]/90">
                   <span>স্বাভাবিক বাংলা উচ্চারণ</span>
-                  <span aria-hidden="true" className="text-[#E9A426]">·</span>
+                  <span aria-hidden="true" className="text-[#E9A426]">
+                    ·
+                  </span>
                   <span>দিনরাত ২৪ ঘণ্টা সক্রিয়</span>
-                  <span aria-hidden="true" className="text-[#E9A426]">·</span>
-                  <span>দ্রুত স্টাফ ট্রান্সফার</span>
+                  <span aria-hidden="true" className="text-[#E9A426]">
+                    ·
+                  </span>
+                  <span>লাইভ স্টাফ হ্যান্ডঅফ</span>
+                  <span aria-hidden="true" className="text-[#E9A426]">
+                    ·
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => scrollToSection('pricing')}
+                    className="font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+                  >
+                    প্ল্যান দেখুন
+                  </button>
                 </div>
               </div>
 
-              {/* Right 5 columns: Off-centre dramatic glowing AI Voice Orb */}
+              {/* Right 5 columns: Interactive Live Demo Orb */}
               <div className="lg:col-span-5 order-1 lg:order-2 flex justify-center lg:justify-end lg:pr-4">
                 <button
                   type="button"
                   onClick={() => setDemoOpen(true)}
-                  aria-label="এখনই AI-র সাথে কথা বলুন — ডেমো প্রিভিউ"
-                  className="group relative flex flex-col items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E9A426] rounded-full p-2 cursor-pointer"
+                  aria-label="লাইভ AI ডেমো কলের সাথে কথা বলুন"
+                  className="group relative flex flex-col items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E9A426] rounded-3xl p-4 cursor-pointer"
                 >
                   <VoiceOrb size="hero" mode="active" showWaveform />
-                  <span className="mt-3 text-xs font-medium text-[#355952] dark:text-[#B9CFC9] transition-colors group-hover:text-[#0E6B5C] dark:group-hover:text-[#E9A426]">
-                    ট্যাপ করে ভয়েস প্রিভিউ দেখুন
+                  <span className="mt-4 inline-flex items-center gap-1.5 text-sm font-semibold text-[#0E6B5C] dark:text-[#E9A426] transition-transform group-hover:translate-y-0.5">
+                    <Sparkles className="h-4 w-4" strokeWidth={2} />
+                    <span>
+                      {hasLiveDemoConfigured
+                        ? `ট্যাপ করে লাইভ ডেমো কল করুন (${formatEnNumber(launchSettings.demoCapMinutes)} মিনিট)`
+                        : 'ট্যাপ করে ডেমো প্রিভিউ দেখুন'}
+                    </span>
+                  </span>
+                  <span className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                    {hasLiveDemoConfigured
+                      ? 'সরাসরি বাংলায় কথা বলে পরীক্ষা করুন'
+                      : 'পাবলিক ডেমো শীঘ্রই চালু হচ্ছে'}
                   </span>
                 </button>
               </div>
@@ -256,21 +361,23 @@ export function LandingPage() {
           </div>
         </section>
 
-        {/* FEATURE SECTION — ASYMMETRIC BENTO MOSAIC */}
-        <section id="features" className="py-20 sm:py-28 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/8">
+        {/* CHANNELS & FEATURES — FOUR REAL CHANNELS + RECORDING STRIP */}
+        <section
+          id="features"
+          className="py-20 sm:py-28 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/8"
+        >
           <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
             <div className="max-w-2xl">
               <p className="text-sm font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                সক্ষমতা
+                ৪টি কল চ্যানেল ও সক্ষমতা
               </p>
               <h2 className="mt-2 font-serif-bn text-3xl sm:text-4xl font-bold leading-tight text-[#06231E] dark:text-[#FAF6F0] text-balance">
-                কল রিসিভ থেকে অর্ডার কনফার্ম — সব এক ছাদের নিচে
+                ওয়েবসাইট, 096 হটলাইন, SIM এবং স্টাফ অ্যাপ — সব এক প্ল্যাটফর্মে
               </h2>
             </div>
 
-            {/* Asymmetric 6-feature bento grid */}
             <div className="mt-12 grid grid-cols-1 md:grid-cols-6 gap-5 lg:gap-6">
-              {/* HERO FEATURE 1: ওয়েবসাইট থেকে কল (spans 3 cols on desktop) */}
+              {/* CHANNEL 1: ওয়েবসাইট কল উইজেট */}
               <article className="md:col-span-3 xona-glass xona-card-lift p-6 sm:p-8 flex flex-col justify-between overflow-hidden relative">
                 <div
                   aria-hidden="true"
@@ -279,41 +386,33 @@ export function LandingPage() {
                 />
 
                 <div>
-                  <div className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#0E6B5C]/40 dark:text-[#E9A426]">
-                    <Globe className="h-5 w-5" strokeWidth={1.8} />
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#0E6B5C]/40 dark:text-[#E9A426]">
+                      <Globe className="h-5 w-5" strokeWidth={1.8} />
+                    </div>
+                    <span className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                      ব্রাউজার AI কল
+                    </span>
                   </div>
                   <h3 className="mt-5 font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                    ওয়েবসাইট থেকে কল
+                    ওয়েবসাইট কল উইজেট
                   </h3>
                   <p className="mt-2.5 text-[15px] leading-relaxed text-[#355952] dark:text-[#B9CFC9]">
-                    নাম্বার ডায়াল করার ঝামেলা নেই। আপনার ওয়েবসাইটের যেকোনো পেজ থেকে এক ক্লিকেই কাস্টমার সরাসরি AI-র সাথে কথা বলবে।
+                    এক লাইনের স্ক্রিপ্ট বা QR কোড দিয়ে ওয়ার্ডপ্রেস, শপিফাই বা যেকোনো ওয়েবসাইট থেকে ভিজিটররা সরাসরি বাংলায় AI-র সাথে কথা বলবেন।
                   </p>
                 </div>
 
-                {/* Bespoke mini visual scene: website call widget mock */}
                 <div className="mt-7 rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/80 dark:bg-[#06231E]/85 p-4">
-                  <div className="flex items-center justify-between border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 pb-3">
-                    <span className="text-xs font-medium text-[#42665E] dark:text-[#B9CFC9]">
-                      yourshop.com.bd
+                  <div className="flex items-center justify-between border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 pb-2.5 text-xs">
+                    <span className="font-mono text-[#42665E] dark:text-[#B9CFC9]">
+                      &lt;script src=&quot;/widget.js&quot; ...&gt;
                     </span>
-                    <span className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                      ভয়েস উইজেট
-                    </span>
+                    <span className="font-semibold text-[#2FBF71]">WebRTC + AI</span>
                   </div>
-                  <div className="mt-4 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#E9A426] to-[#0E6B5C] text-[#FAF6F0] shadow-md">
-                        <PhoneCall className="h-4 w-4" strokeWidth={2} />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
-                          {siteName} সহায়ক যুক্ত হয়েছে
-                        </p>
-                        <p className="text-xs text-[#42665E] dark:text-[#B9CFC9] truncate">
-                          “আসসালামু আলাইকুম, কীভাবে সাহায্য করতে পারি?”
-                        </p>
-                      </div>
-                    </div>
+                  <div className="mt-3 flex items-center justify-between gap-3">
+                    <p className="text-xs sm:text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                      দরকারে কল সরাসরি আপনার স্টাফের কাছে ট্রান্সফার হয়
+                    </p>
                     <div aria-hidden="true" className="hidden sm:flex items-center gap-1 h-6 shrink-0">
                       {[10, 18, 12, 22, 14].map((h, idx) => (
                         <span
@@ -327,7 +426,7 @@ export function LandingPage() {
                 </div>
               </article>
 
-              {/* HERO FEATURE 2: AI নিজে কল দেয় (spans 3 cols on desktop) */}
+              {/* CHANNEL 2: 096 IPTSP হটলাইন */}
               <article className="md:col-span-3 xona-glass xona-card-lift p-6 sm:p-8 flex flex-col justify-between overflow-hidden relative">
                 <div
                   aria-hidden="true"
@@ -336,89 +435,86 @@ export function LandingPage() {
                 />
 
                 <div>
-                  <div className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-[#E9A426]/15 text-[#B87B0E] dark:bg-[#E9A426]/18 dark:text-[#E9A426]">
-                    <PhoneOutgoing className="h-5 w-5" strokeWidth={1.8} />
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-[#E9A426]/15 text-[#B87B0E] dark:bg-[#E9A426]/18 dark:text-[#E9A426]">
+                      <PhoneOutgoing className="h-5 w-5" strokeWidth={1.8} />
+                    </div>
+                    <span className="font-wordmark text-sm font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+                      096 IPTSP
+                    </span>
                   </div>
                   <h3 className="mt-5 font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                    AI নিজে কল দেয়
+                    096 বিজনেস হটলাইন
                   </h3>
                   <p className="mt-2.5 text-[15px] leading-relaxed text-[#355952] dark:text-[#B9CFC9]">
-                    নতুন অর্ডার আসা মাত্রই AI নিজে কাস্টমারকে কল দিয়ে ঠিকানা ও পণ্য যাচাই করে—ভুয়া অর্ডার কমে, ডেলিভারি সফল হয়।
+                    আপনার NID বা ট্রেড লাইসেন্সে নেওয়া 096 IPTSP নাম্বার যুক্ত করে AI-কে দিয়ে অর্ডার কনফার্মেশন কল ও ব্রাউজার সফটফোন থেকে ইনকামিং-আউটগোয়িং কল পরিচালনা করুন।
                   </p>
                 </div>
 
-                {/* Bespoke mini visual scene: outgoing-call wave flow */}
-                <div className="mt-7 rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/80 dark:bg-[#06231E]/85 p-4">
-                  <div className="flex items-center justify-between gap-2 text-xs text-[#42665E] dark:text-[#B9CFC9]">
-                    <span>আউটগোয়িং কল</span>
-                    <span className="font-semibold text-[#2FBF71]">কনফার্ম হয়েছে</span>
+                <div className="mt-7 rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/80 dark:bg-[#06231E]/85 p-4 space-y-2">
+                  <div className="flex items-center justify-between text-xs text-[#42665E] dark:text-[#B9CFC9]">
+                    <span>SIP / WSS সংযোগ যাচাই</span>
+                    <span className="font-semibold text-[#2FBF71]">ক্যাম্পেইন ও সফটফোন</span>
                   </div>
-                  <div className="mt-4 flex items-center gap-2">
-                    <div className="flex-1 h-10 rounded-xl bg-[#0E6B5C]/10 dark:bg-[#0A2E27] px-3 flex items-center justify-between gap-1.5">
-                      {[12, 22, 16, 26, 20, 14, 28, 18, 24, 15, 22, 12].map((h, i) => (
-                        <span
-                          key={i}
-                          className="w-1 rounded-full bg-gradient-to-t from-[#0E6B5C] to-[#E9A426] animate-xona-wave"
-                          style={{ height: `${h}px`, animationDelay: `${i * 0.09}s` }}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                  <div className="mt-3 flex items-center justify-between text-xs text-[#355952] dark:text-[#B9CFC9]">
-                    <span>ঠিকানা যাচাই</span>
-                    <span aria-hidden="true">·</span>
-                    <span>ক্যাশ অন ডেলিভারি</span>
-                    <span aria-hidden="true">·</span>
-                    <span>স্বয়ংক্রিয় আপডেট</span>
-                  </div>
+                  <p className="text-xs sm:text-sm text-[#355952] dark:text-[#B9CFC9]">
+                    পুরনো মোবাইল নাম্বার থেকেও কল ফরওয়ার্ডিং (*21* / *61*) করে 096-এ আনা যায়।
+                  </p>
                 </div>
               </article>
 
-              {/* SMALLER ACCENT TILE 3: বাংলায় কথা বলে (2 cols) */}
-              <article className="md:col-span-2 xona-glass xona-card-lift p-6 relative overflow-hidden">
-                <div className="flex items-center justify-between">
-                  <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#0E6B5C]/35 dark:text-[#FAF6F0]">
-                    <MessageSquareText className="h-5 w-5" strokeWidth={1.8} />
+              {/* CHANNEL 3: নিজের SIM গেটওয়ে (HONEST LIMITS STATED) */}
+              <article className="md:col-span-3 xona-glass xona-card-lift p-6 sm:p-7 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#0E6B5C]/35 dark:text-[#FAF6F0]">
+                      <Smartphone className="h-5 w-5" strokeWidth={1.8} />
+                    </div>
+                    <span className="text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+                      Android সঙ্গী অ্যাপ
+                    </span>
                   </div>
-                  <span className="font-serif-bn text-xl font-bold text-[#0E6B5C]/30 dark:text-[#E9A426]/35 select-none">
-                    অ
+                  <h3 className="mt-5 font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    নিজের SIM গেটওয়ে
+                  </h3>
+                  <p className="mt-2.5 text-sm leading-relaxed text-[#355952] dark:text-[#B9CFC9]">
+                    প্যানেল থেকেই এক ক্লিকে আপনার নিজের Android SIM দিয়ে কাস্টমারকে কল ডায়াল করুন, মিসড কল স্বয়ংক্রিয়ভাবে কলব্যাক টিকেটে জমা রাখুন এবং ফলাফল লিখুন।
+                  </p>
+                </div>
+
+                <div className="mt-5 rounded-2xl border border-[#E9A426]/30 bg-[#E9A426]/[0.07] p-3.5 text-xs text-[#355952] dark:text-[#FBE2A8] flex items-start gap-2.5">
+                  <ShieldAlert className="h-4 w-4 shrink-0 text-[#D99117] dark:text-[#E9A426] mt-0.5" strokeWidth={2} />
+                  <span>
+                    স্বচ্ছ তথ্য: Android সিস্টেমের সীমাবদ্ধতায় সাধারণ SIM কলে AI কথা বলে না—মানুষ হ্যান্ডসেটে কথা বলেন। স্বয়ংক্রিয় AI ভয়েস কলের জন্য 096 বা ওয়েবসাইট উইজেট ব্যবহার হয়।
                   </span>
                 </div>
-                <h3 className="mt-5 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                  বাংলায় কথা বলে
-                </h3>
-                <p className="mt-2 text-sm leading-relaxed text-[#355952] dark:text-[#B9CFC9]">
-                  যান্ত্রিক অনুবাদ নয়—বাংলাদেশের মানুষের দৈনন্দিন কথা বলার ভঙ্গিতেই সাবলীল উত্তর দেয়।
-                </p>
               </article>
 
-              {/* SMALLER ACCENT TILE 4: অর্ডার কনফার্ম করে (2 cols) */}
-              <article className="md:col-span-2 rounded-[20px] border border-[#E9A426]/30 bg-[#E9A426]/[0.07] dark:bg-[#E9A426]/[0.06] backdrop-blur-lg xona-card-lift p-6">
-                <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[#E9A426]/20 text-[#9B660A] dark:text-[#E9A426]">
-                  <ShoppingBag className="h-5 w-5" strokeWidth={1.8} />
+              {/* CHANNEL 4: স্টাফ মোবাইল অ্যাপ */}
+              <article className="md:col-span-3 xona-glass xona-card-lift p-6 sm:p-7 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-[#2FBF71]/15 text-[#1E8A50] dark:text-[#2FBF71]">
+                      <Headphones className="h-5 w-5" strokeWidth={1.8} />
+                    </div>
+                    <span className="text-xs font-semibold text-[#2FBF71]">
+                      ওয়েব + Android অ্যাপ
+                    </span>
+                  </div>
+                  <h3 className="mt-5 font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    স্টাফ মোবাইল অ্যাপ ও রিং-গ্রুপ
+                  </h3>
+                  <p className="mt-2.5 text-sm leading-relaxed text-[#355952] dark:text-[#B9CFC9]">
+                    AI যখন কল স্টাফের কাছে পাঠায়, তখন ব্রাউজার বন্ধ থাকলেও স্টাফের ফোনে আসল কলের মতো রিং বাজে। রিং হওয়ার আগেই AI-র তৈরি কলের সারাংশ স্ক্রিনে দেখা যায়—আর যে আগে ধরবেন, কেবল তিনিই কথা বলবেন।
+                  </p>
                 </div>
-                <h3 className="mt-5 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                  অর্ডার কনফার্ম করে
-                </h3>
-                <p className="mt-2 text-sm leading-relaxed text-[#355952] dark:text-[#B9CFC9]">
-                  পণ্যের সাইজ, রঙ ও ডেলিভারি ঠিকানা নিশ্চিত করে আপনার অপারেশন টিমের সময় বাঁচায়।
-                </p>
-              </article>
 
-              {/* SMALLER ACCENT TILE 5: স্টাফের কাছে পাঠায় (2 cols) */}
-              <article className="md:col-span-2 xona-glass xona-card-lift p-6">
-                <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[#2FBF71]/15 text-[#1E8A50] dark:text-[#2FBF71]">
-                  <Headphones className="h-5 w-5" strokeWidth={1.8} />
+                <div className="mt-5 rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/80 dark:bg-[#06231E]/85 p-3.5 text-xs text-[#355952] dark:text-[#B9CFC9] flex items-center justify-between gap-3">
+                  <span>একই রিং-গ্রুপ ও ফার্স্ট-অ্যান্সার লক</span>
+                  <span className="font-semibold text-[#0E6B5C] dark:text-[#E9A426]">লাইভ সুপারভাইজার নজরদারি</span>
                 </div>
-                <h3 className="mt-5 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                  স্টাফের কাছে পাঠায়
-                </h3>
-                <p className="mt-2 text-sm leading-relaxed text-[#355952] dark:text-[#B9CFC9]">
-                  সংবেদনশীল বা বিশেষ কোনো প্রশ্ন এলে কলটি না কেটেই সাথে সাথে আপনার মানব স্টাফের হাতে তুলে দেয়।
-                </p>
               </article>
 
-              {/* WIDE EDITORIAL STRIP TILE 6: রেকর্ডিং ও সারাংশ (spans full 6 cols — deliberate rhythm break!) */}
+              {/* WIDE EDITORIAL STRIP: রেকর্ডিং, সারাংশ ও রিপোর্ট */}
               <article className="md:col-span-6 xona-glass xona-card-lift p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-6">
                 <div className="flex items-start gap-4 max-w-2xl">
                   <div className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#0E6B5C]/35 dark:text-[#E9A426]">
@@ -426,15 +522,14 @@ export function LandingPage() {
                   </div>
                   <div>
                     <h3 className="font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                      রেকর্ডিং ও সারাংশ
+                      অজানা প্রশ্নের সমাধান, রেকর্ডিং ও বিস্তারিত রিপোর্ট
                     </h3>
                     <p className="mt-2 text-[15px] leading-relaxed text-[#355952] dark:text-[#B9CFC9]">
-                      প্রতিটি কলের পূর্ণ অডিও রেকর্ডিং ও বাংলায় তৈরি সংক্ষিপ্ত সারাংশ আপনার প্যানেলে সংরক্ষিত থাকে—পুরো কল না শুনেই মূল কথা জেনে নিতে পারবেন।
+                      প্রতিটি কলের বাংলা সারাংশ ও ট্রান্সক্রিপ্ট সংরক্ষিত থাকে। যে প্রশ্নের উত্তর AI দিতে পারেনি, তা রিপোর্ট ট্যাব থেকে এক ট্যাপেই AI-কে শিখিয়ে দিতে পারবেন।
                     </p>
                   </div>
                 </div>
 
-                {/* Decorative audio timeline silhouette */}
                 <div
                   aria-hidden="true"
                   className="flex items-center gap-1.5 px-4 py-3 rounded-2xl bg-[#0E6B5C]/8 dark:bg-[#06231E]/75 border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 shrink-0 self-start sm:self-center"
@@ -452,26 +547,26 @@ export function LandingPage() {
           </div>
         </section>
 
-        {/* HOW IT WORKS — 3 NUMBERED STEPS WITH CONNECTING LINE */}
-        <section id="how-it-works" className="py-20 sm:py-28 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/8">
+        {/* HOW IT WORKS */}
+        <section
+          id="how-it-works"
+          className="py-20 sm:py-28 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/8"
+        >
           <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
             <div className="text-center max-w-2xl mx-auto">
               <p className="text-sm font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                সহজ প্রক্রিয়া
+                স্বনির্ভর সেটআপ
               </p>
               <h2 className="mt-2 font-serif-bn text-3xl sm:text-4xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                যেভাবে কাজ করে
+                যেভাবে নিজেই চালু করবেন
               </h2>
             </div>
 
             <div className="relative mt-14 sm:mt-16">
-              {/* Desktop horizontal connecting line */}
               <div
                 aria-hidden="true"
                 className="hidden md:block absolute top-8 left-[16%] right-[16%] h-[2px] bg-gradient-to-r from-[#0E6B5C]/30 via-[#E9A426]/80 to-[#0E6B5C]/30"
               />
-
-              {/* Mobile vertical connecting line */}
               <div
                 aria-hidden="true"
                 className="md:hidden absolute top-10 bottom-10 left-7 w-[2px] bg-gradient-to-b from-[#0E6B5C]/30 via-[#E9A426]/70 to-[#0E6B5C]/30"
@@ -481,21 +576,24 @@ export function LandingPage() {
                 {[
                   {
                     num: '১',
-                    title: 'ওয়েবসাইটে জুড়ুন',
-                    desc: 'আপনার ব্যবসার তথ্য ও পণ্যের বিবরণ যোগ করে এক লাইনের কোড ওয়েবসাইটে বসান।',
+                    title: 'ব্যবসার জ্ঞান যোগ করুন',
+                    desc: 'আপনার পণ্য, মূল্য, ডেলিভারি চার্জ ও নীতিমালা প্যানেলে লিখুন—AI সাথে সাথে তা শিখে নেয়।',
                   },
                   {
                     num: '২',
-                    title: 'AI কল ধরে ও দেয়',
-                    desc: 'কাস্টমারের ইনকামিং কল রিসিভ করা থেকে শুরু করে অর্ডার কনফার্মেশন কল—সব AI সামলায়।',
+                    title: 'উইজেট বা নাম্বার জুড়ুন',
+                    desc: 'নাম্বার ট্যাবের ধাপে-ধাপে গাইড দেখে ওয়েবসাইট কোড, 096 SIP বা SIM অ্যাপ নিজেই সংযোগ করুন।',
                   },
                   {
                     num: '৩',
-                    title: 'দরকারে স্টাফ কথা বলে',
-                    desc: 'বিশেষ অনুরোধ বা জটিল বিষয়ে কলটি নির্বিঘ্নে আপনার স্টাফের কাছে ট্রান্সফার হয়।',
+                    title: 'AI + স্টাফ একসাথে সামলান',
+                    desc: 'সাধারণ প্রশ্ন ও অর্ডার কনফার্ম করবে AI; বিশেষ আলোচনায় কল সরাসরি আপনার স্টাফের ফোনে যাবে।',
                   },
                 ].map((step) => (
-                  <li key={step.num} className="relative flex md:flex-col items-start md:items-center md:text-center gap-5 md:gap-0">
+                  <li
+                    key={step.num}
+                    className="relative flex md:flex-col items-start md:items-center md:text-center gap-5 md:gap-0"
+                  >
                     <div className="relative z-10 flex h-14 w-14 sm:h-16 sm:w-16 shrink-0 items-center justify-center rounded-full border-2 border-[#E9A426] bg-[#FAF6F0] dark:bg-[#06231E] font-serif-bn text-2xl sm:text-3xl font-bold text-[#0E6B5C] dark:text-[#E9A426] shadow-[0_0_28px_-6px_rgba(233,164,38,0.55)]">
                       {step.num}
                     </div>
@@ -514,167 +612,363 @@ export function LandingPage() {
           </div>
         </section>
 
-        {/* PRICING — 3 MINUTE-BASED PLANS WITH MIDDLE PLAN PHYSICALLY ELEVATED */}
-        <section id="pricing" className="py-20 sm:py-28 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/8">
+        {/* HONEST COST COMPARISON VS CALL-CENTRE AGENT (EDITABLE ASSUMPTIONS) */}
+        <section
+          id="comparison"
+          className="py-20 sm:py-28 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/8"
+        >
           <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-            <div className="text-center max-w-2xl mx-auto">
+            <div className="max-w-2xl">
               <p className="text-sm font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                মিনিট-ভিত্তিক প্ল্যান
+                স্বচ্ছ খরচ তুলনা
               </p>
               <h2 className="mt-2 font-serif-bn text-3xl sm:text-4xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                আপনার ব্যবসার গতি অনুযায়ী প্ল্যান বেছে নিন
+                কল সেন্টার কর্মী বনাম {siteName} — নিজেই হিসাব মিলিয়ে দেখুন
               </h2>
-              <p className="mt-3 text-base text-[#355952] dark:text-[#B9CFC9]">
-                যত মিনিট কথা হবে, ঠিক ততটুকুই ব্যবহার—কোনো লুকানো খরচ নেই।
+              <p className="mt-3 text-sm sm:text-base text-[#355952] dark:text-[#B9CFC9]">
+                আপনার নিজের অনুমান (কর্মী সংখ্যা, বেতন ও মাসিক মিনিট) পরিবর্তন করলে সাথে সাথে প্রকৃত প্ল্যান-রেট অনুযায়ী হিসাব আপডেট হবে।
               </p>
             </div>
 
-            <div className="mt-14 sm:mt-16 grid grid-cols-1 md:grid-cols-3 gap-6 lg:gap-8 items-stretch md:items-center">
-              {/* Starter */}
-              <div className="xona-glass xona-card-lift p-7 sm:p-8 flex flex-col justify-between h-full">
-                <div>
-                  <h3 className="font-wordmark text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                    Starter
-                  </h3>
-                  <p className="mt-1 text-sm text-[#42665E] dark:text-[#B9CFC9]">
-                    ছোট ও নতুন অনলাইন শপের জন্য
-                  </p>
-
-                  <div className="mt-6 pt-6 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
-                    <div className="font-serif-bn text-3xl sm:text-4xl font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
-                      {starterPrice}
-                    </div>
-                    <p className="mt-2 text-base font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                      ৫০০ মিনিট
+            <div className="mt-10 grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+              {/* Editable Assumptions Panel */}
+              <div className="lg:col-span-7 xona-glass p-6 sm:p-8 space-y-6">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#0E6B5C]/35 dark:text-[#E9A426]">
+                    <Calculator className="h-5 w-5" strokeWidth={1.8} />
+                  </div>
+                  <div>
+                    <h3 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                      আপনার ব্যবসার অনুমান বসান
+                    </h3>
+                    <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                      যেকোনো মান আপনার প্রয়োজন অনুযায়ী বদলে নিতে পারেন
                     </p>
                   </div>
-
-                  <ul className="mt-6 space-y-3 text-sm text-[#355952] dark:text-[#B9CFC9]">
-                    <li className="flex items-start gap-2.5">
-                      <Check className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" strokeWidth={2.2} />
-                      <span>ওয়েবসাইট কল উইজেট</span>
-                    </li>
-                    <li className="flex items-start gap-2.5">
-                      <Check className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" strokeWidth={2.2} />
-                      <span>বাংলায় AI কাস্টমার সহায়তা</span>
-                    </li>
-                    <li className="flex items-start gap-2.5">
-                      <Check className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" strokeWidth={2.2} />
-                      <span>কল হিস্ট্রি ও সারাংশ</span>
-                    </li>
-                  </ul>
                 </div>
 
-                <Link
-                  to="/signup"
-                  className="xona-btn-secondary mt-8 w-full py-3 text-sm"
-                >
-                  শুরু করুন
-                </Link>
-              </div>
-
-              {/* Growth — PHYSICALLY ELEVATED MIDDLE PLAN */}
-              <div className="xona-glass-elevated xona-card-lift p-8 sm:p-9 flex flex-col justify-between md:-translate-y-5 relative">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="font-wordmark text-2xl font-extrabold text-[#06231E] dark:text-[#FAF6F0]">
-                    Growth
-                  </h3>
-                  <span className="inline-flex items-center rounded-full bg-[#E9A426] px-3 py-1 text-xs font-bold text-[#06231E] whitespace-nowrap shrink-0">
-                    জনপ্রিয়
-                  </span>
+                {/* Agent count */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-sm">
+                    <label htmlFor="calc-agents" className="font-semibold">
+                      কল সেন্টার কর্মী সংখ্যা
+                    </label>
+                    <span className="font-bold text-[#0E6B5C] dark:text-[#E9A426] tabular-nums">
+                      {formatEnNumber(agentCount)} জন
+                    </span>
+                  </div>
+                  <input
+                    id="calc-agents"
+                    type="range"
+                    min={1}
+                    max={15}
+                    value={agentCount}
+                    onChange={(e) => setAgentCount(Number(e.target.value) || 1)}
+                    className="w-full accent-[#E9A426] cursor-pointer"
+                  />
                 </div>
-                <p className="mt-1 text-sm text-[#355952] dark:text-[#B9CFC9]">
-                  ক্রমবর্ধমান ই-কমার্স ও সার্ভিস ব্যবসার জন্য
+
+                {/* Monthly salary per agent */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-3 text-sm">
+                    <label htmlFor="calc-salary" className="font-semibold">
+                      প্রতি কর্মীর মাসিক বেতন (৳)
+                    </label>
+                    <input
+                      id="calc-salary"
+                      type="number"
+                      min={3000}
+                      max={200000}
+                      step={500}
+                      value={monthlySalaryBdt}
+                      onChange={(e) => setMonthlySalaryBdt(Math.max(1000, Number(e.target.value) || 1000))}
+                      className="xona-input w-32 py-1.5 px-3 text-right font-mono text-sm"
+                    />
+                  </div>
+                  <input
+                    aria-label="বেতন স্লাইডার"
+                    type="range"
+                    min={5000}
+                    max={40000}
+                    step={500}
+                    value={Math.min(40000, monthlySalaryBdt)}
+                    onChange={(e) => setMonthlySalaryBdt(Number(e.target.value) || 5000)}
+                    className="w-full accent-[#E9A426] cursor-pointer"
+                  />
+                </div>
+
+                {/* Monthly minutes */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-3 text-sm">
+                    <label htmlFor="calc-minutes" className="font-semibold">
+                      মাসে মোট কলের সময় (মিনিট)
+                    </label>
+                    <input
+                      id="calc-minutes"
+                      type="number"
+                      min={100}
+                      max={100000}
+                      step={100}
+                      value={monthlyMinutes}
+                      onChange={(e) => setMonthlyMinutes(Math.max(0, Number(e.target.value) || 0))}
+                      className="xona-input w-32 py-1.5 px-3 text-right font-mono text-sm"
+                    />
+                  </div>
+                  <input
+                    aria-label="মাসিক মিনিট স্লাইডার"
+                    type="range"
+                    min={200}
+                    max={15000}
+                    step={100}
+                    value={Math.min(15000, monthlyMinutes)}
+                    onChange={(e) => setMonthlyMinutes(Number(e.target.value) || 200)}
+                    className="w-full accent-[#E9A426] cursor-pointer"
+                  />
+                </div>
+
+                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] pt-2 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
+                  নোট: মানুষ কর্মীর হিসাবে শুধু মূল বেতন ধরা হয়েছে (ইন্টারনেট, ডেস্ক, অফিস ভাড়া বা ওভারটাইম যোগ করা হয়নি)। {siteName}-র মিনিট-রেট সুপার অ্যাডমিন প্রকাশিত সক্রিয় প্ল্যান থেকে নেওয়া।
                 </p>
-
-                <div className="mt-6 pt-6 border-t border-[#E9A426]/25">
-                  <div className="font-serif-bn text-4xl sm:text-[2.65rem] font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
-                    {growthPrice}
-                  </div>
-                  <p className="mt-2 text-lg font-bold text-[#0E6B5C] dark:text-[#E9A426]">
-                    ১৫০০ মিনিট
-                  </p>
-                </div>
-
-                <ul className="mt-6 space-y-3.5 text-sm text-[#274640] dark:text-[#FAF6F0]/90">
-                  <li className="flex items-start gap-2.5">
-                    <Check className="h-4 w-4 text-[#E9A426] shrink-0 mt-0.5" strokeWidth={2.4} />
-                    <span>ইনকামিং ও আউটগোয়িং অর্ডার কল</span>
-                  </li>
-                  <li className="flex items-start gap-2.5">
-                    <Check className="h-4 w-4 text-[#E9A426] shrink-0 mt-0.5" strokeWidth={2.4} />
-                    <span>স্টাফের কাছে সরাসরি কল ট্রান্সফার</span>
-                  </li>
-                  <li className="flex items-start gap-2.5">
-                    <Check className="h-4 w-4 text-[#E9A426] shrink-0 mt-0.5" strokeWidth={2.4} />
-                    <span>096 নাম্বার ও ওয়েবসাইট উইজেট সাপোর্ট</span>
-                  </li>
-                  <li className="flex items-start gap-2.5">
-                    <Check className="h-4 w-4 text-[#E9A426] shrink-0 mt-0.5" strokeWidth={2.4} />
-                    <span>বিস্তারিত কল রেকর্ডিং ও রিপোর্ট</span>
-                  </li>
-                </ul>
-
-                <Link
-                  to="/signup"
-                  className="xona-btn-primary mt-8 w-full py-3.5 text-sm"
-                >
-                  <span>Growth দিয়ে শুরু করুন</span>
-                  <ArrowRight className="h-4 w-4" strokeWidth={2} />
-                </Link>
               </div>
 
-              {/* Business */}
-              <div className="xona-glass xona-card-lift p-7 sm:p-8 flex flex-col justify-between h-full">
-                <div>
-                  <h3 className="font-wordmark text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                    Business
-                  </h3>
-                  <p className="mt-1 text-sm text-[#42665E] dark:text-[#B9CFC9]">
-                    বেশি কল ও বড় টিমের এন্টারপ্রাইজ ব্যবহারের জন্য
-                  </p>
-
-                  <div className="mt-6 pt-6 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
-                    <div className="font-serif-bn text-3xl sm:text-4xl font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
-                      {businessPrice}
-                    </div>
-                    <p className="mt-2 text-base font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                      ৫০০০ মিনিট
+              {/* Transparent Output Comparison Card */}
+              <div className="lg:col-span-5 xona-glass-elevated p-6 sm:p-8 flex flex-col justify-between space-y-6">
+                <div className="space-y-5">
+                  <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/75 dark:bg-[#06231E]/70 p-4">
+                    <p className="text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9]">
+                      কর্মী বেতনের মাসিক খরচ ({formatEnNumber(agentCount)} জন)
+                    </p>
+                    <p className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+                      {formatBdt(comparison.humanMonthlyCostBdt)}
                     </p>
                   </div>
 
-                  <ul className="mt-6 space-y-3 text-sm text-[#355952] dark:text-[#B9CFC9]">
-                    <li className="flex items-start gap-2.5">
-                      <Check className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" strokeWidth={2.2} />
-                      <span>একাধিক নাম্বার ও SIM সংযোগ</span>
-                    </li>
-                    <li className="flex items-start gap-2.5">
-                      <Check className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" strokeWidth={2.2} />
-                      <span>অসীম জ্ঞান ও পণ্যের তথ্যভাণ্ডার</span>
-                    </li>
-                    <li className="flex items-start gap-2.5">
-                      <Check className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" strokeWidth={2.2} />
-                      <span>অগ্রাধিকারমূলক সাপোর্ট ও সেটআপ</span>
-                    </li>
-                  </ul>
+                  <div className="rounded-2xl border border-[#E9A426]/40 bg-[#E9A426]/10 p-4">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                        {siteName} আনুমানিক মাসিক খরচ
+                      </span>
+                      {comparison.referencePlanName && (
+                        <span className="text-[#4C7169] dark:text-[#B9CFC9]">
+                          রেট ভিত্তি: {comparison.referencePlanName}
+                        </span>
+                      )}
+                    </div>
+
+                    {comparison.xonaMonthlyCostBdt !== null && comparison.xonaPerMinuteRateBdt !== null ? (
+                      <>
+                        <p className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+                          {formatBdt(comparison.xonaMonthlyCostBdt)}
+                        </p>
+                        <p className="mt-1 text-xs text-[#355952] dark:text-[#B9CFC9] tabular-nums">
+                          হিসাব: {formatEnNumber(monthlyMinutes)} মিনিট ×{' '}
+                          {formatPerMinuteRate(comparison.xonaPerMinuteRateBdt)}
+                        </p>
+                      </>
+                    ) : (
+                      <div className="mt-2">
+                        <p className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                          শীঘ্রই
+                        </p>
+                        <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                          সক্রিয় মিনিট প্ল্যান প্রকাশিত হলেই এখানে স্বয়ংক্রিয় হিসাব দেখাবে।
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  {comparison.monthlyDifferenceBdt !== null && (
+                    <div className="rounded-2xl border border-[#2FBF71]/35 bg-[#2FBF71]/10 px-4 py-3 text-sm">
+                      {comparison.monthlyDifferenceBdt >= 0 ? (
+                        <p className="font-semibold text-[#177442] dark:text-[#7CE8AB] tabular-nums">
+                          অনুমানিত মাসিক সাশ্রয়: {formatBdt(comparison.monthlyDifferenceBdt)}
+                          {comparison.savingsPercent !== null ? ` (${formatEnNumber(comparison.savingsPercent)}%)` : ''}
+                        </p>
+                      ) : (
+                        <p className="font-semibold text-[#8F5F09] dark:text-[#F6CB73] tabular-nums">
+                          বেশি কল ভলিউমে {formatBdt(Math.abs(comparison.monthlyDifferenceBdt))} অতিরিক্ত হবে — প্রয়োজনে বড় প্যাক দেখুন
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
 
-                <Link
-                  to="/signup"
-                  className="xona-btn-secondary mt-8 w-full py-3 text-sm"
-                >
-                  শুরু করুন
+                <Link to="/signup" className="xona-btn-primary w-full py-3.5 text-sm">
+                  <span>নিজের ব্যবসার জন্য শুরু করুন</span>
+                  <ArrowRight className="h-4 w-4" strokeWidth={2} />
                 </Link>
               </div>
             </div>
           </div>
         </section>
 
-        {/* FAQ — TWO-COLUMN EDITORIAL LIST ON DESKTOP */}
-        <section id="faq" className="py-20 sm:py-28 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/8">
+        {/* REAL PRICING SECTION FROM SUPER ADMIN PLANS */}
+        <section
+          id="pricing"
+          className="py-20 sm:py-28 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/8"
+        >
+          <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+            <div className="text-center max-w-2xl mx-auto">
+              <p className="text-sm font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                স্বচ্ছ মিনিট প্যাক
+              </p>
+              <h2 className="mt-2 font-serif-bn text-3xl sm:text-4xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                আপনার ব্যবসার গতি অনুযায়ী প্ল্যান বেছে নিন
+              </h2>
+              <p className="mt-3 text-base text-[#355952] dark:text-[#B9CFC9]">
+                যত মিনিট কথা হবে, কেবল সেই ব্যালান্স থেকেই খরচ হবে—প্রতি মিনিট রেট সরাসরি প্যাকের সাথেই লেখা আছে।
+              </p>
+            </div>
+
+            {activePlans.length > 0 ? (
+              <div
+                className={`mt-14 sm:mt-16 grid grid-cols-1 ${
+                  activePlans.length === 1
+                    ? 'max-w-md mx-auto'
+                    : activePlans.length === 2
+                      ? 'md:grid-cols-2 max-w-4xl mx-auto'
+                      : 'md:grid-cols-3'
+                } gap-6 lg:gap-8 items-stretch md:items-center`}
+              >
+                {activePlans.map((plan: BillingPlanRecord) => {
+                  const totalMins = computeTotalPlanMinutes(plan.minutes, plan.bonusMinutes);
+                  const perMinRate = computePlanPerMinuteRate(
+                    plan.minutes,
+                    plan.bonusMinutes,
+                    plan.priceBdt,
+                  );
+                  const isFeatured = plan.id === featuredPlanId;
+
+                  return (
+                    <article
+                      key={plan.id}
+                      className={`${
+                        isFeatured
+                          ? 'xona-glass-elevated p-8 sm:p-9 md:-translate-y-4'
+                          : 'xona-glass p-7 sm:p-8 h-full'
+                      } xona-card-lift flex flex-col justify-between relative`}
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="font-wordmark text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                            {plan.name}
+                          </h3>
+                          {plan.badgeText?.trim() && (
+                            <span className="inline-flex items-center rounded-full bg-[#E9A426] px-3 py-1 text-xs font-bold text-[#06231E] whitespace-nowrap shrink-0">
+                              {plan.badgeText.trim()}
+                            </span>
+                          )}
+                        </div>
+
+                        <div
+                          className={`mt-6 pt-6 border-t ${
+                            isFeatured
+                              ? 'border-[#E9A426]/25'
+                              : 'border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10'
+                          }`}
+                        >
+                          <div className="font-serif-bn text-3xl sm:text-4xl font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+                            {formatBdt(plan.priceBdt)}
+                          </div>
+                          <p className="mt-2 text-base font-bold text-[#0E6B5C] dark:text-[#E9A426] tabular-nums">
+                            {formatEnNumber(totalMins)} মিনিট
+                            {plan.bonusMinutes > 0 && (
+                              <span className="ml-1.5 text-xs font-semibold text-[#2FBF71]">
+                                (+{formatEnNumber(plan.bonusMinutes)} বোনাস)
+                              </span>
+                            )}
+                          </p>
+                          <p className="mt-1 text-xs font-semibold text-[#42665E] dark:text-[#B9CFC9] tabular-nums">
+                            কার্যকর রেট: {formatPerMinuteRate(perMinRate)}
+                          </p>
+                        </div>
+
+                        <ul className="mt-6 space-y-2.5 text-sm text-[#355952] dark:text-[#B9CFC9]">
+                          <li className="flex items-start gap-2.5">
+                            <Check className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" strokeWidth={2.2} />
+                            <span>{formatValidityLabel(plan.validityDays)}</span>
+                          </li>
+                          <li className="flex items-start gap-2.5">
+                            <Check className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" strokeWidth={2.2} />
+                            <span>ওয়েবসাইট উইজেট, 096, SIM ও স্টাফ অ্যাপ সমর্থন</span>
+                          </li>
+                          <li className="flex items-start gap-2.5">
+                            <Check className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" strokeWidth={2.2} />
+                            <span>সম্পূর্ণ কল রেকর্ডিং, সারাংশ ও রিপোর্ট</span>
+                          </li>
+                        </ul>
+                      </div>
+
+                      <Link
+                        to="/signup"
+                        className={`${
+                          isFeatured ? 'xona-btn-primary' : 'xona-btn-secondary'
+                        } mt-8 w-full py-3 text-sm`}
+                      >
+                        <span>{plan.name} দিয়ে শুরু করুন</span>
+                        <ArrowRight className="h-4 w-4" strokeWidth={2} />
+                      </Link>
+                    </article>
+                  );
+                })}
+              </div>
+            ) : hasLegacyPrices ? (
+              <div className="mt-14 grid grid-cols-1 md:grid-cols-3 gap-6 lg:gap-8 items-stretch">
+                {[
+                  {
+                    name: 'Starter',
+                    price: legacyStarterPrice,
+                  },
+                  {
+                    name: 'Growth',
+                    price: legacyGrowthPrice,
+                  },
+                  {
+                    name: 'Business',
+                    price: legacyBusinessPrice,
+                  },
+                ].map((tier) => (
+                  <article key={tier.name} className="xona-glass p-7 sm:p-8 flex flex-col justify-between">
+                    <div>
+                      <h3 className="font-wordmark text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                        {tier.name}
+                      </h3>
+                      <div className="mt-5 pt-5 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
+                        <div className="font-serif-bn text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+                          {tier.price || 'শীঘ্রই'}
+                        </div>
+                      </div>
+                    </div>
+                    <Link to="/signup" className="xona-btn-secondary mt-7 w-full py-3 text-sm">
+                      শুরু করুন
+                    </Link>
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <div className="mt-12 mx-auto max-w-lg xona-glass p-8 text-center space-y-4">
+                <p className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  মিনিট প্যাকেজ শীঘ্রই প্রকাশিত হবে
+                </p>
+                <p className="text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+                  সুপার অ্যাডমিন থেকে মিনিট প্যাক যুক্ত হওয়া মাত্রই এখানে প্রকৃত মূল্য ও প্রতি মিনিট রেট দেখা যাবে।
+                </p>
+                <Link to="/signup" className="xona-btn-primary px-6 py-3 text-sm inline-flex">
+                  <span>অ্যাকাউন্ট খুলুন</span>
+                  <ArrowRight className="h-4 w-4" strokeWidth={2} />
+                </Link>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* FAQ FROM SUPER ADMIN LAUNCH SETTINGS */}
+        <section
+          id="faq"
+          className="py-20 sm:py-28 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/8"
+        >
           <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
-              {/* Editorial left column */}
               <div className="lg:col-span-4">
                 <p className="text-sm font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
                   সাধারণ জিজ্ঞাসা
@@ -683,17 +977,16 @@ export function LandingPage() {
                   শুরু করার আগে যা জানতে চান
                 </h2>
                 <p className="mt-4 text-[15px] leading-relaxed text-[#355952] dark:text-[#B9CFC9]">
-                  {siteName} যুক্ত করা, নাম্বার নির্বাচন এবং মিনিট ব্যবহার সম্পর্কে স্পষ্ট ও সরাসরি উত্তর।
+                  {siteName} যুক্ত করা, চ্যানেল নির্বাচন এবং মিনিট বিলিং সম্পর্কে স্পষ্ট উত্তর।
                 </p>
               </div>
 
-              {/* Right 8 cols: Two-column editorial accordion grid on desktop */}
               <div className="lg:col-span-8 grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
-                {FAQ_ITEMS.map((item, idx) => {
+                {launchSettings.faqs.map((item, idx) => {
                   const isOpen = openFaqIndex === idx;
                   return (
                     <div
-                      key={item.q}
+                      key={item.id || `${item.question}-${idx}`}
                       className={`xona-glass transition-colors ${
                         isOpen ? 'border-[#E9A426]/45 dark:border-[#E9A426]/45' : ''
                       }`}
@@ -705,7 +998,7 @@ export function LandingPage() {
                         className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left cursor-pointer"
                       >
                         <span className="font-serif-bn text-base sm:text-[17px] font-semibold text-[#06231E] dark:text-[#FAF6F0]">
-                          {item.q}
+                          {item.question}
                         </span>
                         <ChevronDown
                           className={`h-4 w-4 shrink-0 text-[#0E6B5C] dark:text-[#E9A426] transition-transform duration-200 ${
@@ -716,7 +1009,7 @@ export function LandingPage() {
                       </button>
                       {isOpen && (
                         <div className="px-5 pb-5 pt-0.5 text-sm leading-relaxed text-[#355952] dark:text-[#B9CFC9]">
-                          {item.a}
+                          {item.answer}
                         </div>
                       )}
                     </div>
@@ -726,12 +1019,79 @@ export function LandingPage() {
             </div>
           </div>
         </section>
+
+        {/* CONTACT SECTION */}
+        <section
+          id="contact"
+          className="py-16 sm:py-20 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/8"
+        >
+          <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+            <div className="xona-glass p-7 sm:p-10 flex flex-col lg:flex-row lg:items-center justify-between gap-8">
+              <div className="max-w-xl">
+                <p className="text-sm font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                  সরাসরি যোগাযোগ
+                </p>
+                <h2 className="mt-1.5 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  কোনো প্রশ্ন বা কাস্টম সেটআপ সাহায্য দরকার?
+                </h2>
+                <p className="mt-2 text-sm text-[#355952] dark:text-[#B9CFC9]">
+                  {contact.hours ? `সাপোর্ট সময়: ${contact.hours}` : 'আমাদের সাপোর্ট টিমের সাথে যোগাযোগ করুন।'}
+                </p>
+              </div>
+
+              {hasAnyContact ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-sm">
+                  {contact.phone && (
+                    <a
+                      href={`tel:${contact.phone.replace(/\s+/g, '')}`}
+                      className="rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 px-4 py-3 flex items-center gap-2.5 hover:border-[#E9A426] transition-colors"
+                    >
+                      <Phone className="h-4 w-4 text-[#E9A426] shrink-0" strokeWidth={1.9} />
+                      <span className="font-mono">{contact.phone}</span>
+                    </a>
+                  )}
+                  {whatsappUrl && (
+                    <a
+                      href={whatsappUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="rounded-2xl border border-[#2FBF71]/30 bg-[#2FBF71]/8 px-4 py-3 flex items-center gap-2.5 hover:border-[#2FBF71] transition-colors"
+                    >
+                      <MessageCircle className="h-4 w-4 text-[#2FBF71] shrink-0" strokeWidth={1.9} />
+                      <span>WhatsApp সাপোর্ট</span>
+                    </a>
+                  )}
+                  {contact.email && (
+                    <a
+                      href={`mailto:${contact.email}`}
+                      className="rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 px-4 py-3 flex items-center gap-2.5 hover:border-[#E9A426] transition-colors"
+                    >
+                      <Mail className="h-4 w-4 text-[#E9A426] shrink-0" strokeWidth={1.9} />
+                      <span className="font-mono break-all">{contact.email}</span>
+                    </a>
+                  )}
+                  {contact.address && (
+                    <div className="rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 px-4 py-3 flex items-start gap-2.5">
+                      <MapPin className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426] shrink-0 mt-0.5" strokeWidth={1.9} />
+                      <span className="text-xs sm:text-sm">{contact.address}</span>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-dashed border-[#0E6B5C]/24 dark:border-[#FAF6F0]/16 px-5 py-4 text-sm text-[#4C7169] dark:text-[#B9CFC9] flex items-center gap-2.5">
+                  <Clock className="h-4 w-4 text-[#E9A426] shrink-0" strokeWidth={1.9} />
+                  <span>যোগাযোগের ঠিকানা ও হটলাইন শীঘ্রই প্রকাশ করা হবে।</span>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
       </main>
 
-      {/* QUIET FOOTER */}
+      {/* QUIET FOOTER WITH WORKING POLICY PAGES */}
       <footer className="border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 py-12">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-8">
+          <div className="flex flex-col md:flex-row md:items-start justify-between gap-8">
             <div>
               <BrandWordmark className="text-2xl" />
               <p className="mt-2 max-w-sm text-sm text-[#42665E] dark:text-[#B9CFC9]">
@@ -749,10 +1109,19 @@ export function LandingPage() {
                   {item.label}
                 </a>
               ))}
+              <Link to="/privacy" className="hover:text-[#0E6B5C] dark:hover:text-[#E9A426] transition-colors">
+                গোপনীয়তা নীতি
+              </Link>
+              <Link to="/terms" className="hover:text-[#0E6B5C] dark:hover:text-[#E9A426] transition-colors">
+                শর্তাবলী
+              </Link>
+              <Link to="/refund" className="hover:text-[#0E6B5C] dark:hover:text-[#E9A426] transition-colors">
+                রিফান্ড নীতি
+              </Link>
               <Link to="/login" className="hover:text-[#0E6B5C] dark:hover:text-[#E9A426] transition-colors">
                 লগইন
               </Link>
-              <Link to="/signup" className="hover:text-[#0E6B5C] dark:hover:text-[#E9A426] transition-colors">
+              <Link to="/signup" className="font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline">
                 শুরু করুন
               </Link>
             </div>

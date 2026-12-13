@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  AlertTriangle,
+  Bell,
   Bot,
   Building2,
   Check,
@@ -13,11 +15,16 @@ import {
   Pencil,
   Phone,
   Save,
+  ShieldCheck,
+  Trash2,
   UserRound,
   X,
 } from 'lucide-react';
 import { doc, updateDoc } from 'firebase/firestore';
+import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
+import { resolveAlertSettings } from '../lib/alertsUtils';
+import { deleteAccountAndAllCrmData } from '../lib/customerCrmUtils';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { syncPublicWidgetIfPresent } from '../lib/publicWidgetSync';
 import {
@@ -33,9 +40,10 @@ interface TenantSettingsViewProps {
   tenant: TenantRecord | null;
 }
 
-type SettingsSectionId = 'business' | 'ai' | 'hours';
+type SettingsSectionId = 'business' | 'ai' | 'hours' | 'alerts' | 'privacy';
 
 export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
+  const { user, userLink } = useAuth();
   const { siteName } = useSiteSettings();
   const defaultBotName = `${siteName} সহকারী`;
 
@@ -65,6 +73,39 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
     tenant?.officeHours?.holidays ?? ['fri'],
   );
   const [savingHours, setSavingHours] = useState(false);
+
+  // Section 4: অ্যালার্ট ও সুপারভাইজার নীতি
+  const initialAlerts = resolveAlertSettings(tenant?.alertSettings);
+  const [alertsEnabled, setAlertsEnabled] = useState(initialAlerts.enabled);
+  const [missedSpikeEnabled, setMissedSpikeEnabled] = useState(initialAlerts.missedCallSpikeEnabled);
+  const [missedThreshold, setMissedThreshold] = useState(initialAlerts.missedCallThreshold);
+  const [lowBalanceAlertEnabled, setLowBalanceAlertEnabled] = useState(initialAlerts.lowBalanceEnabled);
+  const [lowBalanceThreshold, setLowBalanceThreshold] = useState(initialAlerts.lowBalanceThreshold);
+  const [allStaffOfflineEnabled, setAllStaffOfflineEnabled] = useState(initialAlerts.allStaffOfflineEnabled);
+  const [campaignFinishedEnabled, setCampaignFinishedEnabled] = useState(initialAlerts.campaignFinishedEnabled);
+  const [cooldownMinutes, setCooldownMinutes] = useState(initialAlerts.cooldownMinutes);
+  const [alertWhatsapp, setAlertWhatsapp] = useState(initialAlerts.whatsappNumber ?? '');
+  const [alertEmail, setAlertEmail] = useState(initialAlerts.notifyEmail ?? '');
+  const [recordingConsentEnabled, setRecordingConsentEnabled] = useState(
+    Boolean(tenant?.recordingConsentEnabled),
+  );
+  const [savingAlerts, setSavingAlerts] = useState(false);
+
+  // Section 5: কাস্টমার CRM ও প্রাইভেসি
+  const [useCallerNameInAiGreeting, setUseCallerNameInAiGreeting] = useState(
+    Boolean(tenant?.crmSettings?.useCallerNameInAiGreeting),
+  );
+  const [anonymiseCallsOnCustomerDelete, setAnonymiseCallsOnCustomerDelete] = useState(
+    tenant?.crmSettings?.anonymiseCallsOnCustomerDelete !== false,
+  );
+  const [savingPrivacy, setSavingPrivacy] = useState(false);
+
+  // Delete account modal state
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   // Toast & error feedback
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -114,6 +155,32 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
       }
     }
   }, [savedOpenTime, savedCloseTime, savedHolidaysKey]);
+
+  const savedAlertsKey = JSON.stringify(tenant?.alertSettings ?? null);
+  const savedRecordingConsent = Boolean(tenant?.recordingConsentEnabled);
+
+  useEffect(() => {
+    const resolved = resolveAlertSettings(tenant?.alertSettings);
+    setAlertsEnabled(resolved.enabled);
+    setMissedSpikeEnabled(resolved.missedCallSpikeEnabled);
+    setMissedThreshold(resolved.missedCallThreshold);
+    setLowBalanceAlertEnabled(resolved.lowBalanceEnabled);
+    setLowBalanceThreshold(resolved.lowBalanceThreshold);
+    setAllStaffOfflineEnabled(resolved.allStaffOfflineEnabled);
+    setCampaignFinishedEnabled(resolved.campaignFinishedEnabled);
+    setCooldownMinutes(resolved.cooldownMinutes);
+    setAlertWhatsapp(resolved.whatsappNumber ?? '');
+    setAlertEmail(resolved.notifyEmail ?? '');
+    setRecordingConsentEnabled(savedRecordingConsent);
+  }, [savedAlertsKey, savedRecordingConsent, tenant?.alertSettings]);
+
+  const savedCrmSettingsKey = JSON.stringify(tenant?.crmSettings ?? null);
+  useEffect(() => {
+    setUseCallerNameInAiGreeting(Boolean(tenant?.crmSettings?.useCallerNameInAiGreeting));
+    setAnonymiseCallsOnCustomerDelete(
+      tenant?.crmSettings?.anonymiseCallsOnCustomerDelete !== false,
+    );
+  }, [savedCrmSettingsKey, tenant?.crmSettings]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -265,6 +332,111 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
     }
   };
 
+  const handleSaveAlerts = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tenant) return;
+    setErrorBanner(null);
+    setSavingAlerts(true);
+    try {
+      await updateDoc(doc(db, 'tenants', tenant.tenantId), {
+        alertSettings: {
+          enabled: alertsEnabled,
+          missedCallSpikeEnabled: missedSpikeEnabled,
+          missedCallThreshold: Math.max(1, Math.min(100, Number(missedThreshold) || 3)),
+          lowBalanceEnabled: lowBalanceAlertEnabled,
+          lowBalanceThreshold: Math.max(1, Math.min(10000, Number(lowBalanceThreshold) || 15)),
+          allStaffOfflineEnabled,
+          campaignFinishedEnabled,
+          cooldownMinutes: Math.max(5, Math.min(1440, Number(cooldownMinutes) || 60)),
+          whatsappNumber: alertWhatsapp.trim().slice(0, 30),
+          notifyEmail: alertEmail.trim().slice(0, 254),
+        },
+        recordingConsentEnabled,
+      });
+      showToast('অ্যালার্ট ও সুপারভাইজার নীতি সেভ হয়েছে');
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.UPDATE, `tenants/${tenant.tenantId}`);
+      } catch {
+        setErrorBanner('অ্যালার্ট সেটিংস সংরক্ষণ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
+      }
+    } finally {
+      setSavingAlerts(false);
+    }
+  };
+
+  const handleSavePrivacy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tenant?.tenantId) return;
+    setErrorBanner(null);
+    setSavingPrivacy(true);
+    try {
+      await updateDoc(doc(db, 'tenants', tenant.tenantId), {
+        crmSettings: {
+          useCallerNameInAiGreeting,
+          anonymiseCallsOnCustomerDelete,
+        },
+      });
+      showToast('CRM ও প্রাইভেসি সেটিংস সেভ হয়েছে');
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.UPDATE, `tenants/${tenant.tenantId}`);
+      } catch {
+        setErrorBanner('CRM প্রাইভেসি সেটিংস সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।');
+      }
+    } finally {
+      setSavingPrivacy(false);
+    }
+  };
+
+  const isOwnerAccount =
+    userLink?.role === 'owner' || (Boolean(tenant?.ownerUid) && tenant?.ownerUid === user?.uid);
+  const hasPasswordProvider = Boolean(
+    user?.providerData?.some((p) => p.providerId === 'password'),
+  );
+  const deletePhraseValid =
+    deleteConfirmInput.trim() === 'মুছে ফেলুন' ||
+    deleteConfirmInput.trim().toUpperCase() === 'DELETE';
+
+  const handleConfirmDeleteAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !tenant?.tenantId || !isOwnerAccount || deletingAccount) return;
+    setDeleteError(null);
+
+    if (!deletePhraseValid) {
+      setDeleteError('নিশ্চিত করতে "মুছে ফেলুন" বা "DELETE" লিখুন');
+      return;
+    }
+    if (hasPasswordProvider && !deletePassword.trim()) {
+      setDeleteError('নিরাপত্তার জন্য আপনার বর্তমান পাসওয়ার্ড দিন');
+      return;
+    }
+
+    setDeletingAccount(true);
+    try {
+      await deleteAccountAndAllCrmData(
+        db,
+        user,
+        tenant.tenantId,
+        hasPasswordProvider ? deletePassword : undefined,
+      );
+      setDeleteModalOpen(false);
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+        setDeleteError('পাসওয়ার্ড সঠিক নয় — আবার চেষ্টা করুন');
+      } else if (code === 'auth/requires-recent-login') {
+        setDeleteError(
+          'নিরাপত্তার জন্য অনুগ্রহ করে একবার লগআউট করে পুনরায় লগইন করার পর অ্যাকাউন্ট মুছুন',
+        );
+      } else {
+        setDeleteError('অ্যাকাউন্ট মুছতে সমস্যা হয়েছে। আবার চেষ্টা করুন।');
+      }
+    } finally {
+      setDeletingAccount(false);
+    }
+  };
+
   const sections: {
     id: SettingsSectionId;
     title: string;
@@ -288,6 +460,18 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
       title: 'অফিস সময়',
       subtitle: 'কর্মঘণ্টা ও সাপ্তাহিক ছুটি',
       icon: Clock,
+    },
+    {
+      id: 'alerts',
+      title: 'অ্যালার্ট ও মনিটর',
+      subtitle: 'নোটিফিকেশন, কুলডাউন ও সম্মতি নীতি',
+      icon: Bell,
+    },
+    {
+      id: 'privacy',
+      title: 'কাস্টমার CRM ও প্রাইভেসি',
+      subtitle: 'AI নামে ডাকা, ডেটা নীতি ও অ্যাকাউন্ট',
+      icon: ShieldCheck,
     },
   ];
 
@@ -853,8 +1037,435 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
               </div>
             </form>
           </section>
+
+          {/* SECTION 4: অ্যালার্ট ও সুপারভাইজার নীতি */}
+          <section
+            id="settings-section-alerts"
+            onMouseEnter={() => setActiveSection('alerts')}
+            className="xona-glass p-5 sm:p-7 space-y-6 scroll-mt-24"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-5 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
+              <div>
+                <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                  ০৪ · অ্যালার্ট ও সুপারভাইজার নীতি
+                </p>
+                <h2 className="mt-1 font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  মালিকের অ্যালার্ট ও শ্রবণ সম্মতি
+                </h2>
+                <p className="mt-1 text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+                  জরুরি ঘটনায় প্যানেল নোটিফিকেশন চালু রাখুন — কুলডাউন থাকায় কখনোই স্প্যাম হবে না।
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-[#06231E] dark:text-[#FAF6F0] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={alertsEnabled}
+                  onChange={(e) => setAlertsEnabled(e.target.checked)}
+                  className="h-4 w-4 accent-[#E9A426] cursor-pointer"
+                />
+                <span>অ্যালার্ট চালু</span>
+              </label>
+            </div>
+
+            <form onSubmit={handleSaveAlerts} className="space-y-5">
+              {/* Alert Rules */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-4 space-y-2.5">
+                  <label className="flex items-center justify-between gap-2 text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0] cursor-pointer">
+                    <span>মিসড-কল স্পাইক অ্যালার্ট</span>
+                    <input
+                      type="checkbox"
+                      checked={missedSpikeEnabled}
+                      onChange={(e) => setMissedSpikeEnabled(e.target.checked)}
+                      className="h-4 w-4 accent-[#E9A426] cursor-pointer"
+                    />
+                  </label>
+                  <div className="flex items-center gap-2 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                    <span>১ ঘণ্টায় কমপক্ষে</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={missedThreshold}
+                      onChange={(e) => setMissedThreshold(Number(e.target.value))}
+                      className="xona-input py-1.5 px-2.5 w-20 text-xs tabular-nums"
+                    />
+                    <span>টি মিসড কল</span>
+                  </div>
+                </div>
+
+                <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-4 space-y-2.5">
+                  <label className="flex items-center justify-between gap-2 text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0] cursor-pointer">
+                    <span>লো ব্যালান্স অ্যালার্ট</span>
+                    <input
+                      type="checkbox"
+                      checked={lowBalanceAlertEnabled}
+                      onChange={(e) => setLowBalanceAlertEnabled(e.target.checked)}
+                      className="h-4 w-4 accent-[#E9A426] cursor-pointer"
+                    />
+                  </label>
+                  <div className="flex items-center gap-2 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                    <span>ব্যালান্স</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10000}
+                      value={lowBalanceThreshold}
+                      onChange={(e) => setLowBalanceThreshold(Number(e.target.value))}
+                      className="xona-input py-1.5 px-2.5 w-20 text-xs tabular-nums"
+                    />
+                    <span>মিনিট বা কম হলে</span>
+                  </div>
+                </div>
+
+                <label className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-4 flex items-center justify-between gap-2 text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0] cursor-pointer">
+                  <span>অফিস সময়ে সব স্টাফ অফলাইন</span>
+                  <input
+                    type="checkbox"
+                    checked={allStaffOfflineEnabled}
+                    onChange={(e) => setAllStaffOfflineEnabled(e.target.checked)}
+                    className="h-4 w-4 accent-[#E9A426] cursor-pointer"
+                  />
+                </label>
+
+                <label className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-4 flex items-center justify-between gap-2 text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0] cursor-pointer">
+                  <span>ক্যাম্পেইন শেষ হলে অ্যালার্ট</span>
+                  <input
+                    type="checkbox"
+                    checked={campaignFinishedEnabled}
+                    onChange={(e) => setCampaignFinishedEnabled(e.target.checked)}
+                    className="h-4 w-4 accent-[#E9A426] cursor-pointer"
+                  />
+                </label>
+              </div>
+
+              {/* Cooldown + Optional WhatsApp & Email */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label
+                    htmlFor="settings-alert-cooldown"
+                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                  >
+                    নো-স্প্যাম কুলডাউন (মিনিট)
+                  </label>
+                  <input
+                    id="settings-alert-cooldown"
+                    type="number"
+                    min={5}
+                    max={1440}
+                    value={cooldownMinutes}
+                    onChange={(e) => setCooldownMinutes(Number(e.target.value))}
+                    className="xona-input tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="settings-alert-wa"
+                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                  >
+                    WhatsApp নাম্বার (ঐচ্ছিক)
+                  </label>
+                  <input
+                    id="settings-alert-wa"
+                    type="tel"
+                    maxLength={30}
+                    value={alertWhatsapp}
+                    onChange={(e) => setAlertWhatsapp(e.target.value)}
+                    placeholder="017XXXXXXXX"
+                    className="xona-input tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="settings-alert-email"
+                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                  >
+                    ইমেইল (ঐচ্ছিক)
+                  </label>
+                  <input
+                    id="settings-alert-email"
+                    type="email"
+                    maxLength={254}
+                    value={alertEmail}
+                    onChange={(e) => setAlertEmail(e.target.value)}
+                    placeholder="owner@business.com"
+                    className="xona-input"
+                  />
+                </div>
+              </div>
+
+              {/* Supervisor Recording/Monitoring Consent Gate */}
+              <div className="rounded-2xl border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 p-4 flex items-start justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <ShieldCheck className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426] shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                      সুপারভাইজার নীরব শ্রবণ ও কল রেকর্ডিং সম্মতি নীতি
+                    </p>
+                    <p className="mt-0.5 text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
+                      কাস্টমারদের কল মনিটরিং সম্পর্কে অবহিত করা থাকলে এটি চালু করুন। চালু থাকলে সুপারভাইজার লাইভ কল ট্যাব থেকে নীরবে মনিটর করতে পারবেন এবং প্রতিটি অ্যাকশন কল হিস্ট্রিতে লগ থাকবে।
+                    </p>
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={recordingConsentEnabled}
+                  onChange={(e) => setRecordingConsentEnabled(e.target.checked)}
+                  aria-label="সুপারভাইজার নীরব শ্রবণ সম্মতি নীতি"
+                  className="h-4 w-4 mt-1 accent-[#E9A426] cursor-pointer shrink-0"
+                />
+              </div>
+
+              <div className="pt-1">
+                <button
+                  type="submit"
+                  disabled={savingAlerts}
+                  className="xona-btn-primary px-6 py-2.5 text-sm cursor-pointer"
+                >
+                  {savingAlerts ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                      <span>সেভ হচ্ছে...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Save className="h-4 w-4" strokeWidth={2} />
+                      <span>অ্যালার্ট ও নীতি সেভ করুন</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          {/* SECTION 5: কাস্টমার CRM ও প্রাইভেসি */}
+          <section
+            id="settings-section-privacy"
+            onMouseEnter={() => setActiveSection('privacy')}
+            className="xona-glass p-5 sm:p-7 space-y-6 scroll-mt-24"
+          >
+            <div className="pb-5 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
+              <div className="flex items-center gap-2 text-[#0E6B5C] dark:text-[#E9A426] text-xs font-semibold">
+                <ShieldCheck className="h-4 w-4" strokeWidth={1.8} />
+                <span>০৫ · কাস্টমার CRM ও প্রাইভেসি</span>
+              </div>
+              <h2 className="mt-1.5 font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                পরিচিত কলার ও তথ্য সুরক্ষা
+              </h2>
+              <p className="mt-1 text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+                পুরোনো কাস্টমার কল করলে AI তাদের নাম বলবে কিনা এবং কাস্টমার কার্ড মুছলে কল হিস্ট্রি কীভাবে থাকবে তা নিয়ন্ত্রণ করুন।
+              </p>
+            </div>
+
+            <form onSubmit={handleSavePrivacy} className="space-y-4">
+              <label className="rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 p-4 flex items-start justify-between gap-4 cursor-pointer">
+                <div>
+                  <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    AI অভিবাদনে পরিচিত কাস্টমারের নাম ব্যবহার করুন
+                  </p>
+                  <p className="mt-0.5 text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
+                    চালু থাকলে কাস্টমার বইয়ে সংরক্ষিত নাম অনুযায়ী কল ধরার সাথে সাথে AI কাস্টমারকে নাম ধরে সম্বোধন করবে।
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={useCallerNameInAiGreeting}
+                  onChange={(e) => setUseCallerNameInAiGreeting(e.target.checked)}
+                  className="h-4 w-4 mt-1 accent-[#0E6B5C] cursor-pointer shrink-0"
+                />
+              </label>
+
+              <label className="rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 p-4 flex items-start justify-between gap-4 cursor-pointer">
+                <div>
+                  <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    কাস্টমার মুছলে কল হিস্ট্রির নাম গোপন করুন
+                  </p>
+                  <p className="mt-0.5 text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
+                    চালু থাকলে কোনো কাস্টমার কার্ড মুছলে বিলিং ও অডিট কল হিস্ট্রি থেকে যায়, তবে কাস্টমারের নাম “অজ্ঞাত কাস্টমার” হয়ে যায়।
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={anonymiseCallsOnCustomerDelete}
+                  onChange={(e) => setAnonymiseCallsOnCustomerDelete(e.target.checked)}
+                  className="h-4 w-4 mt-1 accent-[#0E6B5C] cursor-pointer shrink-0"
+                />
+              </label>
+
+              <div className="pt-1">
+                <button
+                  type="submit"
+                  disabled={savingPrivacy}
+                  className="xona-btn-primary px-6 py-2.5 text-sm cursor-pointer disabled:opacity-55"
+                >
+                  {savingPrivacy ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                      <span>সেভ হচ্ছে...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Save className="h-4 w-4" strokeWidth={2} />
+                      <span>CRM প্রাইভেসি সেভ করুন</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+
+            {isOwnerAccount && (
+              <div className="pt-4 border-t border-[#E4572E]/25">
+                <div className="rounded-2xl border border-[#E4572E]/35 bg-[#E4572E]/[0.07] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <p className="inline-flex items-center gap-1.5 text-xs font-bold text-[#B53714] dark:text-[#FF9E82]">
+                      <AlertTriangle className="h-4 w-4" strokeWidth={2} />
+                      <span>অ্যাকাউন্ট ও ডেটা মুছে ফেলা</span>
+                    </p>
+                    <p className="text-xs text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
+                      অ্যাকাউন্ট মুছলে আপনার সব কাস্টমার CRM কার্ড, নোট, এক্সপোর্ট লগ এবং প্রোফাইল স্থায়ীভাবে মুছে যাবে। এই কাজটি আর ফেরানো যাবে না।
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteConfirmInput('');
+                      setDeletePassword('');
+                      setDeleteError(null);
+                      setDeleteModalOpen(true);
+                    }}
+                    className="inline-flex items-center justify-center gap-2 rounded-full border border-[#E4572E]/50 bg-[#E4572E] text-[#FAF6F0] px-4 py-2.5 text-xs font-bold shrink-0 hover:brightness-110 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" strokeWidth={2} />
+                    <span>অ্যাকাউন্ট মুছুন</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
         </div>
       </div>
+
+      {/* Delete Account Confirmation Modal */}
+      <AnimatePresence>
+        {deleteModalOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => !deletingAccount && setDeleteModalOpen(false)}
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#06231E]/80 backdrop-blur-sm sm:p-4"
+          >
+            <motion.div
+              initial={{ y: 24, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: 24, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-md rounded-t-[24px] sm:rounded-[24px] border border-[#E4572E]/35 bg-[#FAF6F0] dark:bg-[#0A2E27] p-5 sm:p-6 space-y-4 shadow-2xl"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="inline-flex items-center gap-1.5 text-xs font-bold text-[#E4572E]">
+                    <AlertTriangle className="h-4 w-4" strokeWidth={2} />
+                    <span>স্থায়ী পদক্ষেপ</span>
+                  </p>
+                  <h3 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    অ্যাকাউন্ট ও সব CRM ডেটা মুছবেন?
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  disabled={deletingAccount}
+                  onClick={() => setDeleteModalOpen(false)}
+                  aria-label="বন্ধ করুন"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 text-[#06231E] dark:text-[#FAF6F0] cursor-pointer"
+                >
+                  <X className="h-4 w-4" strokeWidth={2} />
+                </button>
+              </div>
+
+              <p className="text-xs text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
+                <strong>{tenant?.businessName}</strong>-এর সব কাস্টমার কার্ড, স্টাফ নোট, CRM এক্সপোর্ট লগ এবং আপনার লগইন অ্যাকাউন্ট স্থায়ীভাবে মুছে যাবে।
+              </p>
+
+              <form onSubmit={(e) => void handleConfirmDeleteAccount(e)} className="space-y-3.5">
+                <div>
+                  <label
+                    htmlFor="delete-confirm-phrase"
+                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1"
+                  >
+                    নিশ্চিত করতে লিখুন: <span className="font-mono text-[#E4572E]">DELETE</span> অথবা{' '}
+                    <span className="text-[#E4572E]">মুছে ফেলুন</span>
+                  </label>
+                  <input
+                    id="delete-confirm-phrase"
+                    type="text"
+                    value={deleteConfirmInput}
+                    onChange={(e) => {
+                      setDeleteConfirmInput(e.target.value);
+                      if (deleteError) setDeleteError(null);
+                    }}
+                    placeholder="DELETE"
+                    className="xona-input text-sm"
+                  />
+                </div>
+
+                {hasPasswordProvider && (
+                  <div>
+                    <label
+                      htmlFor="delete-confirm-password"
+                      className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1"
+                    >
+                      বর্তমান পাসওয়ার্ড *
+                    </label>
+                    <input
+                      id="delete-confirm-password"
+                      type="password"
+                      value={deletePassword}
+                      onChange={(e) => {
+                        setDeletePassword(e.target.value);
+                        if (deleteError) setDeleteError(null);
+                      }}
+                      placeholder="আপনার অ্যাকাউন্টের পাসওয়ার্ড"
+                      className="xona-input text-sm"
+                    />
+                  </div>
+                )}
+
+                {deleteError && (
+                  <p role="alert" className="text-xs font-semibold text-[#E4572E]">
+                    {deleteError}
+                  </p>
+                )}
+
+                <div className="flex items-center justify-end gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    disabled={deletingAccount}
+                    onClick={() => setDeleteModalOpen(false)}
+                    className="xona-btn-secondary px-4 py-2 text-xs sm:text-sm cursor-pointer"
+                  >
+                    বাতিল
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={deletingAccount || !deletePhraseValid}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[#E4572E] text-[#FAF6F0] px-5 py-2 text-xs sm:text-sm font-bold hover:brightness-110 disabled:opacity-45 cursor-pointer"
+                  >
+                    {deletingAccount ? (
+                      <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                    ) : (
+                      <Trash2 className="h-4 w-4" strokeWidth={2} />
+                    )}
+                    <span>{deletingAccount ? 'মুছে ফেলা হচ্ছে...' : 'স্থায়ীভাবে মুছুন'}</span>
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Floating Bangla Save Success Toast */}
       <AnimatePresence>

@@ -160,6 +160,10 @@
           "type": "object",
           "description": "Widget appearance and welcome prompt (color, position, welcomeText)."
         },
+        "crmSettings": {
+          "type": "object",
+          "description": "Customer CRM privacy & repeat-caller AI greeting settings."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -523,6 +527,10 @@
         "inviteToken": {
           "type": "string",
           "maxLength": 128
+        },
+        "permissions": {
+          "type": "object",
+          "description": "Owner-granted granular permissions (e.g. canExportCrm)."
         }
       },
       "required": ["uid", "email", "name", "extension", "role", "active", "ringGroup", "availability", "lastSeenAt", "createdAt"]
@@ -788,7 +796,7 @@
         },
         "mode": {
           "type": "string",
-          "enum": ["staff", "ai"]
+          "enum": ["staff", "ai", "sim"]
         },
         "startedAt": {
           "type": "string",
@@ -1007,6 +1015,68 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["auditId", "tenantId", "tenantName", "actionType", "deltaMinutes", "balanceBefore", "balanceAfter", "reason", "actorUid", "actorEmail", "createdAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Tenant-isolated CRM caller book customer card under tenants/{tenantId}/customers/{customerId}.",
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 30 },
+        "normalizedPhone": { "type": "string", "pattern": "^01[3-9][0-9]{8}$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "operator": { "type": "string", "enum": ["Grameenphone", "Banglalink", "Robi", "Teletalk", "অন্যান্য"] },
+        "firstCallAt": { "type": "string", "format": "date-time" },
+        "lastCallAt": { "type": "string", "format": "date-time" },
+        "lastCallStatus": { "type": "string", "maxLength": 40 },
+        "lastCallSummary": { "type": "string", "maxLength": 2000 },
+        "lastCallChannel": { "type": "string", "maxLength": 40 },
+        "totalCalls": { "type": "number" },
+        "confirmedOrders": { "type": "number" },
+        "cancelledOrders": { "type": "number" },
+        "noAnswerCalls": { "type": "number" },
+        "totalValueBdt": { "type": "number" },
+        "tags": { "type": "array" },
+        "preferredTime": { "type": "string", "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 300 },
+        "doNotCall": { "type": "boolean" },
+        "doNotCallAt": { "type": "string", "format": "date-time" },
+        "source": { "type": "string", "enum": ["call", "csv", "manual", "campaign"] },
+        "syncedCallIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerId", "tenantId", "phone", "normalizedPhone", "name", "operator", "totalCalls", "confirmedOrders", "cancelledOrders", "noAnswerCalls", "totalValueBdt", "tags", "doNotCall", "createdAt", "updatedAt"]
+    },
+    "CustomerNote": {
+      "title": "CustomerNote",
+      "description": "Staff/owner CRM note attached to a customer card.",
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerId", "tenantId", "text", "authorUid", "authorName", "createdAt"]
+    },
+    "CrmExportLog": {
+      "title": "CrmExportLog",
+      "description": "Audit trail created whenever authorized owner/staff exports customer CRM CSV.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "actorRole": { "type": "string", "enum": ["owner", "staff"] },
+        "exportedCount": { "type": "number" },
+        "filterSummary": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tenantId", "actorUid", "actorName", "actorRole", "exportedCount", "filterSummary", "createdAt"]
     }
   },
   "firestore": {
@@ -1089,6 +1159,18 @@
     "/tenants/{tenantId}/private/campaignWebhook": {
       "schema": { "$ref": "#/entities/CampaignWebhook" },
       "description": "Private optional order-confirmation webhook endpoint and secret."
+    },
+    "/tenants/{tenantId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Tenant-isolated CRM caller book customer cards."
+    },
+    "/tenants/{tenantId}/customers/{customerId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/CustomerNote" },
+      "description": "Staff/owner notes on a customer card."
+    },
+    "/tenants/{tenantId}/crmExportLogs/{logId}": {
+      "schema": { "$ref": "#/entities/CrmExportLog" },
+      "description": "Immutable CRM CSV export audit log."
     },
     "/publicInvites/{token}": {
       "schema": { "$ref": "#/entities/PublicInvite" },

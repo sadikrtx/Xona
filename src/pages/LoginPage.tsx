@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Eye, EyeOff, Loader2, LogIn } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Eye, EyeOff, KeyRound, Loader2, LogIn } from 'lucide-react';
 import { AuthSplitShell } from '../components/AuthSplitShell';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
@@ -8,7 +8,8 @@ import { translateAuthError } from '../lib/firebase';
 
 export function LoginPage() {
   const { siteName } = useSiteSettings();
-  const { signIn, user, authReady, profileLoading, isSuperAdmin } = useAuth();
+  const { signIn, sendPasswordReset, user, authReady, profileLoading, isSuperAdmin, portalMode } =
+    useAuth();
   const navigate = useNavigate();
 
   const [email, setEmail] = useState('');
@@ -17,11 +18,21 @@ export function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const [forgotMode, setForgotMode] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetSending, setResetSending] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetSuccess, setResetSuccess] = useState<string | null>(null);
+
   useEffect(() => {
-    if (authReady && !profileLoading && user) {
-      navigate(isSuperAdmin ? '/admin' : '/app', { replace: true });
+    if (authReady && !profileLoading && user && !submitting) {
+      if (portalMode === 'admin' && isSuperAdmin) {
+        navigate('/admin', { replace: true });
+      } else {
+        navigate('/app', { replace: true });
+      }
     }
-  }, [authReady, profileLoading, user, isSuperAdmin, navigate]);
+  }, [authReady, profileLoading, user, portalMode, isSuperAdmin, submitting, navigate]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -38,12 +49,44 @@ export function LoginPage() {
 
     setSubmitting(true);
     try {
-      const result = await signIn(email, password);
-      navigate(result.isSuperAdmin ? '/admin' : '/app', { replace: true });
+      await signIn(email, password, 'merchant');
+      navigate('/app', { replace: true });
     } catch (err) {
       setErrorMessage(translateAuthError(err));
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleOpenForgot = () => {
+    setErrorMessage(null);
+    setResetError(null);
+    setResetSuccess(null);
+    setResetEmail(email.trim());
+    setForgotMode(true);
+  };
+
+  const handleResetSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setResetError(null);
+    setResetSuccess(null);
+
+    const targetEmail = resetEmail.trim();
+    if (!targetEmail || !targetEmail.includes('@')) {
+      setResetError('সঠিক ইমেইল ঠিকানা লিখুন।');
+      return;
+    }
+
+    setResetSending(true);
+    try {
+      await sendPasswordReset(targetEmail);
+      setResetSuccess(
+        `${targetEmail} ঠিকানায় পাসওয়ার্ড রিসেট ইমেইল পাঠানো হয়েছে। আপনার ইনবক্স বা স্প্যাম ফোল্ডার দেখুন।`,
+      );
+    } catch (err) {
+      setResetError(translateAuthError(err));
+    } finally {
+      setResetSending(false);
     }
   };
 
@@ -54,98 +97,186 @@ export function LoginPage() {
     >
       <div>
         <h1 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-          লগইন করুন
+          {forgotMode ? 'পাসওয়ার্ড রিসেট' : 'লগইন করুন'}
         </h1>
         <p className="mt-2 text-sm text-[#42665E] dark:text-[#B9CFC9]">
-          আপনার {siteName} অ্যাকাউন্টের ইমেইল ও পাসওয়ার্ড দিন।
+          {forgotMode
+            ? `আপনার ${siteName} অ্যাকাউন্টের ইমেইল লিখুন — পাসওয়ার্ড পরিবর্তনের লিংক পাঠানো হবে।`
+            : `আপনার ${siteName} অ্যাকাউন্টের ইমেইল ও পাসওয়ার্ড দিন।`}
         </p>
 
-        {errorMessage && (
-          <div
-            role="alert"
-            className="mt-5 rounded-2xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-4 py-3 text-sm text-[#B53714] dark:text-[#FFB09A]"
-          >
-            {errorMessage}
+        {!forgotMode ? (
+          <>
+            {errorMessage && (
+              <div
+                role="alert"
+                className="mt-5 rounded-2xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-4 py-3 text-sm text-[#B53714] dark:text-[#FFB09A]"
+              >
+                {errorMessage}
+              </div>
+            )}
+
+            <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
+              <div>
+                <label
+                  htmlFor="login-email"
+                  className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                >
+                  ইমেইল
+                </label>
+                <input
+                  id="login-email"
+                  type="email"
+                  autoComplete="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="name@business.com"
+                  className="xona-input"
+                />
+              </div>
+
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                  <label
+                    htmlFor="login-password"
+                    className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0]"
+                  >
+                    পাসওয়ার্ড
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleOpenForgot}
+                    className="text-xs font-semibold text-[#0E6B5C] hover:underline dark:text-[#E9A426] cursor-pointer"
+                  >
+                    পাসওয়ার্ড ভুলে গেছেন?
+                  </button>
+                </div>
+                <div className="relative">
+                  <input
+                    id="login-password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="xona-input pr-11"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
+                    className="absolute inset-y-0 right-0 flex items-center px-3.5 text-[#4C7169] hover:text-[#0E6B5C] dark:text-[#B9CFC9] dark:hover:text-[#E9A426] cursor-pointer"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="h-4 w-4" strokeWidth={1.8} />
+                    ) : (
+                      <Eye className="h-4 w-4" strokeWidth={1.8} />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="xona-btn-primary w-full py-3.5 text-sm mt-2 cursor-pointer"
+              >
+                {submitting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                    <span>প্রবেশ করা হচ্ছে...</span>
+                  </>
+                ) : (
+                  <>
+                    <LogIn className="h-4 w-4" strokeWidth={2} />
+                    <span>লগইন</span>
+                  </>
+                )}
+              </button>
+            </form>
+
+            <p className="mt-6 text-center text-sm text-[#42665E] dark:text-[#B9CFC9]">
+              নতুন অ্যাকাউন্ট খুলতে চান?{' '}
+              <Link
+                to="/signup"
+                className="font-semibold text-[#0E6B5C] hover:underline dark:text-[#E9A426]"
+              >
+                শুরু করুন
+              </Link>
+            </p>
+          </>
+        ) : (
+          <div className="mt-6 space-y-4">
+            {resetError && (
+              <div
+                role="alert"
+                className="rounded-2xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-4 py-3 text-sm text-[#B53714] dark:text-[#FFB09A]"
+              >
+                {resetError}
+              </div>
+            )}
+
+            {resetSuccess && (
+              <div
+                role="status"
+                className="rounded-2xl border border-[#2FBF71]/45 bg-[#2FBF71]/12 px-4 py-3 text-sm text-[#177443] dark:text-[#8DF3BA] flex items-start gap-2.5"
+              >
+                <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" strokeWidth={2} />
+                <span>{resetSuccess}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleResetSubmit} className="space-y-4" noValidate>
+              <div>
+                <label
+                  htmlFor="login-reset-email"
+                  className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                >
+                  ইমেইল
+                </label>
+                <input
+                  id="login-reset-email"
+                  type="email"
+                  autoComplete="email"
+                  required
+                  value={resetEmail}
+                  onChange={(e) => setResetEmail(e.target.value)}
+                  placeholder="name@business.com"
+                  className="xona-input"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={resetSending}
+                className="xona-btn-primary w-full py-3.5 text-sm cursor-pointer"
+              >
+                {resetSending ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                    <span>পাঠানো হচ্ছে...</span>
+                  </>
+                ) : (
+                  <>
+                    <KeyRound className="h-4 w-4" strokeWidth={2} />
+                    <span>রিসেট লিংক পাঠান</span>
+                  </>
+                )}
+              </button>
+            </form>
+
+            <button
+              type="button"
+              onClick={() => setForgotMode(false)}
+              className="w-full inline-flex items-center justify-center gap-1.5 rounded-full border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/16 px-4 py-2.5 text-xs font-semibold text-[#274640] dark:text-[#B9CFC9] hover:border-[#0E6B5C] dark:hover:border-[#E9A426] transition-colors cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" strokeWidth={2} />
+              <span>লগইনে ফিরে যান</span>
+            </button>
           </div>
         )}
-
-        <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
-          <div>
-            <label
-              htmlFor="login-email"
-              className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
-            >
-              ইমেইল
-            </label>
-            <input
-              id="login-email"
-              type="email"
-              autoComplete="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="name@business.com"
-              className="xona-input"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="login-password"
-              className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
-            >
-              পাসওয়ার্ড
-            </label>
-            <div className="relative">
-              <input
-                id="login-password"
-                type={showPassword ? 'text' : 'password'}
-                autoComplete="current-password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="xona-input pr-11"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword((prev) => !prev)}
-                aria-label={showPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
-                className="absolute inset-y-0 right-0 flex items-center px-3.5 text-[#4C7169] hover:text-[#0E6B5C] dark:text-[#B9CFC9] dark:hover:text-[#E9A426] cursor-pointer"
-              >
-                {showPassword ? <EyeOff className="h-4 w-4" strokeWidth={1.8} /> : <Eye className="h-4 w-4" strokeWidth={1.8} />}
-              </button>
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            disabled={submitting}
-            className="xona-btn-primary w-full py-3.5 text-sm mt-2 cursor-pointer"
-          >
-            {submitting ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
-                <span>প্রবেশ করা হচ্ছে...</span>
-              </>
-            ) : (
-              <>
-                <LogIn className="h-4 w-4" strokeWidth={2} />
-                <span>লগইন</span>
-              </>
-            )}
-          </button>
-        </form>
-
-        <p className="mt-6 text-center text-sm text-[#42665E] dark:text-[#B9CFC9]">
-          নতুন অ্যাকাউন্ট খুলতে চান?{' '}
-          <Link
-            to="/signup"
-            className="font-semibold text-[#0E6B5C] hover:underline dark:text-[#E9A426]"
-          >
-            শুরু করুন
-          </Link>
-        </p>
       </div>
     </AuthSplitShell>
   );

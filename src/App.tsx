@@ -8,6 +8,7 @@ import { AdminPanel } from './pages/AdminPanel';
 import { InviteAcceptPage } from './pages/InviteAcceptPage';
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
+import { PolicyPage } from './pages/PolicyPage';
 import { SignupPage } from './pages/SignupPage';
 import { TenantPanel } from './pages/TenantPanel';
 import { WidgetCallPage } from './pages/WidgetCallPage';
@@ -23,6 +24,9 @@ export default function App() {
                 <Route path="/" element={<LandingPage />} />
                 <Route path="/login" element={<LoginPage />} />
                 <Route path="/signup" element={<SignupPage />} />
+                <Route path="/privacy" element={<PolicyPage type="privacy" />} />
+                <Route path="/terms" element={<PolicyPage type="terms" />} />
+                <Route path="/refund" element={<PolicyPage type="refund" />} />
                 <Route path="/invite/:token" element={<InviteAcceptPage />} />
                 <Route path="/widget" element={<WidgetCallPage />} />
 
@@ -42,6 +46,14 @@ export default function App() {
                     </ProtectedRoute>
                   }
                 />
+                <Route
+                  path="/app/*"
+                  element={
+                    <ProtectedRoute>
+                      <TenantPanel />
+                    </ProtectedRoute>
+                  }
+                />
 
                 <Route
                   path="/admin"
@@ -53,6 +65,14 @@ export default function App() {
                 />
                 <Route
                   path="/admin/:tab"
+                  element={
+                    <ProtectedRoute requireSuperAdmin>
+                      <AdminPanel />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/admin/*"
                   element={
                     <ProtectedRoute requireSuperAdmin>
                       <AdminPanel />

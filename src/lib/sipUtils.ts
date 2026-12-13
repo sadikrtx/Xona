@@ -372,7 +372,7 @@ export async function claimOutboundLockTx(
   normalizedPhone: string,
   staffId: string,
   staffName: string,
-  mode: 'staff' | 'ai',
+  mode: 'staff' | 'ai' | 'sim',
   nowMs: number = Date.now(),
 ): Promise<ClaimLockResult> {
   const lockRef = doc(firestore, 'tenants', tenantId, 'outboundLocks', normalizedPhone);

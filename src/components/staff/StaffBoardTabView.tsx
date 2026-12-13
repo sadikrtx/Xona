@@ -5,13 +5,17 @@ import {
   Check,
   Clock,
   Copy,
+  Download,
   Eye,
   Loader2,
   MessageCircle,
   Pencil,
   PhoneIncoming,
+  QrCode,
   Radio,
+  Smartphone,
   Trash2,
+  Unlink,
   UserCheck,
   UserPlus,
   UserX,
@@ -37,6 +41,7 @@ import {
   ensureOwnerStaffRecord,
   getEffectivePresence,
   getStaffInitials,
+  getStaffMobileAppStatus,
 } from '../../lib/staffUtils';
 import {
   formatBanglaDate,
@@ -45,6 +50,7 @@ import {
   type TenantRecord,
 } from '../../types/xona';
 import { InviteStaffSheet } from './InviteStaffSheet';
+import { StaffAppInviteModal, type StaffAppQrTarget } from './StaffAppInviteModal';
 import { StaffEditModal } from './StaffEditModal';
 
 interface StaffBoardTabViewProps {
@@ -67,6 +73,8 @@ export function StaffBoardTabView({
   const [invites, setInvites] = useState<StaffInviteRecord[]>([]);
   const [inviteSheetOpen, setInviteSheetOpen] = useState(false);
   const [editingStaff, setEditingStaff] = useState<StaffMemberRecord | null>(null);
+  const [appQrTarget, setAppQrTarget] = useState<StaffAppQrTarget | null>(null);
+  const [confirmRemoveDeviceUid, setConfirmRemoveDeviceUid] = useState<string | null>(null);
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const [sendingTestRing, setSendingTestRing] = useState(false);
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
@@ -226,6 +234,33 @@ export function StaffBoardTabView({
     }
   };
 
+  const handleRemoveMobileDevice = async (member: StaffMemberRecord) => {
+    if (!isOwner || !tenantId || busyUid || !member.mobileApp) return;
+    setBusyUid(member.uid);
+    try {
+      await updateDoc(doc(db, 'tenants', tenantId, 'staff', member.uid), {
+        mobileApp: {
+          installed: false,
+          deviceId: member.mobileApp.deviceId,
+          deviceModel: member.mobileApp.deviceModel,
+          platform: 'android',
+          appVersion: member.mobileApp.appVersion ?? null,
+          fcmToken: null,
+          status: 'revoked',
+          pairedAt: member.mobileApp.pairedAt ?? null,
+          lastSeenAt: member.mobileApp.lastSeenAt ?? null,
+        },
+      });
+      setConfirmRemoveDeviceUid(null);
+      showToast(`${member.name}-এর মোবাইল ডিভাইস সরানো হয়েছে`);
+    } catch (err) {
+      console.error('Could not remove mobile device:', err);
+      showToast('ডিভাইস সরানো যায়নি। আবার চেষ্টা করুন।');
+    } finally {
+      setBusyUid(null);
+    }
+  };
+
   const handleRevokeInvite = async (invite: StaffInviteRecord) => {
     if (!isOwner || !tenantId) return;
     try {
@@ -281,9 +316,11 @@ export function StaffBoardTabView({
 
   const renderStaffCard = (member: StaffMemberRecord) => {
     const presence = getEffectivePresence(member, nowTick);
+    const appStatus = getStaffMobileAppStatus(member, nowTick);
     const initials = getStaffInitials(member.name, member.email);
     const isMe = member.uid === user?.uid;
     const isBusy = busyUid === member.uid;
+    const isConfirmingDeviceRemoval = confirmRemoveDeviceUid === member.uid;
 
     return (
       <article
@@ -353,6 +390,105 @@ export function StaffBoardTabView({
               {member.active && member.ringGroup ? 'রিং গ্রুপে যুক্ত' : 'রিং গ্রুপের বাইরে'}
             </span>
           </span>
+        </div>
+
+        {member.role === 'staff' && member.permissions?.canExportCrm && (
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#0E6B5C] dark:text-[#7CEAD0]">
+            <Download className="h-3 w-3 shrink-0" strokeWidth={2} />
+            <span>কাস্টমার CSV এক্সপোর্ট অনুমতি চালু</span>
+          </div>
+        )}
+
+        {/* Mobile Staff App Status Row */}
+        <div className="flex flex-col gap-2 pt-2.5 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-medium text-[#355952] dark:text-[#B9CFC9] min-w-0">
+              <Smartphone
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  appStatus.installed
+                    ? appStatus.online
+                      ? 'text-[#2FBF71]'
+                      : 'text-[#E9A426]'
+                    : 'text-[#6A847D] dark:text-[#98B2AB]'
+                }`}
+                strokeWidth={2}
+              />
+              {appStatus.installed ? (
+                <span className="truncate">
+                  <strong className="font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                    {appStatus.online ? 'অ্যাপ অনলাইন' : 'অ্যাপ ইনস্টলড'}
+                  </strong>
+                  {' · '}
+                  <span>{appStatus.deviceModel}</span>
+                  {' · '}
+                  <span className="tabular-nums">{appStatus.lastSeenLabel}</span>
+                </span>
+              ) : (
+                <span className="text-[#6A847D] dark:text-[#98B2AB]">
+                  {appStatus.revoked ? 'অ্যাপ ডিভাইস সরানো হয়েছে' : 'মোবাইল অ্যাপ যুক্ত নয়'}
+                </span>
+              )}
+            </span>
+
+            {(isOwner || isMe) && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAppQrTarget({
+                      mode: 'member',
+                      name: member.name,
+                      email: member.email,
+                      extension: member.extension,
+                    })
+                  }
+                  aria-label="অ্যাপ QR দেখুন"
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer px-1.5 py-1"
+                >
+                  <QrCode className="h-3.5 w-3.5" strokeWidth={2} />
+                  <span>QR</span>
+                </button>
+
+                {isOwner && appStatus.installed && !isConfirmingDeviceRemoval && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => setConfirmRemoveDeviceUid(member.uid)}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#E4572E] hover:underline cursor-pointer px-1.5 py-1 disabled:opacity-50"
+                  >
+                    <Unlink className="h-3 w-3" strokeWidth={2} />
+                    <span>ডিভাইস সরান</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {isOwner && isConfirmingDeviceRemoval && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E4572E]/35 bg-[#E4572E]/10 px-3 py-2 text-[11px]">
+              <span className="text-[#B53714] dark:text-[#FFB09A] font-medium">
+                এই ফোন থেকে লগআউট করবেন?
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => setConfirmRemoveDeviceUid(null)}
+                  className="px-2 py-1 font-semibold text-[#355952] dark:text-[#B9CFC9] cursor-pointer"
+                >
+                  না
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void handleRemoveMobileDevice(member)}
+                  className="rounded-full bg-[#E4572E] text-[#FAF6F0] px-2.5 py-1 font-bold cursor-pointer disabled:opacity-55"
+                >
+                  সরান
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Owner Controls on Card (read-only hidden for staff) */}
@@ -427,6 +563,26 @@ export function StaffBoardTabView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() =>
+              setAppQrTarget(
+                isOwner
+                  ? { mode: 'team' }
+                  : {
+                      mode: 'member',
+                      name: userLink?.name || undefined,
+                      email: user?.email || undefined,
+                      extension: sortedStaff.find((s) => s.uid === user?.uid)?.extension,
+                    },
+              )
+            }
+            className="xona-btn-secondary px-4 py-2.5 text-xs sm:text-sm cursor-pointer"
+          >
+            <QrCode className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={2} />
+            <span>অ্যাপ লিংক / QR</span>
+          </button>
+
           {isOwner ? (
             <>
               <button
@@ -556,6 +712,23 @@ export function StaffBoardTabView({
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAppQrTarget({
+                          mode: 'invite',
+                          name: inv.name,
+                          email: inv.email,
+                          extension: inv.extension,
+                          inviteToken: inv.token,
+                        })
+                      }
+                      aria-label="অ্যাপ QR কোড"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#0E6B5C]/22 dark:border-[#FAF6F0]/18 text-[#0E6B5C] dark:text-[#E9A426] hover:border-[#E9A426] cursor-pointer"
+                    >
+                      <QrCode className="h-3.5 w-3.5" strokeWidth={2} />
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => void handleCopyInviteLink(inv.token)}
@@ -712,6 +885,14 @@ export function StaffBoardTabView({
         invites={invites}
         onClose={() => setEditingStaff(null)}
         onSaved={(msg) => showToast(msg)}
+      />
+
+      {/* MOBILE APP INVITE / QR MODAL */}
+      <StaffAppInviteModal
+        target={appQrTarget}
+        tenantId={tenantId}
+        businessName={tenant?.businessName || 'Xona'}
+        onClose={() => setAppQrTarget(null)}
       />
 
       {/* FLOATING BANGLA TOAST */}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle,
@@ -51,6 +52,18 @@ export interface CallStageProps {
   inOfficeHours?: boolean;
   fullScreen?: boolean;
   reserveCloseSpace?: boolean;
+  demoMode?: boolean;
+  maxCapSeconds?: number;
+  callerName?: string;
+  callerPhone?: string;
+  useCallerNameInGreeting?: boolean;
+  onCallEnded?: (summary: {
+    callId: string;
+    durationSeconds: number;
+    transcript: TranscriptEntry[];
+    phone?: string;
+    summary?: string;
+  }) => void;
   onClose?: () => void;
 }
 
@@ -85,6 +98,12 @@ export function CallStage({
   inOfficeHours,
   fullScreen = false,
   reserveCloseSpace = false,
+  demoMode = false,
+  maxCapSeconds,
+  callerName,
+  callerPhone,
+  useCallerNameInGreeting = false,
+  onCallEnded,
   onClose,
 }: CallStageProps) {
   const [phase, setPhase] = useState<StagePhase>('idle');
@@ -356,10 +375,15 @@ export function CallStage({
     handoffCallIdRef.current = null;
     handoffConnectedRef.current = false;
 
+    const sessionId = ctrl?.getSession()?.sessionId ?? '';
+    const finalTranscript = ctrl?.getTranscript() ?? transcript;
+
     controllerRef.current = null;
 
+    let finalDuration = elapsedSeconds;
     if (ctrl) {
       const { durationSeconds, response } = await ctrl.end();
+      finalDuration = durationSeconds;
       setEndDuration(durationSeconds);
       setEndResult(response);
     } else {
@@ -367,14 +391,30 @@ export function CallStage({
       setEndResult(null);
     }
 
+    const detectedPhone = callerPhone || extractPhoneFromTranscript(finalTranscript) || undefined;
+    const summaryText = buildSummaryFromTranscript(finalTranscript, activeBusinessName);
+    if (onCallEnded) {
+      onCallEnded({
+        callId: sessionId || `test_${Date.now()}`,
+        durationSeconds: finalDuration,
+        transcript: finalTranscript,
+        phone: detectedPhone,
+        summary: summaryText,
+      });
+    }
+
     setMuted(false);
     setPhase('ended');
     endingRef.current = false;
   }, [
+    activeBusinessName,
     callbackPhone,
+    callerPhone,
     cleanupHandoffRtcAndTimers,
     elapsedSeconds,
+    onCallEnded,
     submitCallbackTicket,
+    transcript,
     workerUrl,
   ]);
 
@@ -855,54 +895,71 @@ export function CallStage({
     setLevels({ customer: 0, ai: 0 });
     setPhase('requesting_mic');
 
-    const ctrl = new GeminiLiveCallController(workerUrl, widgetKey, {
-      onStatusChange: (next) => {
-        if (endingRef.current) return;
-        if (
-          phaseRef.current === 'handoff_connecting' ||
-          phaseRef.current === 'handoff_staff'
-        ) {
-          return;
-        }
-        setPhase(next);
+    const cleanCallerName = (callerName || '').trim();
+    const greetingInstruction =
+      useCallerNameInGreeting && cleanCallerName
+        ? `কল শুরু হয়েছে। কাস্টমারের পরিচিত নাম ${cleanCallerName}। সালাম দিয়ে তার নাম ধরে আন্তরিকভাবে কথা শুরু করুন।`
+        : undefined;
+
+    const ctrl = new GeminiLiveCallController(
+      workerUrl,
+      widgetKey,
+      {
+        onStatusChange: (next) => {
+          if (endingRef.current) return;
+          if (
+            phaseRef.current === 'handoff_connecting' ||
+            phaseRef.current === 'handoff_staff'
+          ) {
+            return;
+          }
+          setPhase(next);
+        },
+        onConnected: (session: WorkerSessionSuccess) => {
+          if (session.businessName) setActiveBusinessName(session.businessName);
+          if (session.botName) setActiveBotName(session.botName);
+          if (typeof session.inOfficeHours === 'boolean') {
+            setSessionOfficeHours(session.inOfficeHours);
+            sessionOfficeHoursRef.current = session.inOfficeHours;
+          } else if (session.officeClosed === true) {
+            setSessionOfficeHours(false);
+            sessionOfficeHoursRef.current = false;
+          }
+          const sessionMax =
+            typeof session.maxDurationSeconds === 'number' && session.maxDurationSeconds > 0
+              ? session.maxDurationSeconds
+              : 0;
+          const cap =
+            typeof maxCapSeconds === 'number' && maxCapSeconds > 0
+              ? Math.round(maxCapSeconds)
+              : 0;
+          const effectiveMax =
+            sessionMax > 0 && cap > 0 ? Math.min(sessionMax, cap) : cap || sessionMax;
+          setMaxDurationSeconds(effectiveMax);
+        },
+        onTranscriptUpdate: (entries) => {
+          setTranscript(entries);
+        },
+        onAudioLevels: (nextLevels) => {
+          setLevels(nextLevels);
+        },
+        onToolCall: (toolCall) => {
+          if (toolCall.name === 'request_human_handoff') {
+            void startHumanHandoff({ toolCall, manual: false });
+          }
+        },
+        onRemoteClose: () => {
+          if (
+            phaseRef.current === 'listening' ||
+            phaseRef.current === 'speaking' ||
+            phaseRef.current === 'handoff_connecting'
+          ) {
+            void finishCall();
+          }
+        },
       },
-      onConnected: (session: WorkerSessionSuccess) => {
-        if (session.businessName) setActiveBusinessName(session.businessName);
-        if (session.botName) setActiveBotName(session.botName);
-        if (typeof session.inOfficeHours === 'boolean') {
-          setSessionOfficeHours(session.inOfficeHours);
-          sessionOfficeHoursRef.current = session.inOfficeHours;
-        } else if (session.officeClosed === true) {
-          setSessionOfficeHours(false);
-          sessionOfficeHoursRef.current = false;
-        }
-        setMaxDurationSeconds(
-          typeof session.maxDurationSeconds === 'number' && session.maxDurationSeconds > 0
-            ? session.maxDurationSeconds
-            : 0,
-        );
-      },
-      onTranscriptUpdate: (entries) => {
-        setTranscript(entries);
-      },
-      onAudioLevels: (nextLevels) => {
-        setLevels(nextLevels);
-      },
-      onToolCall: (toolCall) => {
-        if (toolCall.name === 'request_human_handoff') {
-          void startHumanHandoff({ toolCall, manual: false });
-        }
-      },
-      onRemoteClose: () => {
-        if (
-          phaseRef.current === 'listening' ||
-          phaseRef.current === 'speaking' ||
-          phaseRef.current === 'handoff_connecting'
-        ) {
-          void finishCall();
-        }
-      },
-    });
+      greetingInstruction ? { greetingInstruction } : undefined,
+    );
 
     controllerRef.current = ctrl;
 
@@ -1053,7 +1110,13 @@ export function CallStage({
               ? `${connectedStaffName || 'স্টাফ'} · সরাসরি ভয়েস কল`
               : isHandoffConnecting
                 ? 'স্টাফকে রিং করা হচ্ছে…'
-                : activeBotName || 'AI সহকারী'}
+                : demoMode
+                  ? `${activeBotName || 'AI সহকারী'} · লাইভ ডেমো${
+                      maxCapSeconds && maxCapSeconds > 0
+                        ? ` (সর্বোচ্চ ${toBanglaNumber(Math.max(1, Math.round(maxCapSeconds / 60)))} মিনিট)`
+                        : ''
+                    }`
+                  : activeBotName || 'AI সহকারী'}
           </p>
         </div>
 
@@ -1184,10 +1247,24 @@ export function CallStage({
             </div>
 
             <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              {demoMode && (
+                <Link
+                  to="/signup"
+                  onClick={() => onClose?.()}
+                  className="xona-btn-primary px-6 py-3 text-sm"
+                >
+                  <span>ফ্রি অ্যাকাউন্ট খুলুন</span>
+                </Link>
+              )}
+
               <button
                 type="button"
                 onClick={handleResetToIdle}
-                className="xona-btn-primary px-6 py-3 text-sm cursor-pointer"
+                className={
+                  demoMode
+                    ? 'xona-btn-secondary px-5 py-3 text-sm cursor-pointer !text-[#FAF6F0] !border-[#FAF6F0]/30'
+                    : 'xona-btn-primary px-6 py-3 text-sm cursor-pointer'
+                }
               >
                 <Phone className="h-4 w-4" strokeWidth={2} />
                 <span>{mode === 'tenant-test' ? 'আবার টেস্ট কল করুন' : 'আবার কল করুন'}</span>

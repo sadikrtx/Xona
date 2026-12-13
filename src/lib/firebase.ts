@@ -1,10 +1,12 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { doc, getDocFromServer, initializeFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app);
+export const db = initializeFirestore(app, {
+  experimentalAutoDetectLongPolling: true,
+});
 export const auth = getAuth(app);
 
 export enum OperationType {
@@ -64,7 +66,9 @@ async function testConnection() {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+      console.warn(
+        `Firestore connection unavailable for project "${firebaseConfig.projectId}". Verify Cloud Firestore API is enabled, the (default) database exists, and API key restrictions allow firestore.googleapis.com.`,
+      );
     }
   }
 }
@@ -76,6 +80,15 @@ export function translateAuthError(error: unknown): string {
     typeof error === 'object' && error !== null && 'code' in error
       ? String((error as { code?: string }).code)
       : '';
+  const message = error instanceof Error ? error.message.toLowerCase() : '';
+
+  if (
+    code === 'unavailable' ||
+    message.includes('the client is offline') ||
+    message.includes('permission denied on the service')
+  ) {
+    return `Firestore সার্ভারে সংযোগ করা যাচ্ছে না (${firebaseConfig.projectId})। Firebase Console থেকে Firestore Database (default) তৈরি ও Cloud Firestore API চালু আছে কিনা নিশ্চিত করুন।`;
+  }
 
   switch (code) {
     case 'auth/invalid-credential':
@@ -86,7 +99,10 @@ export function translateAuthError(error: unknown): string {
     case 'auth/email-already-in-use':
       return 'এই ইমেইল দিয়ে আগেই একটি অ্যাকাউন্ট খোলা হয়েছে।';
     case 'auth/invalid-email':
+    case 'auth/invalid-recipient-email':
       return 'সঠিক ইমেইল ঠিকানা লিখুন।';
+    case 'auth/missing-email':
+      return 'আপনার ইমেইল ঠিকানা লিখুন।';
     case 'auth/weak-password':
       return 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।';
     case 'auth/too-many-requests':
@@ -98,6 +114,6 @@ export function translateAuthError(error: unknown): string {
     case 'auth/operation-not-allowed':
       return 'ইমেইল ও পাসওয়ার্ড লগইন এখনও সক্রিয় করা হয়নি। Firebase Console থেকে Email/Password সাইন-ইন চালু করুন।';
     default:
-      return 'লগইন বা রেজিস্ট্রেশন সম্পন্ন করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।';
+      return 'অনুরোধটি সম্পন্ন করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।';
   }
 }

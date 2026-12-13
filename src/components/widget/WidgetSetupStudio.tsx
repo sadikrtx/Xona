@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
+import QRCode from 'qrcode';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -7,6 +8,7 @@ import {
   Check,
   Code2,
   Copy,
+  Download,
   Globe,
   Headphones,
   KeyRound,
@@ -14,8 +16,10 @@ import {
   Palette,
   Phone,
   Plus,
+  QrCode,
   RefreshCw,
   Save,
+  SearchCheck,
   ShieldCheck,
   Smartphone,
   Sparkles,
@@ -32,13 +36,18 @@ import {
   maskWidgetKey,
   normalizeWidgetSettings,
 } from '../../lib/publicWidgetSync';
+import { evaluateSimGatewayStatus } from '../../lib/simGatewayUtils';
 import type {
+  SimGatewayLinkRecord,
+  SimGatewayPointerRecord,
   SipSettingsRecord,
   TenantRecord,
   WidgetColorOption,
   WidgetPositionOption,
 } from '../../types/xona';
 import { CallStage } from '../call/CallStage';
+import { SelfServiceSetupWizard } from './SelfServiceSetupWizard';
+import { SimGatewayStudio } from './SimGatewayStudio';
 import { Sip096SetupStudio } from './Sip096SetupStudio';
 
 interface WidgetSetupStudioProps {
@@ -46,6 +55,9 @@ interface WidgetSetupStudioProps {
   initialOpenStudio?: boolean;
   sipSettings?: SipSettingsRecord | null;
   loadingSip?: boolean;
+  simGatewayPointer?: SimGatewayPointerRecord | null;
+  simGatewayLink?: SimGatewayLinkRecord | null;
+  loadingSimGateway?: boolean;
 }
 
 const COLOR_OPTIONS: {
@@ -87,9 +99,12 @@ export function WidgetSetupStudio({
   initialOpenStudio = false,
   sipSettings = null,
   loadingSip = false,
+  simGatewayPointer = null,
+  simGatewayLink = null,
+  loadingSimGateway = false,
 }: WidgetSetupStudioProps) {
   const { workerUrl, siteName } = useSiteSettings();
-  const [channelView, setChannelView] = useState<'list' | 'widget' | 'sip096'>(
+  const [channelView, setChannelView] = useState<'list' | 'widget' | 'sip096' | 'sim'>(
     initialOpenStudio ? 'widget' : 'list',
   );
 
@@ -123,6 +138,24 @@ export function WidgetSetupStudio({
 
   // Live preview test call modal
   const [previewCallOpen, setPreviewCallOpen] = useState(false);
+
+  // Platform guide tab + Install checker + QR Code state
+  const [installPlatform, setInstallPlatform] = useState<'html' | 'wordpress' | 'shopify'>('html');
+  const [checkUrlInput, setCheckUrlInput] = useState('');
+  const [checkingInstall, setCheckingInstall] = useState(false);
+  const [installCheckResult, setInstallCheckResult] = useState<{
+    ok: boolean;
+    detected?: boolean;
+    keyMatchesExpected?: boolean;
+    foundKeys?: string[];
+    hasWidgetScript?: boolean;
+    hasWidgetIframeLink?: boolean;
+    finalUrl?: string;
+    httpStatus?: number;
+    message?: string;
+    error?: string;
+  } | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
 
   // Feedback
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -356,6 +389,7 @@ export function WidgetSetupStudio({
   const embedCode = savedWidgetKey
     ? `<script src="${appOrigin}/widget.js" data-xona-key="${savedWidgetKey}" async></script>`
     : '';
+  const widgetDirectUrl = savedWidgetKey ? `${appOrigin}/widget?key=${savedWidgetKey}` : '';
 
   const activeColorMeta =
     COLOR_OPTIONS.find((opt) => opt.id === color) ?? COLOR_OPTIONS[0];
@@ -363,7 +397,140 @@ export function WidgetSetupStudio({
   const businessName = tenant?.businessName || 'আপনার ব্যবসা';
   const botName = tenant?.aiSettings?.botName || `${siteName} সহকারী`;
 
-  /* VIEW 1: Three Channel Option Cards (উইজেট active + 096 IPTSP Studio + SIM coming soon) */
+  useEffect(() => {
+    if (!checkUrlInput && savedOrigins.length > 0) {
+      setCheckUrlInput(savedOrigins[0]);
+    }
+  }, [savedOrigins, checkUrlInput]);
+
+  useEffect(() => {
+    if (!widgetDirectUrl) {
+      setQrDataUrl('');
+      return;
+    }
+    let active = true;
+    QRCode.toDataURL(widgetDirectUrl, {
+      width: 320,
+      margin: 2,
+      color: { dark: '#06231E', light: '#FAF6F0' },
+    })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [widgetDirectUrl]);
+
+  const handleRunInstallCheck = async (overrideUrl?: string, expectedOverride?: string) => {
+    const targetUrl = (overrideUrl ?? checkUrlInput).trim();
+    if (!targetUrl) {
+      setInstallCheckResult({
+        ok: false,
+        error: 'যাচাই করতে আপনার ওয়েবসাইটের পূর্ণ https:// ঠিকানা দিন।',
+      });
+      return;
+    }
+
+    setCheckingInstall(true);
+    setInstallCheckResult(null);
+    try {
+      const response = await fetch('/api/check-widget', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: targetUrl,
+          expectedWidgetKey: expectedOverride ?? savedWidgetKey,
+        }),
+      });
+      const data = (await response.json()) as {
+        ok: boolean;
+        detected?: boolean;
+        keyMatchesExpected?: boolean;
+        foundKeys?: string[];
+        hasWidgetScript?: boolean;
+        hasWidgetIframeLink?: boolean;
+        finalUrl?: string;
+        httpStatus?: number;
+        message?: string;
+        error?: string;
+      };
+      setInstallCheckResult(data);
+    } catch {
+      setInstallCheckResult({
+        ok: false,
+        error: 'ইনস্টল চেকার সার্ভারে সংযোগ করা যায়নি। কিছুক্ষণ পর আবার চেষ্টা করুন।',
+      });
+    } finally {
+      setCheckingInstall(false);
+    }
+  };
+
+  const handleDownloadQrPng = () => {
+    if (!qrDataUrl) return;
+    const link = document.createElement('a');
+    link.href = qrDataUrl;
+    link.download = `xona-call-qr-${savedWidgetKey || 'widget'}.png`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    showToast('QR কোড ডাউনলোড হয়েছে');
+  };
+
+  const handleDownloadCounterCardPng = () => {
+    if (!qrDataUrl) return;
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 720;
+      canvas.height = 920;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      ctx.fillStyle = '#06231E';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.strokeStyle = '#E9A426';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(28, 28, canvas.width - 56, canvas.height - 56);
+
+      ctx.fillStyle = '#E9A426';
+      ctx.font = 'bold 28px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(siteName, canvas.width / 2, 98);
+
+      ctx.fillStyle = '#FAF6F0';
+      ctx.font = 'bold 34px sans-serif';
+      ctx.fillText(businessName.slice(0, 30), canvas.width / 2, 162);
+
+      ctx.fillStyle = '#FAF6F0';
+      ctx.fillRect(160, 215, 400, 400);
+      ctx.drawImage(img, 180, 235, 360, 360);
+
+      ctx.fillStyle = '#FAF6F0';
+      ctx.font = 'bold 26px sans-serif';
+      ctx.fillText('স্ক্যান করে সরাসরি কথা বলুন', canvas.width / 2, 685);
+
+      ctx.fillStyle = '#B9CFC9';
+      ctx.font = '20px sans-serif';
+      ctx.fillText('ফোনের ক্যামেরা দিয়ে QR স্ক্যান করলেই কল শুরু হবে', canvas.width / 2, 735);
+
+      const cardUrl = canvas.toDataURL('image/png');
+      const link = document.createElement('a');
+      link.href = cardUrl;
+      link.download = `xona-counter-card-${savedWidgetKey || 'qr'}.png`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      showToast('কাউন্টার কার্ড PNG ডাউনলোড হয়েছে');
+    };
+    img.src = qrDataUrl;
+  };
+
+  /* VIEW 1: Three Channel Option Cards (উইজেট active + 096 IPTSP Studio + নিজের SIM Gateway Studio) */
   if (channelView === 'sip096') {
     return (
       <Sip096SetupStudio
@@ -375,10 +542,27 @@ export function WidgetSetupStudio({
     );
   }
 
+  if (channelView === 'sim') {
+    return (
+      <SimGatewayStudio
+        tenant={tenant}
+        simGatewayPointer={simGatewayPointer}
+        simGatewayLink={simGatewayLink}
+        loadingSimGateway={loadingSimGateway}
+        onBack={() => setChannelView('list')}
+        onOpenSip096={() => setChannelView('sip096')}
+      />
+    );
+  }
+
   if (channelView === 'list') {
     const websiteReady = Boolean(savedWidgetKey && savedOrigins.length > 0);
     const sipConfigured = Boolean(sipSettings?.sipNumber?.trim() && sipSettings?.wssUrl?.trim());
     const sipSavedWithoutWss = Boolean(sipSettings?.sipNumber?.trim() && !sipSettings?.wssUrl?.trim());
+    const simStatus = evaluateSimGatewayStatus(simGatewayLink);
+    const simPaired = Boolean(
+      simGatewayPointer?.status === 'active' && simGatewayLink?.status === 'active',
+    );
 
     return (
       <section className="space-y-8">
@@ -391,9 +575,18 @@ export function WidgetSetupStudio({
             কল চ্যানেল ও নাম্বার সেটআপ
           </h1>
           <p className="mt-2 text-sm sm:text-base text-[#355952] dark:text-[#B9CFC9]">
-            ওয়েবসাইট কল উইজেট এবং আপনার নিজের 096 IPTSP নাম্বার এখনই সংযুক্ত করতে পারবেন; SIM নাম্বার পরের ধাপে যুক্ত হবে।
+            ওয়েবসাইট কল উইজেট, 096 IPTSP নাম্বার এবং আপনার নিজের SIM গেটওয়ে এখান থেকে যুক্ত ও পরিচালনা করুন।
           </p>
         </div>
+
+        <SelfServiceSetupWizard
+          tenant={tenant}
+          sipSettings={sipSettings}
+          simPaired={simPaired}
+          onOpenWidget={() => setChannelView('widget')}
+          onOpenSip096={() => setChannelView('sip096')}
+          onOpenSim={() => setChannelView('sim')}
+        />
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
           {/* Card 1: ওয়েবসাইট কল উইজেট (LIVE & INTERACTIVE) */}
@@ -482,30 +675,45 @@ export function WidgetSetupStudio({
             </div>
           </button>
 
-          {/* Card 3: ব্যবসায়িক SIM সংযোগ (Designed শীঘ্রই) */}
-          <div className="xona-glass p-6 sm:p-7 flex flex-col justify-between min-h-[260px] border-[#0E6B5C]/25 dark:border-[#FAF6F0]/12 opacity-90">
+          {/* Card 3: নিজের SIM গেটওয়ে (LIVE & INTERACTIVE) */}
+          <button
+            type="button"
+            onClick={() => setChannelView('sim')}
+            className="text-left xona-glass-elevated xona-card-lift p-6 sm:p-7 flex flex-col justify-between min-h-[260px] cursor-pointer group"
+          >
             <div>
               <div className="flex items-center justify-between gap-2">
-                <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#0E6B5C]/35 dark:text-[#E9A426]">
-                  <Smartphone className="h-5 w-5" strokeWidth={1.8} />
+                <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0E6B5C]/14 text-[#0E6B5C] dark:bg-[#0E6B5C]/40 dark:text-[#E9A426]">
+                  <Smartphone className="h-5 w-5" strokeWidth={1.9} />
                 </div>
-                <span className="font-wordmark text-lg font-extrabold tracking-tight text-[#0E6B5C]/65 dark:text-[#E9A426]/80">
-                  SIM
-                </span>
+                {simPaired ? (
+                  <span className={`inline-flex items-center gap-1.5 text-xs font-semibold ${simStatus.textClass}`}>
+                    <span className={`h-2 w-2 rounded-full ${simStatus.dotClass}`} />
+                    <span>{simStatus.label}</span>
+                  </span>
+                ) : (
+                  <span className="font-wordmark text-lg font-extrabold tracking-tight text-[#0E6B5C] dark:text-[#E9A426]">
+                    SIM
+                  </span>
+                )}
               </div>
               <h2 className="mt-6 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                ব্যবসায়িক SIM সংযোগ
+                নিজের SIM
               </h2>
               <p className="mt-2.5 text-sm leading-relaxed text-[#355952] dark:text-[#B9CFC9]">
-                আপনার পরিচিত মোবাইল নাম্বার ব্যবহার করেই ইনকামিং ও আউটগোয়িং অর্ডার কল পরিচালনা করুন।
+                {simPaired
+                  ? `${simGatewayLink?.deviceModel || 'Android ফোন'}${simGatewayLink?.simNumber ? ` · ${simGatewayLink.simNumber}` : ''} — প্যানেল থেকে অটো-ডায়াল ও মিসড কল সিঙ্ক।`
+                  : 'নিজের Android ফোনের SIM যুক্ত করে প্যানেল থেকে ক্লিক-টু-কল ও মিসড কল কলব্যাক টিকেট চালু করুন (মানুষ ফোনে কথা বলবে)।'}
               </p>
             </div>
-            <div className="mt-6 pt-4 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
-              <span className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                শীঘ্রই
-              </span>
+            <div className="mt-6 pt-4 border-t border-[#E9A426]/25 flex items-center justify-between text-sm font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+              <span>{simPaired ? 'SIM গেটওয়ে দেখুন' : 'ফোন পেয়ার করুন'}</span>
+              <ArrowUpRight
+                className="h-4 w-4 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+                strokeWidth={2.2}
+              />
             </div>
-          </div>
+          </button>
         </div>
       </section>
     );
@@ -889,6 +1097,268 @@ export function WidgetSetupStudio({
               </div>
             )}
           </section>
+
+          {/* BLOCK 5: WORDPRESS / SHOPIFY / CUSTOM SITE INSTALL GUIDES */}
+          {savedWidgetKey && (
+            <section className="xona-glass p-6 space-y-4">
+              <div>
+                <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  প্ল্যাটফর্ম অনুযায়ী ইনস্টল নির্দেশিকা
+                </h2>
+                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                  আপনার ওয়েবসাইট যে প্রযুক্তিতে তৈরি, সেটি বেছে নিয়ে নির্দেশিকা অনুসরণ করুন।
+                </p>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {[
+                  { id: 'html' as const, label: 'Custom HTML' },
+                  { id: 'wordpress' as const, label: 'WordPress' },
+                  { id: 'shopify' as const, label: 'Shopify' },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setInstallPlatform(tab.id)}
+                    className={`rounded-full px-4 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                      installPlatform === tab.id
+                        ? 'bg-[#E9A426] text-[#06231E]'
+                        : 'border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/16 text-[#355952] dark:text-[#B9CFC9]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {installPlatform === 'html' && (
+                <div className="space-y-2.5 text-xs sm:text-sm text-[#355952] dark:text-[#B9CFC9]">
+                  <ol className="list-decimal list-inside space-y-1.5">
+                    <li>আপনার ওয়েবসাইটের মূল টেমপ্লেট বা HTML ফাইলের <code className="font-mono">&lt;/body&gt;</code> ট্যাগের ঠিক আগে উপরের কোডটি বসান।</li>
+                    <li>সেভ ও পাবলিশ করার পর নিচের “ইনস্টল চেকার” দিয়ে যাচাই করুন।</li>
+                  </ol>
+                </div>
+              )}
+
+              {installPlatform === 'wordpress' && (
+                <div className="space-y-3 text-xs sm:text-sm text-[#355952] dark:text-[#B9CFC9]">
+                  <ol className="list-decimal list-inside space-y-1.5">
+                    <li>WordPress Admin থেকে <strong>Plugins → Add New</strong>-এ গিয়ে <strong>WPCode (Insert Headers and Footers)</strong> ইনস্টল করুন।</li>
+                    <li><strong>Code Snippets → Header &amp; Footer → Footer</strong> বক্সে নিচের কোডটি পেস্ট করে <strong>Save Changes</strong> দিন।</li>
+                    <li>যদি WooCommerce ক্যাশ প্লাগইন থাকে, একবার Cache Clear করে নিচের চেকার দিয়ে যাচাই করুন।</li>
+                  </ol>
+                  <pre className="rounded-xl border border-[#FAF6F0]/12 bg-[#06231E] text-[#FAF6F0] p-3 text-xs font-mono overflow-x-auto select-all whitespace-pre-wrap break-all">
+                    <code>{embedCode}</code>
+                  </pre>
+                  <button
+                    type="button"
+                    onClick={() => void copyText(embedCode, 'embed')}
+                    className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
+                  >
+                    <Copy className="h-3.5 w-3.5" strokeWidth={1.9} />
+                    <span>WordPress Footer কোড কপি করুন</span>
+                  </button>
+                </div>
+              )}
+
+              {installPlatform === 'shopify' && (
+                <div className="space-y-3 text-xs sm:text-sm text-[#355952] dark:text-[#B9CFC9]">
+                  <ol className="list-decimal list-inside space-y-1.5">
+                    <li>Shopify Admin থেকে <strong>Online Store → Themes → ... → Edit code</strong> খুলুন।</li>
+                    <li>বাম তালিকা থেকে <strong>layout/theme.liquid</strong> ফাইল খুলুন এবং <code className="font-mono">&lt;/body&gt;</code> ট্যাগের ঠিক উপরে কোডটি বসিয়ে <strong>Save</strong> করুন।</li>
+                  </ol>
+                  <pre className="rounded-xl border border-[#FAF6F0]/12 bg-[#06231E] text-[#FAF6F0] p-3 text-xs font-mono overflow-x-auto select-all whitespace-pre-wrap break-all">
+                    <code>{embedCode}</code>
+                  </pre>
+                  <button
+                    type="button"
+                    onClick={() => void copyText(embedCode, 'embed')}
+                    className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
+                  >
+                    <Copy className="h-3.5 w-3.5" strokeWidth={1.9} />
+                    <span>Shopify theme.liquid কোড কপি করুন</span>
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* BLOCK 6: LIVE WEBSITE INSTALL CHECKER */}
+          <section className="xona-glass p-6 space-y-4">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#0E6B5C]/35 dark:text-[#E9A426]">
+                <SearchCheck className="h-5 w-5" strokeWidth={1.8} />
+              </div>
+              <div>
+                <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  ওয়েবসাইট ইনস্টল চেকার
+                </h2>
+                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                  আপনার ওয়েবসাইটের URL দিলে সার্ভার সরাসরি পেজটি পড়ে উইজেট স্ক্রিপ্ট শনাক্ত করবে।
+                </p>
+              </div>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleRunInstallCheck();
+              }}
+              className="flex flex-col sm:flex-row gap-2.5"
+            >
+              <input
+                type="text"
+                value={checkUrlInput}
+                onChange={(e) => setCheckUrlInput(e.target.value)}
+                placeholder="https://yourwebsite.com"
+                className="xona-input font-mono text-sm flex-1"
+              />
+              <button
+                type="submit"
+                disabled={checkingInstall}
+                className="xona-btn-primary px-5 py-2.5 text-sm cursor-pointer shrink-0"
+              >
+                {checkingInstall ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                    <span>যাচাই হচ্ছে...</span>
+                  </>
+                ) : (
+                  <>
+                    <SearchCheck className="h-4 w-4" strokeWidth={2} />
+                    <span>যাচাই করুন</span>
+                  </>
+                )}
+              </button>
+            </form>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <button
+                type="button"
+                disabled={checkingInstall}
+                onClick={() => {
+                  setCheckUrlInput('/widget-test.html');
+                  void handleRunInstallCheck('/widget-test.html', 'xona_demo_install_test_key_01');
+                }}
+                className="font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+              >
+                লোকাল টেস্ট পেজ (/widget-test.html) দিয়ে চেকার পরীক্ষা করুন
+              </button>
+            </div>
+
+            {installCheckResult && (
+              <div
+                role="status"
+                className={`rounded-2xl border p-4 text-xs sm:text-sm space-y-1.5 ${
+                  installCheckResult.ok && installCheckResult.detected && installCheckResult.keyMatchesExpected
+                    ? 'border-[#2FBF71]/40 bg-[#2FBF71]/12 text-[#177442] dark:text-[#7CE8AB]'
+                    : installCheckResult.ok && installCheckResult.detected
+                      ? 'border-[#E9A426]/45 bg-[#E9A426]/12 text-[#704A03] dark:text-[#FBE2A8]'
+                      : 'border-[#E4572E]/40 bg-[#E4572E]/10 text-[#B53714] dark:text-[#FFB09A]'
+                }`}
+              >
+                {installCheckResult.ok && installCheckResult.detected ? (
+                  <>
+                    <p className="font-bold">
+                      {installCheckResult.keyMatchesExpected
+                        ? 'চমৎকার! আপনার ওয়েবসাইটে উইজেট স্ক্রিপ্ট সঠিকভাবে শনাক্ত হয়েছে।'
+                        : 'উইজেট স্ক্রিপ্ট পাওয়া গেছে, তবে আপনার বর্তমান উইজেট Key-র সাথে মেলেনি।'}
+                    </p>
+                    {Array.isArray(installCheckResult.foundKeys) && installCheckResult.foundKeys.length > 0 && (
+                      <p className="font-mono text-xs opacity-90">
+                        শনাক্তকৃত Key: {installCheckResult.foundKeys.join(', ')}
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <p className="font-bold">
+                      {installCheckResult.message ||
+                        installCheckResult.error ||
+                        'এই পেজে এখনো Xona উইজেট স্ক্রিপ্ট বা লিংক শনাক্ত করা যায়নি।'}
+                    </p>
+                    {!installCheckResult.message && !installCheckResult.error && (
+                      <p className="opacity-90">
+                        নিশ্চিত করুন কোডটি &lt;/body&gt;-এর আগে বসানো হয়েছে এবং ক্যাশ পরিষ্কার করে আবার চেষ্টা করুন।
+                      </p>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* BLOCK 7: FACEBOOK / COUNTER QR CODE CARD */}
+          {savedWidgetKey && (
+            <section className="xona-glass p-6 space-y-4">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#E9A426]/16 text-[#9B660A] dark:text-[#E9A426]">
+                  <QrCode className="h-5 w-5" strokeWidth={1.8} />
+                </div>
+                <div>
+                  <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    Facebook পেজ লিংক ও QR কোড
+                  </h2>
+                  <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                    ওয়েবসাইট না থাকলেও Facebook পেজে এই লিংক দিন বা দোকানের কাউন্টারে QR বসান।
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-center gap-5">
+                <div className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/15 bg-[#FAF6F0] p-3 shrink-0">
+                  {qrDataUrl ? (
+                    <img
+                      src={qrDataUrl}
+                      alt={`${businessName} কল QR কোড`}
+                      className="h-36 w-36 object-contain"
+                    />
+                  ) : (
+                    <div className="h-36 w-36 flex items-center justify-center text-xs text-[#4C7169]">
+                      QR তৈরি হচ্ছে...
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex-1 w-full space-y-3">
+                  <div className="rounded-xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/70 px-3.5 py-2.5 text-xs font-mono break-all text-[#06231E] dark:text-[#E9A426]">
+                    {widgetDirectUrl}
+                  </div>
+
+                  <div className="flex flex-wrap gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => void copyText(widgetDirectUrl, 'key')}
+                      className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
+                    >
+                      <Copy className="h-3.5 w-3.5" strokeWidth={1.9} />
+                      <span>ডাইরেক্ট লিংক কপি</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!qrDataUrl}
+                      onClick={handleDownloadQrPng}
+                      className="xona-btn-primary px-4 py-2 text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      <Download className="h-3.5 w-3.5" strokeWidth={2} />
+                      <span>QR PNG ডাউনলোড</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!qrDataUrl}
+                      onClick={handleDownloadCounterCardPng}
+                      className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      <Download className="h-3.5 w-3.5" strokeWidth={1.9} />
+                      <span>কাউন্টার পোস্টার কার্ড</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
         </div>
 
         {/* RIGHT COLUMN: LIVE PHONE PREVIEW STUDIO */}

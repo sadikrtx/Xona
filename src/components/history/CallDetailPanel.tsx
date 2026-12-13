@@ -15,6 +15,7 @@ import {
   Phone,
   PhoneCall,
   Play,
+  ShieldCheck,
   Sparkles,
   Trash2,
   User,
@@ -31,7 +32,19 @@ import {
   parseTranscriptLines,
   sanitizeTelHref,
 } from '../../lib/callHistoryUtils';
-import type { TenantCallRecord } from '../../types/xona';
+import {
+  formatBanglaDateTime,
+  type SupervisorActionType,
+  type SupervisorLogRecord,
+  type TenantCallRecord,
+} from '../../types/xona';
+
+const SUPERVISOR_ACTION_LABELS: Record<SupervisorActionType, string> = {
+  listen: 'নীরবে শ্রবণ',
+  whisper: 'স্টাফকে ফিসফিস',
+  takeover: 'কল টেকওভার',
+  end: 'কল সমাপ্ত',
+};
 
 interface CallDetailPanelProps {
   call: TenantCallRecord | null;
@@ -40,6 +53,7 @@ interface CallDetailPanelProps {
   readOnly?: boolean;
   deleting?: boolean;
   canDialInApp?: boolean;
+  supervisorLogs?: SupervisorLogRecord[];
   onDialInApp?: (phone: string, customerName?: string | null) => void;
   onClose: () => void;
   onTeachQuestion?: (question: string) => void;
@@ -154,6 +168,7 @@ export function CallDetailPanel({
   readOnly = false,
   deleting = false,
   canDialInApp = false,
+  supervisorLogs = [],
   onDialInApp,
   onClose,
   onTeachQuestion,
@@ -515,6 +530,33 @@ export function CallDetailPanel({
             </div>
           )}
         </section>
+
+        {/* Supervisor Actions Audit Log */}
+        {supervisorLogs.length > 0 && (
+          <section className="space-y-2.5">
+            <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+              <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.9} />
+              <span>সুপারভাইজার অ্যাকশন লগ ({supervisorLogs.length})</span>
+            </h3>
+            <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/60 divide-y divide-[#0E6B5C]/10 dark:divide-[#FAF6F0]/10">
+              {supervisorLogs.map((log) => (
+                <div key={log.id} className="px-3.5 py-2.5 space-y-0.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+                      {SUPERVISOR_ACTION_LABELS[log.action]}
+                    </span>
+                    <span className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] tabular-nums">
+                      {log.actorName} · {formatBanglaDateTime(log.createdAt)}
+                    </span>
+                  </div>
+                  {log.note && (
+                    <p className="text-[#274640] dark:text-[#FAF6F0] leading-snug">{log.note}</p>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* Owner-Only Delete Action */}
         {!readOnly && onDeleteCall && (

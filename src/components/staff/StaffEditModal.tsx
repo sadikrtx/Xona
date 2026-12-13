@@ -25,6 +25,7 @@ export function StaffEditModal({
 }: StaffEditModalProps) {
   const [name, setName] = useState('');
   const [extensionText, setExtensionText] = useState('');
+  const [canExportCrm, setCanExportCrm] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -32,6 +33,7 @@ export function StaffEditModal({
     if (staff) {
       setName(staff.name || '');
       setExtensionText(String(staff.extension ?? 100));
+      setCanExportCrm(Boolean(staff.permissions?.canExportCrm));
       setError(null);
       setSaving(false);
     }
@@ -65,6 +67,9 @@ export function StaffEditModal({
       await updateDoc(doc(db, 'tenants', tenantId, 'staff', staff.uid), {
         name: cleanName.slice(0, 100),
         extension: extResult.value,
+        permissions: {
+          canExportCrm: staff.role === 'owner' ? true : canExportCrm,
+        },
       });
       onSaved(`${cleanName}-এর তথ্য আপডেট হয়েছে`);
       onClose();
@@ -151,6 +156,25 @@ export function StaffEditModal({
                   />
                 </div>
               </div>
+
+              {staff.role === 'staff' && (
+                <label className="flex items-start gap-2.5 rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 px-3.5 py-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={canExportCrm}
+                    onChange={(e) => setCanExportCrm(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded accent-[#0E6B5C] shrink-0"
+                  />
+                  <div className="space-y-0.5">
+                    <span className="block text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                      কাস্টমার CSV এক্সপোর্ট অনুমতি
+                    </span>
+                    <span className="block text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                      চালু থাকলে এই স্টাফ কাস্টমার ট্যাব থেকে CSV ডাউনলোড করতে পারবেন (সব এক্সপোর্ট অডিট লগে থাকবে)।
+                    </span>
+                  </div>
+                </label>
+              )}
 
               {error && (
                 <div

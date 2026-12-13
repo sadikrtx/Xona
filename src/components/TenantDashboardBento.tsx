@@ -170,7 +170,43 @@ export function TenantDashboardBento({
   const websiteDone = tenant?.setup?.websiteConnected === true;
   const knowledgeDone = tenant?.setup?.knowledgeAdded === true;
   const numberDone = tenant?.setup?.numberConfigured === true;
-  const completedSteps = [websiteDone, knowledgeDone, numberDone].filter(Boolean).length;
+  const channelLiveDone = websiteDone || numberDone;
+  const staffInvitedDone = totalStaffCount > 1;
+  const firstCallDone = totalCalls > 0;
+
+  const checklistRows = [
+    {
+      id: 'knowledge',
+      label: 'জ্ঞান যোগ করুন',
+      done: knowledgeDone,
+      target: 'knowledge' as TenantTabId,
+      icon: BookOpen,
+    },
+    {
+      id: 'channel',
+      label: 'উইজেট বা নাম্বার লাইভ করুন',
+      done: channelLiveDone,
+      target: 'numbers' as TenantTabId,
+      icon: Globe,
+    },
+    {
+      id: 'staff',
+      label: 'স্টাফ আমন্ত্রণ জানান',
+      done: staffInvitedDone,
+      target: 'staff' as TenantTabId,
+      icon: Users,
+    },
+    {
+      id: 'first-call',
+      label: 'প্রথম কল সম্পন্ন করুন',
+      done: firstCallDone,
+      target: 'live-calls' as TenantTabId,
+      icon: Phone,
+    },
+  ];
+
+  const completedSteps = checklistRows.filter((item) => item.done).length;
+  const nextIncompleteStep = checklistRows.find((item) => !item.done) ?? null;
 
   const todayFormatted = formatTodayBanglaWithWeekday();
   const statusLine = getHonestSetupStatus(
@@ -195,31 +231,7 @@ export function TenantDashboardBento({
   // Setup checklist progress ring math (r = 22 -> circumference ≈ 138.23)
   const checkRadius = 22;
   const checkCircumference = 2 * Math.PI * checkRadius;
-  const checkDashOffset = checkCircumference * (1 - completedSteps / 3);
-
-  const checklistRows = [
-    {
-      id: 'website',
-      label: 'ওয়েবসাইট জুড়ুন',
-      done: websiteDone,
-      target: 'numbers' as TenantTabId,
-      icon: Globe,
-    },
-    {
-      id: 'knowledge',
-      label: 'জ্ঞান যোগ করুন',
-      done: knowledgeDone,
-      target: 'knowledge' as TenantTabId,
-      icon: BookOpen,
-    },
-    {
-      id: 'number',
-      label: 'নাম্বার সেট করুন',
-      done: numberDone,
-      target: 'numbers' as TenantTabId,
-      icon: Phone,
-    },
-  ];
+  const checkDashOffset = checkCircumference * (1 - completedSteps / checklistRows.length);
 
   return (
     <div className="space-y-5 sm:space-y-6">
@@ -388,7 +400,7 @@ export function TenantDashboardBento({
           <div className="flex items-center justify-between gap-3 pb-4 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
             <div>
               <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                ৩ ধাপ
+                ৪ ধাপ
               </p>
               <h2 className="mt-0.5 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
                 সেটআপ চেকলিস্ট
@@ -422,7 +434,7 @@ export function TenantDashboardBento({
                 )}
               </svg>
               <span className="absolute text-xs font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
-                {toBanglaNumber(completedSteps)}/৩
+                {toBanglaNumber(completedSteps)}/{toBanglaNumber(checklistRows.length)}
               </span>
             </div>
           </div>
@@ -499,6 +511,19 @@ export function TenantDashboardBento({
               );
             })}
           </div>
+
+          {!isStaff && nextIncompleteStep && (
+            <div className="mt-4 pt-3 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
+              <button
+                type="button"
+                onClick={() => onNavigateTab(nextIncompleteStep.target)}
+                className="xona-btn-primary w-full justify-between px-4 py-2.5 text-xs sm:text-sm cursor-pointer"
+              >
+                <span>পরবর্তী কাজ: {nextIncompleteStep.label}</span>
+                <ArrowUpRight className="h-4 w-4 shrink-0" strokeWidth={2} />
+              </button>
+            </div>
+          )}
         </section>
 
         {/* QUICK ACTIONS TILE — 3 VISUALLY DISTINCT CONTROLS */}

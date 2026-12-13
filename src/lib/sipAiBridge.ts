@@ -152,6 +152,7 @@ export interface SipOutboundStartOptions {
   sip: SipSettingsRecord;
   targetPhone: string;
   customerName?: string;
+  useCustomerNameInGreeting?: boolean;
   callPurpose?: string;
   extraInstruction?: string;
   campaignContext?: CampaignCallContext;
@@ -646,13 +647,16 @@ export class SipOutboundController {
 
   private buildOutboundPromptBlock(): string {
     const purpose = this.options?.callPurpose?.trim() || 'কাস্টমারের সাথে কথা বলা';
-    const customer = this.options?.customerName?.trim() || 'কাস্টমার';
+    const customer = this.options?.customerName?.trim() || '';
     const extra = this.options?.extraInstruction?.trim() || '';
     const ctx = this.options?.campaignContext;
+    const shouldGreetByName = Boolean(ctx) || Boolean(this.options?.useCustomerNameInGreeting);
 
     const lines = [
       'আউটবাউন্ড ফোন কল নির্দেশনা:',
-      `- এটি একটি আউটগোয়িং ফোন কল। আপনি ${customer}-কে কল করেছেন।`,
+      shouldGreetByName && customer
+        ? `- এটি একটি আউটগোয়িং ফোন কল। আপনি ${customer}-কে কল করেছেন। সালাম দিয়ে নামটি উল্লেখ করে আন্তরিকভাবে কথা শুরু করুন।`
+        : '- এটি একটি আউটগোয়িং ফোন কল। আপনি কাস্টমারকে কল করেছেন।',
       ctx?.businessName ? `- আপনার ব্যবসার নাম: ${ctx.businessName}` : '',
       `- কলের উদ্দেশ্য: ${purpose}`,
       ctx?.orderId ? `- অর্ডার আইডি: ${ctx.orderId}` : '',

@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Navigate } from 'react-router-dom';
 import { LogOut, RotateCcw, ShieldAlert } from 'lucide-react';
-import { useAuth } from '../contexts/AuthContext';
+import { useAuth, type PortalMode } from '../contexts/AuthContext';
+import { AdminLoginPage } from '../pages/AdminLoginPage';
 import { VoiceOrb } from './VoiceOrb';
 
 interface ProtectedRouteProps {
@@ -9,9 +10,70 @@ interface ProtectedRouteProps {
   children: React.ReactNode;
 }
 
+function PortalRedirectWithNotice({ to, notice }: { to: string; notice: string }) {
+  const { showWrongPortalNotice } = useAuth();
+  useEffect(() => {
+    showWrongPortalNotice(notice);
+  }, [notice, showWrongPortalNotice]);
+  return <Navigate to={to} replace />;
+}
+
+function AutoLockPortalSession({ mode }: { mode: PortalMode }) {
+  const { setPortalModeForSession } = useAuth();
+  useEffect(() => {
+    setPortalModeForSession(mode);
+  }, [mode, setPortalModeForSession]);
+  return null;
+}
+
+function RejectPersistedMerchantOnAdmin() {
+  const { rejectUnauthorizedAdmin } = useAuth();
+  useEffect(() => {
+    void rejectUnauthorizedAdmin(
+      'এই অ্যাকাউন্টটি সুপার অ্যাডমিন অনুমোদিত নয়। কেবল অনুমোদিত অ্যাডমিন ইমেইল প্রবেশ করতে পারবে।',
+    );
+  }, [rejectUnauthorizedAdmin]);
+  return (
+    <AdminLoginPage forcedError="এই অ্যাকাউন্টটি সুপার অ্যাডমিন অনুমোদিত নয়। কেবল অনুমোদিত অ্যাডমিন ইমেইল প্রবেশ করতে পারবে।" />
+  );
+}
+
 export function ProtectedRoute({ requireSuperAdmin = false, children }: ProtectedRouteProps) {
-  const { user, authReady, profileLoading, isSuperAdmin, firestoreError, retryProfile, logOut } =
-    useAuth();
+  const {
+    user,
+    authReady,
+    profileLoading,
+    isSuperAdmin,
+    portalMode,
+    firestoreError,
+    retryProfile,
+    logOut,
+  } = useAuth();
+
+  // Always enforce noindex on /admin portal routes (both login screen and signed-in admin dashboard)
+  useEffect(() => {
+    if (!requireSuperAdmin) return;
+    const existing = document.querySelector('meta[name="robots"]');
+    const previousContent = existing?.getAttribute('content') ?? null;
+    let metaEl = existing as HTMLMetaElement | null;
+    let created = false;
+
+    if (!metaEl) {
+      metaEl = document.createElement('meta');
+      metaEl.name = 'robots';
+      document.head.appendChild(metaEl);
+      created = true;
+    }
+    metaEl.content = 'noindex, nofollow';
+
+    return () => {
+      if (created && metaEl && metaEl.parentNode) {
+        metaEl.parentNode.removeChild(metaEl);
+      } else if (metaEl && previousContent !== null) {
+        metaEl.content = previousContent;
+      }
+    };
+  }, [requireSuperAdmin]);
 
   if (!authReady || profileLoading) {
     return (
@@ -24,8 +86,48 @@ export function ProtectedRoute({ requireSuperAdmin = false, children }: Protecte
     );
   }
 
+  // SUPER ADMIN PORTAL (/admin & /admin/*)
+  if (requireSuperAdmin) {
+    if (!user) {
+      return <AdminLoginPage />;
+    }
+
+    // Wrong-portal deep link from an active merchant session -> redirect to /app with Bangla note
+    if (portalMode === 'merchant') {
+      return (
+        <PortalRedirectWithNotice
+          to="/app"
+          notice="আপনি মার্চেন্ট পোর্টালে লগইন করা আছেন — এখান থেকে অ্যাডমিন পেজে যাওয়া যাবে না।"
+        />
+      );
+    }
+
+    // Non-allowlisted user hitting /admin directly -> reject in Bangla & sign out immediately
+    if (!isSuperAdmin) {
+      return <RejectPersistedMerchantOnAdmin />;
+    }
+
+    return (
+      <>
+        {portalMode !== 'admin' && <AutoLockPortalSession mode="admin" />}
+        {children}
+      </>
+    );
+  }
+
+  // MERCHANT PORTAL (/app & /app/*)
   if (!user) {
     return <Navigate to="/login" replace />;
+  }
+
+  // Wrong-portal deep link from an active Super Admin session -> redirect to /admin with Bangla note
+  if (portalMode === 'admin' && isSuperAdmin) {
+    return (
+      <PortalRedirectWithNotice
+        to="/admin"
+        notice="আপনি সুপার অ্যাডমিন পোর্টালে আছেন — মার্চেন্ট প্যানেল দেখতে /login থেকে প্রবেশ করুন।"
+      />
+    );
   }
 
   if (firestoreError) {
@@ -66,9 +168,11 @@ export function ProtectedRoute({ requireSuperAdmin = false, children }: Protecte
     );
   }
 
-  if (requireSuperAdmin && !isSuperAdmin) {
-    return <Navigate to="/app" replace />;
-  }
-
-  return <>{children}</>;
+  return (
+    <>
+      {portalMode !== 'merchant' && <AutoLockPortalSession mode="merchant" />}
+      {children}
+    </>
+  );
 }
+

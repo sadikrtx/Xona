@@ -29,6 +29,7 @@ interface CustomerImportModalProps {
   campaignName: string;
   existingPhones: Set<string>;
   otherActiveCampaignPhones: Map<string, string>;
+  doNotCallPhones?: Set<string>;
   saving: boolean;
   onClose: () => void;
   onImportRows: (rows: CustomerImportSubmitRow[]) => Promise<void>;
@@ -41,6 +42,7 @@ export function CustomerImportModal({
   campaignName,
   existingPhones,
   otherActiveCampaignPhones,
+  doNotCallPhones,
   saving,
   onClose,
   onImportRows,
@@ -70,8 +72,9 @@ export function CustomerImportModal({
       activeText,
       existingPhones,
       otherActiveCampaignPhones,
+      doNotCallPhones,
     );
-  }, [activeText, existingPhones, mode, otherActiveCampaignPhones]);
+  }, [activeText, doNotCallPhones, existingPhones, mode, otherActiveCampaignPhones]);
 
   const manualPreview = useMemo(() => {
     if (mode !== 'manual') return null;
@@ -85,8 +88,10 @@ export function CustomerImportModal({
       },
       existingPhones,
       otherActiveCampaignPhones,
+      doNotCallPhones,
     );
   }, [
+    doNotCallPhones,
     existingPhones,
     mode,
     otherActiveCampaignPhones,
@@ -159,6 +164,7 @@ export function CustomerImportModal({
       },
       existingPhones,
       otherActiveCampaignPhones,
+      doNotCallPhones,
     );
     if (!res.valid) {
       setManualError(res.error || 'তথ্য সঠিকভাবে পূরণ করুন');
@@ -190,6 +196,11 @@ export function CustomerImportModal({
           {parsedBatch.duplicateCount > 0 && (
             <span className="text-[#9A650B] dark:text-[#FCD34D]">
               ডুপ্লিকেট (বাদ): {toBanglaNumber(parsedBatch.duplicateCount)}টি
+            </span>
+          )}
+          {parsedBatch.blockedDncCount > 0 && (
+            <span className="text-[#B53714] dark:text-[#FF9E82]">
+              কল করবেন না (বাদ): {toBanglaNumber(parsedBatch.blockedDncCount)}টি
             </span>
           )}
           {parsedBatch.invalidCount > 0 && (

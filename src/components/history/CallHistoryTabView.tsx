@@ -15,6 +15,7 @@ import {
   Radio,
   RotateCcw,
   Search,
+  Smartphone,
   User,
 } from 'lucide-react';
 import {
@@ -43,6 +44,7 @@ import {
 } from '../../lib/callHistoryUtils';
 import type {
   IncomingCallRecord,
+  SupervisorLogRecord,
   TenantCallRecord,
   TenantRecord,
   TenantTabId,
@@ -84,6 +86,7 @@ export function CallHistoryTabView({
   const [subView, setSubView] = useState<HistorySubView>('timeline');
   const [workerCalls, setWorkerCalls] = useState<TenantCallRecord[]>([]);
   const [incomingCalls, setIncomingCalls] = useState<IncomingCallRecord[]>([]);
+  const [supervisorLogs, setSupervisorLogs] = useState<SupervisorLogRecord[]>([]);
   const [callbackCallIds, setCallbackCallIds] = useState<Set<string>>(() => new Set());
   const [loading, setLoading] = useState(true);
   const [pageLimit, setPageLimit] = useState(PAGE_SIZE);
@@ -117,6 +120,7 @@ export function CallHistoryTabView({
     if (!tenantId) {
       setWorkerCalls([]);
       setIncomingCalls([]);
+      setSupervisorLogs([]);
       setLoading(false);
       return;
     }
@@ -243,10 +247,31 @@ export function CallHistoryTabView({
       },
     );
 
+    const logsQuery = query(
+      collection(db, 'tenants', tenantId, 'supervisorLogs'),
+      orderBy('createdAt', 'desc'),
+      limit(100),
+    );
+    const unsubscribeLogs = onSnapshot(
+      logsQuery,
+      (snap) => {
+        setSupervisorLogs(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<SupervisorLogRecord, 'id'>),
+          })),
+        );
+      },
+      () => {
+        setSupervisorLogs([]);
+      },
+    );
+
     return () => {
       unsubscribeCalls();
       unsubscribeIncoming();
       unsubscribeTickets();
+      unsubscribeLogs();
     };
   }, [tenantId, pageLimit]);
 
@@ -803,7 +828,11 @@ export function CallHistoryTabView({
                                         : 'bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/40 text-[#0E6B5C] dark:text-[#7CEAD0]'
                                     }`}
                                   >
-                                    <Globe className="h-3 w-3" strokeWidth={1.8} />
+                                    {call.source === 'sim' ? (
+                                      <Smartphone className="h-3 w-3" strokeWidth={1.8} />
+                                    ) : (
+                                      <Globe className="h-3 w-3" strokeWidth={1.8} />
+                                    )}
                                     <span>{sourceLabel}</span>
                                   </span>
                                   {(call.answeredByName || call.handoffStaffName) && (
@@ -927,6 +956,12 @@ export function CallHistoryTabView({
                         Boolean(selectedCall.callbackTicketId) ||
                         callbackCallIds.has(selectedCall.id)
                       }
+                      supervisorLogs={supervisorLogs.filter(
+                        (l) =>
+                          l.callId === selectedCall.id ||
+                          (Boolean(selectedCall.incomingCallId) &&
+                            l.callId === selectedCall.incomingCallId),
+                      )}
                       readOnly={isStaff}
                       deleting={deletingCall}
                       canDialInApp={canDialInApp}

@@ -3,21 +3,40 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowUpRight,
+  Ban,
   Building2,
+  CheckCircle2,
+  Clock,
+  Coins,
   CreditCard,
   Layers,
   LayoutDashboard,
+  Loader2,
   LogOut,
   PhoneCall,
+  Rocket,
   Search,
   Settings,
   ShieldCheck,
+  TrendingUp,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
-import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
+import {
+  collection,
+  collectionGroup,
+  doc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  updateDoc,
+} from 'firebase/firestore';
 import { AdminBillingOrdersView } from '../components/admin/AdminBillingOrdersView';
 import { AdminCallsView } from '../components/admin/AdminCallsView';
+import { AdminLaunchControlsView } from '../components/admin/AdminLaunchControlsView';
 import { AdminPlansView } from '../components/admin/AdminPlansView';
 import { BrandWordmark } from '../components/BrandWordmark';
 import { CountUpNumber } from '../components/CountUpNumber';
@@ -25,6 +44,8 @@ import { AdminSettingsScene } from '../components/PanelEmptyScenes';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
+import { formatEnNumber, manualAdjustTenantMinutesTx } from '../lib/billingUtils';
+import { parseDateValue } from '../lib/callHistoryUtils';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   formatBanglaDate,
@@ -47,18 +68,83 @@ const ADMIN_TABS: {
   { id: 'calls', label: 'কল', mobileLabel: 'কল', icon: PhoneCall },
   { id: 'billing', label: 'মিনিট ও বিলিং', mobileLabel: 'বিলিং', icon: CreditCard },
   { id: 'plans', label: 'প্ল্যান', mobileLabel: 'প্ল্যান', icon: Layers },
+  { id: 'launch', label: 'লঞ্চ কন্ট্রোল', mobileLabel: 'লঞ্চ', icon: Rocket },
   { id: 'settings', label: 'সেটিংস', mobileLabel: 'সেটিংস', icon: Settings },
 ];
+
+function getDhakaDayKey(date: Date): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Dhaka',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
+  } catch {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
+      date.getDate(),
+    ).padStart(2, '0')}`;
+  }
+}
 
 export function AdminPanel() {
   const { tab } = useParams<{ tab?: string }>();
   const navigate = useNavigate();
-  const { authReady, user, isSuperAdmin, logOut } = useAuth();
+  const {
+    authReady,
+    user,
+    isSuperAdmin,
+    wrongPortalNotice,
+    clearWrongPortalNotice,
+    logOut,
+  } = useAuth();
   const { siteName } = useSiteSettings();
 
   const [tenants, setTenants] = useState<TenantRecord[]>([]);
   const [loadingTenants, setLoadingTenants] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
+  const [adminToast, setAdminToast] = useState<string | null>(null);
+
+  // Real platform-wide metrics (honest 0s when empty)
+  const [loadingCallStats, setLoadingCallStats] = useState(true);
+  const [todayCallsCount, setTodayCallsCount] = useState(0);
+  const [totalMinutesUsed, setTotalMinutesUsed] = useState(0);
+  const [lastCallByTenant, setLastCallByTenant] = useState<Record<string, Date>>({});
+
+  const [loadingOrderStats, setLoadingOrderStats] = useState(true);
+  const [totalMinutesSold, setTotalMinutesSold] = useState(0);
+  const [pendingOrdersCount, setPendingOrdersCount] = useState(0);
+
+  // Per-tenant Admin Actions (Block/Unblock & Grant/Deduct minutes)
+  const [statusModalTenant, setStatusModalTenant] = useState<TenantRecord | null>(null);
+  const [statusReasonInput, setStatusReasonInput] = useState('');
+  const [savingTenantStatus, setSavingTenantStatus] = useState(false);
+
+  const [minuteModalTenant, setMinuteModalTenant] = useState<TenantRecord | null>(null);
+  const [minuteMode, setMinuteMode] = useState<'grant' | 'deduct'>('grant');
+  const [minuteAmountInput, setMinuteAmountInput] = useState('50');
+  const [minuteReasonInput, setMinuteReasonInput] = useState('');
+  const [savingMinutesAdjust, setSavingMinutesAdjust] = useState(false);
+
+  const showToast = (msg: string) => {
+    setAdminToast(msg);
+    window.setTimeout(() => {
+      setAdminToast((prev) => (prev === msg ? null : prev));
+    }, 3800);
+  };
+
+  useEffect(() => {
+    if (!wrongPortalNotice) return;
+    showToast(wrongPortalNotice);
+    clearWrongPortalNotice();
+  }, [wrongPortalNotice, clearWrongPortalNotice]);
+
+  useEffect(() => {
+    if (tab && !ADMIN_TABS.some((t) => t.id === tab)) {
+      showToast('অ্যাডমিন প্যানেলের নির্ধারিত অংশটি পাওয়া যায়নি — ড্যাশবোর্ডে ফিরিয়ে আনা হয়েছে।');
+      navigate('/admin', { replace: true });
+    }
+  }, [tab, navigate]);
 
   const activeTab: AdminTabId = ADMIN_TABS.some((t) => t.id === tab)
     ? (tab as AdminTabId)
@@ -90,13 +176,255 @@ export function AdminPanel() {
     return () => unsubscribe();
   }, [authReady, user, isSuperAdmin]);
 
+  const tenantIdsKey = useMemo(
+    () => tenants.map((t) => t.tenantId).filter(Boolean).sort().join(','),
+    [tenants],
+  );
+
+  // Real platform call metrics: today's calls + total minutes used + lastCallByTenant
+  useEffect(() => {
+    if (!authReady || !user || !isSuperAdmin) return;
+    let active = true;
+    setLoadingCallStats(true);
+
+    const computeCallMetrics = (rows: { tenantId: string; data: Record<string, unknown> }[]) => {
+      const todayKey = getDhakaDayKey(new Date());
+      let todayCount = 0;
+      let usedMinutes = 0;
+      const lastMap: Record<string, Date> = {};
+
+      for (const { tenantId, data } of rows) {
+        const mins = Number(data.minutesUsed);
+        if (Number.isFinite(mins) && mins > 0) {
+          usedMinutes += mins;
+        }
+        const dt =
+          parseDateValue(data.startedAt as string | undefined) ??
+          parseDateValue(data.endedAt as string | undefined) ??
+          parseDateValue(data.createdAt as string | undefined);
+        if (dt) {
+          if (getDhakaDayKey(dt) === todayKey) {
+            todayCount += 1;
+          }
+          if (tenantId) {
+            const prev = lastMap[tenantId];
+            if (!prev || dt.getTime() > prev.getTime()) {
+              lastMap[tenantId] = dt;
+            }
+          }
+        }
+      }
+      return { todayCount, usedMinutes, lastMap };
+    };
+
+    const cgQuery = query(collectionGroup(db, 'calls'), limit(500));
+    const unsub = onSnapshot(
+      cgQuery,
+      (snap) => {
+        if (!active) return;
+        const rows = snap.docs
+          .filter((d) => d.ref.parent.parent?.parent?.id === 'tenants')
+          .map((d) => ({
+            tenantId: d.ref.parent.parent?.id || '',
+            data: d.data() as Record<string, unknown>,
+          }));
+        const { todayCount, usedMinutes, lastMap } = computeCallMetrics(rows);
+        setTodayCallsCount(todayCount);
+        setTotalMinutesUsed(Math.round(usedMinutes));
+        setLastCallByTenant(lastMap);
+        setLoadingCallStats(false);
+      },
+      async () => {
+        try {
+          const ids = tenantIdsKey ? tenantIdsKey.split(',').filter(Boolean) : [];
+          if (ids.length === 0) {
+            if (!active) return;
+            setTodayCallsCount(0);
+            setTotalMinutesUsed(0);
+            setLastCallByTenant({});
+            setLoadingCallStats(false);
+            return;
+          }
+          const batches = await Promise.all(
+            ids.slice(0, 60).map(async (tid) => {
+              const snap = await getDocs(query(collection(db, 'tenants', tid, 'calls'), limit(100)));
+              return snap.docs.map((d) => ({
+                tenantId: tid,
+                data: d.data() as Record<string, unknown>,
+              }));
+            }),
+          );
+          if (!active) return;
+          const { todayCount, usedMinutes, lastMap } = computeCallMetrics(batches.flat());
+          setTodayCallsCount(todayCount);
+          setTotalMinutesUsed(Math.round(usedMinutes));
+          setLastCallByTenant(lastMap);
+          setLoadingCallStats(false);
+        } catch {
+          if (!active) return;
+          setTodayCallsCount(0);
+          setTotalMinutesUsed(0);
+          setLastCallByTenant({});
+          setLoadingCallStats(false);
+        }
+      },
+    );
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [authReady, user, isSuperAdmin, tenantIdsKey]);
+
+  // Real platform billing metrics: total minutes sold + pending orders count
+  useEffect(() => {
+    if (!authReady || !user || !isSuperAdmin) return;
+    let active = true;
+    setLoadingOrderStats(true);
+
+    const computeOrderMetrics = (docsList: Record<string, unknown>[]) => {
+      let sold = 0;
+      let pending = 0;
+
+      for (const data of docsList) {
+        const status = typeof data.status === 'string' ? data.status : '';
+        if (status === 'pending') {
+          pending += 1;
+        } else if (status === 'paid' || status === 'manual-approved') {
+          const snapRaw = (data.planSnapshot || {}) as Record<string, unknown>;
+          const credited = Number(data.creditedMinutes);
+          const snapTotal = Number(snapRaw.totalMinutes);
+          const snapBase = (Number(snapRaw.minutes) || 0) + (Number(snapRaw.bonusMinutes) || 0);
+          const resolved =
+            Number.isFinite(credited) && credited > 0
+              ? credited
+              : Number.isFinite(snapTotal) && snapTotal > 0
+                ? snapTotal
+                : snapBase;
+          if (Number.isFinite(resolved) && resolved > 0) {
+            sold += resolved;
+          }
+        }
+      }
+      return { sold, pending };
+    };
+
+    const cgQuery = query(collectionGroup(db, 'billingOrders'), limit(500));
+    const unsub = onSnapshot(
+      cgQuery,
+      (snap) => {
+        if (!active) return;
+        const tenantOrderDocs = snap.docs
+          .filter((d) => d.ref.parent.parent?.parent?.id === 'tenants')
+          .map((d) => d.data() as Record<string, unknown>);
+        const { sold, pending } = computeOrderMetrics(tenantOrderDocs);
+        setTotalMinutesSold(Math.round(sold));
+        setPendingOrdersCount(pending);
+        setLoadingOrderStats(false);
+      },
+      async () => {
+        try {
+          const ids = tenantIdsKey ? tenantIdsKey.split(',').filter(Boolean) : [];
+          if (ids.length === 0) {
+            if (!active) return;
+            setTotalMinutesSold(0);
+            setPendingOrdersCount(0);
+            setLoadingOrderStats(false);
+            return;
+          }
+          const batches = await Promise.all(
+            ids.slice(0, 60).map(async (tid) => {
+              const snap = await getDocs(
+                query(collection(db, 'tenants', tid, 'billingOrders'), limit(60)),
+              );
+              return snap.docs.map((d) => d.data() as Record<string, unknown>);
+            }),
+          );
+          if (!active) return;
+          const { sold, pending } = computeOrderMetrics(batches.flat());
+          setTotalMinutesSold(Math.round(sold));
+          setPendingOrdersCount(pending);
+          setLoadingOrderStats(false);
+        } catch {
+          if (!active) return;
+          setTotalMinutesSold(0);
+          setPendingOrdersCount(0);
+          setLoadingOrderStats(false);
+        }
+      },
+    );
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [authReady, user, isSuperAdmin, tenantIdsKey]);
+
   const selectTab = (next: AdminTabId) => {
     navigate(next === 'dashboard' ? '/admin' : `/admin/${next}`);
   };
 
   const handleSignOut = async () => {
     await logOut();
-    navigate('/login', { replace: true });
+    navigate('/admin', { replace: true });
+  };
+
+  const handleToggleTenantStatus = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!statusModalTenant || savingTenantStatus) return;
+    const isCurrentlySuspended = statusModalTenant.status === 'suspended';
+    const nextStatus = isCurrentlySuspended ? 'active' : 'suspended';
+    const cleanReason = statusReasonInput.trim().slice(0, 400);
+
+    if (nextStatus === 'suspended' && cleanReason.length < 3) {
+      showToast('অ্যাকাউন্ট স্থগিত করার কারণ (কমপক্ষে ৩ অক্ষর) লিখুন।');
+      return;
+    }
+
+    setSavingTenantStatus(true);
+    try {
+      await updateDoc(doc(db, 'tenants', statusModalTenant.tenantId), {
+        status: nextStatus,
+        statusReason: nextStatus === 'suspended' ? cleanReason : null,
+      });
+      setStatusModalTenant(null);
+      setStatusReasonInput('');
+      showToast(
+        nextStatus === 'suspended'
+          ? 'অ্যাকাউন্ট স্থগিত করা হয়েছে।'
+          : 'অ্যাকাউন্ট পুনরায় সচল করা হয়েছে।',
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'স্ট্যাটাস আপডেট করা যায়নি।');
+    } finally {
+      setSavingTenantStatus(false);
+    }
+  };
+
+  const handleAdjustTenantMinutes = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!minuteModalTenant || !user?.uid || savingMinutesAdjust) return;
+
+    setSavingMinutesAdjust(true);
+    try {
+      const result = await manualAdjustTenantMinutesTx(db, {
+        tenantId: minuteModalTenant.tenantId,
+        mode: minuteMode,
+        minutes: Number(minuteAmountInput) || 0,
+        reason: minuteReasonInput,
+        actorUid: user.uid,
+        actorEmail: user.email || '',
+      });
+      setMinuteModalTenant(null);
+      setMinuteReasonInput('');
+      showToast(
+        `${minuteModalTenant.businessName}: নতুন ব্যালান্স ${formatEnNumber(result.balanceAfter)} মিনিট।`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'মিনিট সমন্বয় করা যায়নি।');
+    } finally {
+      setSavingMinutesAdjust(false);
+    }
   };
 
   const filteredTenants = useMemo(() => {
@@ -106,7 +434,9 @@ export function AdminPanel() {
       (t) =>
         t.businessName.toLowerCase().includes(q) ||
         t.ownerEmail.toLowerCase().includes(q) ||
-        t.ownerName.toLowerCase().includes(q),
+        t.ownerName.toLowerCase().includes(q) ||
+        (t.phone || '').toLowerCase().includes(q) ||
+        (t.businessType || '').toLowerCase().includes(q),
     );
   }, [tenants, searchTerm]);
 
@@ -268,9 +598,9 @@ export function AdminPanel() {
                     </h1>
                   </div>
 
-                  {/* Asymmetric Admin Bento Row 1: Total Customers (5 cols) + Total Minutes Balance (4 cols) + Settings/Plans Shortcuts (3 cols) */}
+                  {/* Asymmetric Admin Bento Row 1: Total/Active Tenants + Sold/Used/Balance Minutes + Platform Shortcuts */}
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-5 items-stretch">
-                    {/* Large Tile: মোট কাস্টমার */}
+                    {/* Large Tile: মোট ও সক্রিয় ব্যবসা */}
                     <section className="md:col-span-2 lg:col-span-5 relative overflow-hidden xona-glass p-6 sm:p-7 flex flex-col justify-between">
                       <div
                         aria-hidden="true"
@@ -283,7 +613,7 @@ export function AdminPanel() {
 
                       <div className="relative z-10 flex items-center justify-between">
                         <span className="text-sm font-semibold text-[#2C4E47] dark:text-[#B9CFC9]">
-                          মোট কাস্টমার
+                          মোট ব্যবসা
                         </span>
                         <Building2
                           className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426]"
@@ -309,7 +639,7 @@ export function AdminPanel() {
 
                       <div className="relative z-10 pt-4 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 flex items-center justify-between gap-2 text-xs">
                         <span className="text-[#2FBF71] font-semibold tabular-nums">
-                          সক্রিয়: {toBanglaNumber(activeTenantsCount)}
+                          সক্রিয় ব্যবসা: {toBanglaNumber(activeTenantsCount)}
                         </span>
                         <button
                           type="button"
@@ -322,11 +652,11 @@ export function AdminPanel() {
                       </div>
                     </section>
 
-                    {/* Companion Tile: মোট মিনিট ব্যালান্স across tenants */}
+                    {/* Companion Tile: বিক্রিত ও ব্যবহৃত মিনিট + অবশিষ্ট ব্যালান্স */}
                     <section className="lg:col-span-4 xona-glass p-6 sm:p-7 flex flex-col justify-between">
                       <div className="flex items-center justify-between">
                         <span className="text-sm font-semibold text-[#2C4E47] dark:text-[#B9CFC9]">
-                          মোট মিনিট ব্যালান্স
+                          মিনিট হিসাব (বিক্রিত / ব্যবহৃত)
                         </span>
                         <Wallet
                           className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426]"
@@ -334,25 +664,35 @@ export function AdminPanel() {
                         />
                       </div>
 
-                      <div className="my-6">
-                        {loadingTenants ? (
-                          <div className="h-12 w-24 rounded-xl bg-[#0E6B5C]/15 dark:bg-[#FAF6F0]/10 animate-pulse" />
+                      <div className="my-5 space-y-3">
+                        {loadingOrderStats || loadingCallStats ? (
+                          <div className="h-14 w-36 rounded-xl bg-[#0E6B5C]/15 dark:bg-[#FAF6F0]/10 animate-pulse" />
                         ) : (
-                          <div className="flex items-baseline gap-2">
-                            <CountUpNumber
-                              value={totalMinutesSum}
-                              className="font-serif-bn text-4xl sm:text-5xl font-bold text-[#06231E] dark:text-[#FAF6F0]"
-                            />
-                            <span className="text-sm text-[#4C7169] dark:text-[#B9CFC9]">
-                              মিনিট
-                            </span>
+                          <div className="grid grid-cols-2 gap-3">
+                            <div>
+                              <p className="text-[11px] font-medium text-[#4C7169] dark:text-[#B9CFC9]">
+                                বিক্রিত মিনিট
+                              </p>
+                              <p className="mt-1 font-serif-bn text-3xl sm:text-4xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                                <CountUpNumber value={totalMinutesSold} />
+                              </p>
+                            </div>
+                            <div className="border-l border-[#0E6B5C]/12 dark:border-[#FAF6F0]/12 pl-3">
+                              <p className="text-[11px] font-medium text-[#4C7169] dark:text-[#B9CFC9]">
+                                ব্যবহৃত মিনিট
+                              </p>
+                              <p className="mt-1 font-serif-bn text-3xl sm:text-4xl font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+                                <CountUpNumber value={totalMinutesUsed} />
+                              </p>
+                            </div>
                           </div>
                         )}
                       </div>
 
-                      <p className="pt-4 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                        সকল নিবন্ধিত টেন্যান্টের সম্মিলিত ব্যালান্স
-                      </p>
+                      <div className="pt-4 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 flex items-center justify-between gap-2 text-xs text-[#4C7169] dark:text-[#B9CFC9] tabular-nums">
+                        <span>অবশিষ্ট ব্যালান্স: {toBanglaNumber(totalMinutesSum)} মিনিট</span>
+                        <TrendingUp className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426] shrink-0" strokeWidth={1.9} />
+                      </div>
                     </section>
 
                     {/* Settings Shortcut Tile linking to প্ল্যান and সেটিংস */}
@@ -390,6 +730,79 @@ export function AdminPanel() {
                           </span>
                           <ArrowUpRight className="h-4 w-4 opacity-70" strokeWidth={2} />
                         </button>
+                      </div>
+                    </section>
+                  </div>
+
+                  {/* Row 2: Live Operational Counters — Today's Calls & Pending Billing Orders */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                    <section className="xona-glass p-5 sm:p-6 flex items-center justify-between gap-4">
+                      <div>
+                        <p className="text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+                          আজকের কল
+                        </p>
+                        {loadingCallStats ? (
+                          <div className="mt-2 h-9 w-20 rounded-lg bg-[#0E6B5C]/15 dark:bg-[#FAF6F0]/10 animate-pulse" />
+                        ) : (
+                          <div className="mt-1 flex items-baseline gap-2">
+                            <CountUpNumber
+                              value={todayCallsCount}
+                              className="font-serif-bn text-3xl sm:text-4xl font-bold text-[#06231E] dark:text-[#FAF6F0]"
+                            />
+                            <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">টি কল</span>
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => selectTab('calls')}
+                          className="mt-2.5 inline-flex items-center gap-1 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+                        >
+                          <span>কল লগ দেখুন</span>
+                          <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
+                        </button>
+                      </div>
+                      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/30 text-[#0E6B5C] dark:text-[#E9A426]">
+                        <PhoneCall className="h-5 w-5" strokeWidth={1.8} />
+                      </div>
+                    </section>
+
+                    <section className="xona-glass p-5 sm:p-6 flex items-center justify-between gap-4">
+                      <div>
+                        <p className="text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+                          অপেক্ষমাণ বিলিং অর্ডার
+                        </p>
+                        {loadingOrderStats ? (
+                          <div className="mt-2 h-9 w-20 rounded-lg bg-[#0E6B5C]/15 dark:bg-[#FAF6F0]/10 animate-pulse" />
+                        ) : (
+                          <div className="mt-1 flex items-baseline gap-2">
+                            <CountUpNumber
+                              value={pendingOrdersCount}
+                              className={`font-serif-bn text-3xl sm:text-4xl font-bold ${
+                                pendingOrdersCount > 0
+                                  ? 'text-[#E9A426]'
+                                  : 'text-[#06231E] dark:text-[#FAF6F0]'
+                              }`}
+                            />
+                            <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">টি অর্ডার</span>
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => selectTab('billing')}
+                          className="mt-2.5 inline-flex items-center gap-1 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+                        >
+                          <span>অর্ডার যাচাই করুন</span>
+                          <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
+                        </button>
+                      </div>
+                      <div
+                        className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ${
+                          pendingOrdersCount > 0
+                            ? 'bg-[#E9A426]/18 text-[#E9A426]'
+                            : 'bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/30 text-[#0E6B5C] dark:text-[#E9A426]'
+                        }`}
+                      >
+                        <Clock className="h-5 w-5" strokeWidth={1.8} />
                       </div>
                     </section>
                   </div>
@@ -527,50 +940,142 @@ export function AdminPanel() {
                           <table className="w-full text-left border-collapse">
                             <thead>
                               <tr className="border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 text-xs font-semibold text-[#42665E] dark:text-[#B9CFC9]">
-                                <th className="py-3.5 px-5">ব্যবসার নাম</th>
-                                <th className="py-3.5 px-5">মালিকের ইমেইল</th>
-                                <th className="py-3.5 px-4">প্ল্যান</th>
-                                <th className="py-3.5 px-4 text-right">মিনিট</th>
+                                <th className="py-3.5 px-4">ব্যবসা</th>
+                                <th className="py-3.5 px-4">মালিক ও যোগাযোগ</th>
+                                <th className="py-3.5 px-4">প্ল্যান ও মিনিট</th>
+                                <th className="py-3.5 px-4">উইজেট ও শেষ কল</th>
                                 <th className="py-3.5 px-4">স্ট্যাটাস</th>
-                                <th className="py-3.5 px-5 text-right">যোগদানের তারিখ</th>
+                                <th className="py-3.5 px-4 text-right">অ্যাকশন</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-[#0E6B5C]/10 dark:divide-[#FAF6F0]/8 text-sm">
-                              {filteredTenants.map((item) => (
-                                <tr
-                                  key={item.tenantId}
-                                  className="hover:bg-[#0E6B5C]/[0.04] dark:hover:bg-[#FAF6F0]/[0.03] transition-colors"
-                                >
-                                  <td className="py-3.5 px-5 font-semibold text-[#06231E] dark:text-[#FAF6F0]">
-                                    {item.businessName}
-                                  </td>
-                                  <td className="py-3.5 px-5 text-[#355952] dark:text-[#B9CFC9]">
-                                    {item.ownerEmail}
-                                  </td>
-                                  <td className="py-3.5 px-4 font-medium text-[#0E6B5C] dark:text-[#E9A426]">
-                                    {getPlanLabel(item.plan)}
-                                  </td>
-                                  <td className="py-3.5 px-4 text-right font-semibold tabular-nums">
-                                    {toBanglaNumber(item.minutesBalance)}
-                                  </td>
-                                  <td className="py-3.5 px-4">
-                                    <span
-                                      className={`font-medium ${
-                                        item.status === 'active'
-                                          ? 'text-[#2FBF71]'
-                                          : item.status === 'paused'
-                                            ? 'text-[#E9A426]'
-                                            : 'text-[#E4572E]'
-                                      }`}
-                                    >
-                                      {getStatusLabel(item.status)}
-                                    </span>
-                                  </td>
-                                  <td className="py-3.5 px-5 text-right text-[#42665E] dark:text-[#B9CFC9] tabular-nums">
-                                    {formatBanglaDate(item.createdAt)}
-                                  </td>
-                                </tr>
-                              ))}
+                              {filteredTenants.map((item) => {
+                                const widgetLive = Boolean(
+                                  item.widgetKey && (item.allowedOrigins?.length ?? 0) > 0,
+                                );
+                                const widgetHasKey = Boolean(item.widgetKey);
+                                const lastCallDate = lastCallByTenant[item.tenantId];
+                                const isSuspended = item.status === 'suspended';
+
+                                return (
+                                  <tr
+                                    key={item.tenantId}
+                                    className="hover:bg-[#0E6B5C]/[0.04] dark:hover:bg-[#FAF6F0]/[0.03] transition-colors"
+                                  >
+                                    <td className="py-3.5 px-4">
+                                      <p className="font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                                        {item.businessName}
+                                      </p>
+                                      <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                                        {item.businessType || 'ব্যবসার ধরন অনির্ধারিত'}
+                                      </p>
+                                    </td>
+                                    <td className="py-3.5 px-4">
+                                      <p className="text-xs sm:text-sm text-[#355952] dark:text-[#B9CFC9]">
+                                        {item.ownerEmail}
+                                      </p>
+                                      {item.phone && (
+                                        <p className="text-xs font-mono text-[#0E6B5C] dark:text-[#E9A426]">
+                                          {item.phone}
+                                        </p>
+                                      )}
+                                    </td>
+                                    <td className="py-3.5 px-4 tabular-nums">
+                                      <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                                        {getPlanLabel(item.plan)}
+                                      </p>
+                                      <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                                        {toBanglaNumber(item.minutesBalance)} মিনিট
+                                      </p>
+                                    </td>
+                                    <td className="py-3.5 px-4">
+                                      <p
+                                        className={`text-xs font-semibold ${
+                                          widgetLive
+                                            ? 'text-[#2FBF71]'
+                                            : widgetHasKey
+                                              ? 'text-[#E9A426]'
+                                              : 'text-[#4C7169] dark:text-[#B9CFC9]'
+                                        }`}
+                                      >
+                                        {widgetLive
+                                          ? 'উইজেট লাইভ'
+                                          : widgetHasKey
+                                            ? 'কী প্রস্তুত'
+                                            : 'উইজেট চালু নয়'}
+                                      </p>
+                                      <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] tabular-nums">
+                                        {lastCallDate
+                                          ? `শেষ কল: ${new Intl.DateTimeFormat('bn-BD', {
+                                              day: 'numeric',
+                                              month: 'short',
+                                              year: 'numeric',
+                                            }).format(lastCallDate)}`
+                                          : 'এখনো কল হয়নি'}
+                                      </p>
+                                    </td>
+                                    <td className="py-3.5 px-4">
+                                      <span
+                                        className={`font-semibold text-xs ${
+                                          item.status === 'active'
+                                            ? 'text-[#2FBF71]'
+                                            : item.status === 'paused'
+                                              ? 'text-[#E9A426]'
+                                              : 'text-[#E4572E]'
+                                        }`}
+                                      >
+                                        {getStatusLabel(item.status)}
+                                      </span>
+                                      {isSuspended && item.statusReason && (
+                                        <p className="text-[11px] text-[#E4572E] max-w-[160px] truncate">
+                                          {item.statusReason}
+                                        </p>
+                                      )}
+                                    </td>
+                                    <td className="py-3.5 px-4 text-right">
+                                      <div className="inline-flex items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setMinuteModalTenant(item);
+                                            setMinuteMode('grant');
+                                            setMinuteAmountInput('50');
+                                            setMinuteReasonInput('');
+                                          }}
+                                          className="inline-flex items-center gap-1 rounded-full border border-[#0E6B5C]/25 dark:border-[#FAF6F0]/18 px-3 py-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:border-[#E9A426] cursor-pointer"
+                                        >
+                                          <Coins className="h-3.5 w-3.5" strokeWidth={1.9} />
+                                          <span>মিনিট</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setStatusModalTenant(item);
+                                            setStatusReasonInput(item.statusReason || '');
+                                          }}
+                                          className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                                            isSuspended
+                                              ? 'border-[#2FBF71]/45 text-[#2FBF71] hover:bg-[#2FBF71]/10'
+                                              : 'border-[#E4572E]/40 text-[#E4572E] hover:bg-[#E4572E]/10'
+                                          }`}
+                                        >
+                                          {isSuspended ? (
+                                            <>
+                                              <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={2} />
+                                              <span>সচল</span>
+                                            </>
+                                          ) : (
+                                            <>
+                                              <Ban className="h-3.5 w-3.5" strokeWidth={2} />
+                                              <span>ব্লক</span>
+                                            </>
+                                          )}
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
                             </tbody>
                           </table>
                         </div>
@@ -578,36 +1083,86 @@ export function AdminPanel() {
 
                       {/* Mobile Card List */}
                       <div className="md:hidden space-y-3">
-                        {filteredTenants.map((item) => (
-                          <article key={item.tenantId} className="xona-glass p-4 space-y-3">
-                            <div className="flex items-start justify-between gap-3">
-                              <div className="min-w-0">
-                                <h3 className="text-base font-bold text-[#06231E] dark:text-[#FAF6F0] truncate">
-                                  {item.businessName}
-                                </h3>
-                                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] break-all mt-0.5">
-                                  {item.ownerEmail}
-                                </p>
+                        {filteredTenants.map((item) => {
+                          const widgetLive = Boolean(
+                            item.widgetKey && (item.allowedOrigins?.length ?? 0) > 0,
+                          );
+                          const lastCallDate = lastCallByTenant[item.tenantId];
+                          const isSuspended = item.status === 'suspended';
+
+                          return (
+                            <article key={item.tenantId} className="xona-glass p-4 space-y-3">
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="min-w-0">
+                                  <h3 className="text-base font-bold text-[#06231E] dark:text-[#FAF6F0] truncate">
+                                    {item.businessName}
+                                  </h3>
+                                  <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] break-all mt-0.5">
+                                    {item.ownerEmail}
+                                    {item.phone ? ` · ${item.phone}` : ''}
+                                  </p>
+                                  {item.businessType && (
+                                    <p className="text-[11px] text-[#0E6B5C] dark:text-[#E9A426] mt-0.5">
+                                      {item.businessType}
+                                    </p>
+                                  )}
+                                </div>
+                                <span
+                                  className={`text-xs font-semibold shrink-0 ${
+                                    item.status === 'active'
+                                      ? 'text-[#2FBF71]'
+                                      : item.status === 'paused'
+                                        ? 'text-[#E9A426]'
+                                        : 'text-[#E4572E]'
+                                  }`}
+                                >
+                                  {getStatusLabel(item.status)}
+                                </span>
                               </div>
-                              <span
-                                className={`text-xs font-semibold shrink-0 ${
-                                  item.status === 'active'
-                                    ? 'text-[#2FBF71]'
-                                    : item.status === 'paused'
-                                      ? 'text-[#E9A426]'
-                                      : 'text-[#E4572E]'
-                                }`}
-                              >
-                                {getStatusLabel(item.status)}
-                              </span>
-                            </div>
-                            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 text-xs text-[#355952] dark:text-[#B9CFC9] tabular-nums">
-                              <span>প্ল্যান: {getPlanLabel(item.plan)}</span>
-                              <span>মিনিট: {toBanglaNumber(item.minutesBalance)}</span>
-                              <span>{formatBanglaDate(item.createdAt)}</span>
-                            </div>
-                          </article>
-                        ))}
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 text-xs text-[#355952] dark:text-[#B9CFC9] tabular-nums">
+                                <span>মিনিট: {toBanglaNumber(item.minutesBalance)}</span>
+                                <span>{widgetLive ? 'উইজেট লাইভ' : 'উইজেট চালু নয়'}</span>
+                                <span>
+                                  {lastCallDate
+                                    ? `শেষ কল: ${new Intl.DateTimeFormat('bn-BD', {
+                                        day: 'numeric',
+                                        month: 'short',
+                                        year: 'numeric',
+                                      }).format(lastCallDate)}`
+                                    : formatBanglaDate(item.createdAt)}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setMinuteModalTenant(item);
+                                    setMinuteMode('grant');
+                                    setMinuteAmountInput('50');
+                                    setMinuteReasonInput('');
+                                  }}
+                                  className="xona-btn-secondary flex-1 py-2 text-xs cursor-pointer"
+                                >
+                                  মিনিট সমন্বয়
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setStatusModalTenant(item);
+                                    setStatusReasonInput(item.statusReason || '');
+                                  }}
+                                  className={`flex-1 rounded-full border py-2 text-xs font-semibold cursor-pointer ${
+                                    isSuspended
+                                      ? 'border-[#2FBF71]/45 text-[#2FBF71]'
+                                      : 'border-[#E4572E]/40 text-[#E4572E]'
+                                  }`}
+                                >
+                                  {isSuspended ? 'সচল করুন' : 'ব্লক করুন'}
+                                </button>
+                              </div>
+                            </article>
+                          );
+                        })}
                       </div>
                     </>
                   )}
@@ -617,6 +1172,7 @@ export function AdminPanel() {
               {activeTab === 'calls' && <AdminCallsView tenants={tenants} />}
               {activeTab === 'billing' && <AdminBillingOrdersView tenants={tenants} />}
               {activeTab === 'plans' && <AdminPlansView />}
+              {activeTab === 'launch' && <AdminLaunchControlsView tenants={tenants} />}
               {activeTab === 'settings' && <AdminSettingsScene />}
             </motion.div>
           </AnimatePresence>
@@ -628,7 +1184,7 @@ export function AdminPanel() {
         aria-label="অ্যাডমিন মোবাইল নেভিগেশন"
         className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/96 dark:bg-[#0A2E27]/96 backdrop-blur-xl px-1 pt-1.5 pb-2"
       >
-        <div className="grid grid-cols-6 gap-0.5">
+        <div className="grid grid-cols-7 gap-0.5">
           {ADMIN_TABS.map((item) => {
             const Icon = item.icon;
             const isActive = item.id === activeTab;
@@ -661,6 +1217,208 @@ export function AdminPanel() {
           })}
         </div>
       </nav>
+
+      {/* BLOCK / UNBLOCK TENANT MODAL */}
+      <AnimatePresence>
+        {statusModalTenant && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#06231E]/80 backdrop-blur-sm p-4"
+          >
+            <motion.form
+              initial={{ scale: 0.96, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.96, opacity: 0 }}
+              onSubmit={handleToggleTenantStatus}
+              className="w-full max-w-md rounded-[24px] border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 bg-[#FAF6F0] dark:bg-[#0A2E27] p-6 space-y-4 shadow-2xl"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  {statusModalTenant.status === 'suspended'
+                    ? 'অ্যাকাউন্ট সচল করুন'
+                    : 'অ্যাকাউন্ট ব্লক / স্থগিত করুন'}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setStatusModalTenant(null)}
+                  className="h-8 w-8 inline-flex items-center justify-center rounded-full border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/16 cursor-pointer"
+                >
+                  <X className="h-4 w-4" strokeWidth={2} />
+                </button>
+              </div>
+              <p className="text-xs sm:text-sm text-[#355952] dark:text-[#B9CFC9]">
+                ব্যবসা: <strong>{statusModalTenant.businessName}</strong>
+              </p>
+
+              {statusModalTenant.status !== 'suspended' && (
+                <div>
+                  <label className="block text-xs font-semibold mb-1.5">
+                    স্থগিত করার কারণ (মার্চেন্ট প্যানেলে দেখাবে)
+                  </label>
+                  <textarea
+                    rows={3}
+                    maxLength={400}
+                    required
+                    value={statusReasonInput}
+                    onChange={(e) => setStatusReasonInput(e.target.value)}
+                    placeholder="যেমন: বিল বকেয়া বা নীতিমালা ভঙ্গের কারণে সাময়িক স্থগিত।"
+                    className="xona-input text-sm"
+                  />
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setStatusModalTenant(null)}
+                  className="xona-btn-secondary px-4 py-2 text-xs sm:text-sm cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingTenantStatus}
+                  className="xona-btn-primary px-5 py-2 text-xs sm:text-sm cursor-pointer disabled:opacity-55"
+                >
+                  {savingTenantStatus && <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />}
+                  <span>
+                    {statusModalTenant.status === 'suspended'
+                      ? 'পুনরায় সচল করুন'
+                      : 'স্থগিত নিশ্চিত করুন'}
+                  </span>
+                </button>
+              </div>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* MANUAL MINUTE GRANT / DEDUCT MODAL */}
+      <AnimatePresence>
+        {minuteModalTenant && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#06231E]/80 backdrop-blur-sm p-4"
+          >
+            <motion.form
+              initial={{ scale: 0.96, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.96, opacity: 0 }}
+              onSubmit={handleAdjustTenantMinutes}
+              className="w-full max-w-md rounded-[24px] border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 bg-[#FAF6F0] dark:bg-[#0A2E27] p-6 space-y-4 shadow-2xl"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  মিনিট যোগ / সমন্বয়
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setMinuteModalTenant(null)}
+                  className="h-8 w-8 inline-flex items-center justify-center rounded-full border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/16 cursor-pointer"
+                >
+                  <X className="h-4 w-4" strokeWidth={2} />
+                </button>
+              </div>
+
+              <p className="text-xs sm:text-sm text-[#355952] dark:text-[#B9CFC9]">
+                {minuteModalTenant.businessName} · বর্তমান ব্যালান্স:{' '}
+                <strong>{formatEnNumber(minuteModalTenant.minutesBalance)} মিনিট</strong>
+              </p>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMinuteMode('grant')}
+                  className={`rounded-xl py-2 text-xs font-bold cursor-pointer border ${
+                    minuteMode === 'grant'
+                      ? 'border-[#2FBF71] bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
+                      : 'border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14'
+                  }`}
+                >
+                  + মিনিট যোগ করুন
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMinuteMode('deduct')}
+                  className={`rounded-xl py-2 text-xs font-bold cursor-pointer border ${
+                    minuteMode === 'deduct'
+                      ? 'border-[#E4572E] bg-[#E4572E]/15 text-[#B53714] dark:text-[#FFB09A]'
+                      : 'border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14'
+                  }`}
+                >
+                  - মিনিট কাটুন
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold mb-1">মিনিটের সংখ্যা</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={1000000}
+                  required
+                  value={minuteAmountInput}
+                  onChange={(e) => setMinuteAmountInput(e.target.value)}
+                  className="xona-input font-mono text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold mb-1">কারণ (অডিট লগে সংরক্ষিত হবে)</label>
+                <input
+                  type="text"
+                  minLength={3}
+                  maxLength={400}
+                  required
+                  value={minuteReasonInput}
+                  onChange={(e) => setMinuteReasonInput(e.target.value)}
+                  placeholder="যেমন: প্রোমোশনাল বোনাস বা ম্যানুয়াল সমন্বয়"
+                  className="xona-input text-sm"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setMinuteModalTenant(null)}
+                  className="xona-btn-secondary px-4 py-2 text-xs sm:text-sm cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingMinutesAdjust}
+                  className="xona-btn-primary px-5 py-2 text-xs sm:text-sm cursor-pointer disabled:opacity-55"
+                >
+                  {savingMinutesAdjust && <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />}
+                  <span>নিশ্চিত করুন</span>
+                </button>
+              </div>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* GLOBAL ADMIN TOAST (e.g. wrong-portal redirect notice) */}
+      <AnimatePresence>
+        {adminToast && (
+          <motion.div
+            initial={{ opacity: 0, y: 16, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 12, scale: 0.96 }}
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-20 lg:bottom-6 left-4 right-4 sm:left-auto sm:right-6 z-[80] flex items-center justify-center sm:justify-start gap-2.5 rounded-full border border-[#E9A426]/50 bg-[#06231E] text-[#FAF6F0] px-5 py-3 text-sm font-semibold shadow-[0_18px_40px_-10px_rgba(6,35,30,0.8)]"
+          >
+            <span className="h-2.5 w-2.5 rounded-full bg-[#E9A426] shrink-0" />
+            <span>{adminToast}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

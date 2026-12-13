@@ -1,0 +1,3 @@
+-keep class com.xona.staffapp.data.** { *; }
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**

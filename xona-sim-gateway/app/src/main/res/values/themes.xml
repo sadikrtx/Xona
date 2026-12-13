@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.XonaSimGateway" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#06231E</item>
+        <item name="android:navigationBarColor">#06231E</item>
+        <item name="android:windowBackground">#06231E</item>
+    </style>
+</resources>

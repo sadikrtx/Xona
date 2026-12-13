@@ -1,7 +1,8 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut,
   type User,
@@ -19,15 +20,50 @@ import { ensureOwnerStaffRecord } from '../lib/staffUtils';
 import type { StaffMemberRecord, TenantRecord, UserLinkRecord } from '../types/xona';
 import { useSiteSettings } from './SiteSettingsContext';
 
+export type PortalMode = 'merchant' | 'admin';
+
+const PORTAL_STORAGE_KEY = 'xona-portal-session';
+
+function readStoredPortalMode(uid?: string | null): PortalMode | null {
+  if (!uid || typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(PORTAL_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { uid?: unknown; mode?: unknown };
+    if (parsed.uid === uid && (parsed.mode === 'merchant' || parsed.mode === 'admin')) {
+      return parsed.mode;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredPortalMode(uid: string | null | undefined, mode: PortalMode | null) {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!uid || !mode) {
+      window.sessionStorage.removeItem(PORTAL_STORAGE_KEY);
+      return;
+    }
+    window.sessionStorage.setItem(PORTAL_STORAGE_KEY, JSON.stringify({ uid, mode }));
+  } catch {
+    // Ignore storage unavailability
+  }
+}
+
 interface SignUpInput {
   name: string;
   businessName: string;
+  phone: string;
+  businessType: string;
   email: string;
   password: string;
 }
 
 interface AuthResult {
   isSuperAdmin: boolean;
+  deniedAdmin?: boolean;
 }
 
 interface AuthContextValue {
@@ -35,14 +71,23 @@ interface AuthContextValue {
   authReady: boolean;
   profileLoading: boolean;
   isSuperAdmin: boolean;
+  portalMode: PortalMode | null;
+  wrongPortalNotice: string | null;
+  adminLoginNotice: string | null;
   isStaff: boolean;
   userLink: UserLinkRecord | null;
   tenant: TenantRecord | null;
   staffProfile: StaffMemberRecord | null;
   firestoreError: string | null;
   retryProfile: () => void;
+  setPortalModeForSession: (mode: PortalMode) => void;
+  showWrongPortalNotice: (msg: string) => void;
+  clearWrongPortalNotice: () => void;
+  clearAdminLoginNotice: () => void;
+  rejectUnauthorizedAdmin: (msg?: string) => Promise<void>;
+  sendPasswordReset: (email: string) => Promise<void>;
   signUp: (input: SignUpInput) => Promise<AuthResult>;
-  signIn: (email: string, password: string) => Promise<AuthResult>;
+  signIn: (email: string, password: string, targetPortal?: PortalMode) => Promise<AuthResult>;
   logOut: () => Promise<void>;
 }
 
@@ -79,15 +124,61 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [profileLoading, setProfileLoading] = useState(false);
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
+  const [portalMode, setPortalMode] = useState<PortalMode | null>(null);
+  const [wrongPortalNotice, setWrongPortalNotice] = useState<string | null>(null);
+  const [adminLoginNotice, setAdminLoginNotice] = useState<string | null>(null);
   const [userLink, setUserLink] = useState<UserLinkRecord | null>(null);
   const [tenant, setTenant] = useState<TenantRecord | null>(null);
   const [staffProfile, setStaffProfile] = useState<StaffMemberRecord | null>(null);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
 
+  const pendingPortalRef = useRef<PortalMode | null>(null);
+  const adminCheckInFlightRef = useRef(false);
+
   const retryProfile = useCallback(() => {
     setFirestoreError(null);
     setReloadTick((prev) => prev + 1);
+  }, []);
+
+  const setPortalModeForSession = useCallback(
+    (mode: PortalMode) => {
+      const uid = auth.currentUser?.uid ?? user?.uid;
+      if (uid) {
+        writeStoredPortalMode(uid, mode);
+      }
+      setPortalMode(mode);
+    },
+    [user?.uid],
+  );
+
+  const showWrongPortalNotice = useCallback((msg: string) => {
+    setWrongPortalNotice(msg);
+  }, []);
+
+  const clearWrongPortalNotice = useCallback(() => {
+    setWrongPortalNotice(null);
+  }, []);
+
+  const clearAdminLoginNotice = useCallback(() => {
+    setAdminLoginNotice(null);
+  }, []);
+
+  const rejectUnauthorizedAdmin = useCallback(async (msg?: string) => {
+    const notice =
+      msg ||
+      'এই অ্যাকাউন্টটি সুপার অ্যাডমিন অনুমোদিত নয়। কেবল অনুমোদিত অ্যাডমিন ইমেইল প্রবেশ করতে পারবে।';
+    setAdminLoginNotice(notice);
+    pendingPortalRef.current = null;
+    adminCheckInFlightRef.current = false;
+    writeStoredPortalMode(null, null);
+    setPortalMode(null);
+    setIsSuperAdmin(false);
+    setUserLink(null);
+    setTenant(null);
+    setStaffProfile(null);
+    setFirestoreError(null);
+    await signOut(auth);
   }, []);
 
   useEffect(() => {
@@ -125,12 +216,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           : '';
       const message = error instanceof Error ? error.message : String(error);
       console.warn(`Firestore listener error on ${path}:`, message);
-      if (
+      const lower = message.toLowerCase();
+      if (lower.includes('permission denied on the service') || errCode === 'unavailable' || lower.includes('offline')) {
+        setFirestoreError(
+          'Firestore ডাটাবেসে সংযোগ পাওয়া যায়নি। Firebase Console (xonacall) থেকে Firestore Database (default) তৈরি, Cloud Firestore API সক্রিয়, এবং API Key-তে সীমাবদ্ধতা নেই কিনা নিশ্চিত করুন।',
+        );
+      } else if (
         errCode === 'permission-denied' ||
-        message.toLowerCase().includes('missing or insufficient permissions')
+        lower.includes('missing or insufficient permissions')
       ) {
         setFirestoreError(
-          'Firestore অ্যাক্সেস অনুমোদিত নয়। Firebase Console (xona-bd → Firestore Database → Rules) থেকে প্রজেক্টের firestore.rules পাবলিশ করে আবার চেষ্টা করুন।',
+          'Firestore অ্যাক্সেস অনুমোদিত নয়। Firebase Console (xonacall → Firestore Database → Rules) থেকে প্রজেক্টের firestore.rules পাবলিশ করে আবার চেষ্টা করুন।',
         );
       } else {
         setFirestoreError('ডাটাবেস থেকে আপনার প্রোফাইল লোড করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
@@ -148,6 +244,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       if (!firebaseUser) {
         setIsSuperAdmin(false);
+        setPortalMode(null);
         setUserLink(null);
         setTenant(null);
         setStaffProfile(null);
@@ -163,7 +260,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         const superAdmin = await checkIsSuperAdmin(firebaseUser.email);
         if (!active) return;
+
+        // If an admin sign-in attempt is rejecting a non-admin right now, abort cleanly
+        if (adminCheckInFlightRef.current && pendingPortalRef.current === 'admin' && !superAdmin) {
+          setIsSuperAdmin(false);
+          setProfileLoading(false);
+          setAuthReady(true);
+          return;
+        }
+
         setIsSuperAdmin(superAdmin);
+
+        const storedMode = readStoredPortalMode(firebaseUser.uid);
+        if (pendingPortalRef.current) {
+          const decided: PortalMode =
+            pendingPortalRef.current === 'admin' && !superAdmin
+              ? 'merchant'
+              : pendingPortalRef.current;
+          writeStoredPortalMode(firebaseUser.uid, decided);
+          setPortalMode(decided);
+          pendingPortalRef.current = null;
+        } else if (storedMode) {
+          const safeStored: PortalMode =
+            storedMode === 'admin' && !superAdmin ? 'merchant' : storedMode;
+          if (safeStored !== storedMode) {
+            writeStoredPortalMode(firebaseUser.uid, safeStored);
+          }
+          setPortalMode(safeStored);
+        } else {
+          setPortalMode(null);
+        }
 
         const userDocPath = `users/${firebaseUser.uid}`;
         unsubscribeUserDoc = onSnapshot(
@@ -309,14 +435,42 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [ensureSiteSettingsExists, reloadTick]);
 
   const signUp = useCallback(
-    async ({ name, businessName, email, password }: SignUpInput): Promise<AuthResult> => {
+    async ({
+      name,
+      businessName,
+      phone,
+      businessType,
+      email,
+      password,
+    }: SignUpInput): Promise<AuthResult> => {
       const cleanName = name.trim().slice(0, 100);
       const cleanBusiness = businessName.trim().slice(0, 120);
+      const cleanPhone = phone.trim().slice(0, 30);
+      const cleanBusinessType = businessType.trim().slice(0, 80);
       const cleanEmail = email.trim().toLowerCase().slice(0, 254);
+
+      pendingPortalRef.current = 'merchant';
+      setAdminLoginNotice(null);
+
+      let initialTrialMinutes = 5;
+      try {
+        const launchSnap = await getDoc(doc(db, 'settings', 'launch'));
+        if (launchSnap.exists()) {
+          const configured = Number(launchSnap.data()?.trialMinutes);
+          if (Number.isFinite(configured) && configured >= 0 && configured <= 60) {
+            initialTrialMinutes = Math.round(configured);
+          }
+        }
+      } catch {
+        initialTrialMinutes = 5;
+      }
 
       const credential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
       const uid = credential.user.uid;
       const tenantId = generateTenantId();
+
+      writeStoredPortalMode(uid, 'merchant');
+      setPortalMode('merchant');
 
       const batch = writeBatch(db);
       const tenantRef = doc(db, 'tenants', tenantId);
@@ -325,11 +479,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const tenantPayload = {
         tenantId,
         businessName: cleanBusiness,
+        ...(cleanBusinessType ? { businessType: cleanBusinessType } : {}),
         ownerUid: uid,
         ownerName: cleanName,
         ownerEmail: cleanEmail,
+        ...(cleanPhone ? { phone: cleanPhone } : {}),
         plan: 'trial' as const,
-        minutesBalance: 0,
+        minutesBalance: initialTrialMinutes,
         status: 'active' as const,
         todayCalls: 0,
         totalCalls: 0,
@@ -364,22 +520,72 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const superAdmin = await checkIsSuperAdmin(cleanEmail);
       setIsSuperAdmin(superAdmin);
 
-      return { isSuperAdmin: superAdmin };
+      return { isSuperAdmin: superAdmin, deniedAdmin: false };
     },
     [ensureSiteSettingsExists],
   );
 
-  const signIn = useCallback(async (email: string, password: string): Promise<AuthResult> => {
+  const signIn = useCallback(
+    async (
+      email: string,
+      password: string,
+      targetPortal: PortalMode = 'merchant',
+    ): Promise<AuthResult> => {
+      const cleanEmail = email.trim().toLowerCase();
+      pendingPortalRef.current = targetPortal;
+      adminCheckInFlightRef.current = targetPortal === 'admin';
+      setWrongPortalNotice(null);
+      setAdminLoginNotice(null);
+
+      try {
+        const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+        const superAdmin = await checkIsSuperAdmin(cleanEmail);
+
+        if (targetPortal === 'admin') {
+          if (!superAdmin) {
+            await rejectUnauthorizedAdmin(
+              'এই অ্যাকাউন্টটি সুপার অ্যাডমিন অনুমোদিত নয়। কেবল অনুমোদিত অ্যাডমিন ইমেইল প্রবেশ করতে পারবে।',
+            );
+            return { isSuperAdmin: false, deniedAdmin: true };
+          }
+          writeStoredPortalMode(cred.user.uid, 'admin');
+          setPortalMode('admin');
+          setIsSuperAdmin(true);
+          adminCheckInFlightRef.current = false;
+          pendingPortalRef.current = null;
+          return { isSuperAdmin: true, deniedAdmin: false };
+        }
+
+        // Merchant portal entry: even an allow-listed owner stays strictly in merchant mode
+        writeStoredPortalMode(cred.user.uid, 'merchant');
+        setPortalMode('merchant');
+        setIsSuperAdmin(superAdmin);
+        adminCheckInFlightRef.current = false;
+        pendingPortalRef.current = null;
+        return { isSuperAdmin: superAdmin, deniedAdmin: false };
+      } catch (err) {
+        adminCheckInFlightRef.current = false;
+        pendingPortalRef.current = null;
+        throw err;
+      }
+    },
+    [rejectUnauthorizedAdmin],
+  );
+
+  const sendPasswordReset = useCallback(async (email: string) => {
     const cleanEmail = email.trim().toLowerCase();
-    await signInWithEmailAndPassword(auth, cleanEmail, password);
-    const superAdmin = await checkIsSuperAdmin(cleanEmail);
-    setIsSuperAdmin(superAdmin);
-    return { isSuperAdmin: superAdmin };
+    await sendPasswordResetEmail(auth, cleanEmail);
   }, []);
 
   const logOut = useCallback(async () => {
+    pendingPortalRef.current = null;
+    adminCheckInFlightRef.current = false;
+    writeStoredPortalMode(null, null);
     await signOut(auth);
+    setPortalMode(null);
     setIsSuperAdmin(false);
+    setWrongPortalNotice(null);
+    setAdminLoginNotice(null);
     setUserLink(null);
     setTenant(null);
     setStaffProfile(null);
@@ -395,12 +601,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         authReady,
         profileLoading,
         isSuperAdmin,
+        portalMode,
+        wrongPortalNotice,
+        adminLoginNotice,
         isStaff,
         userLink,
         tenant,
         staffProfile,
         firestoreError,
         retryProfile,
+        setPortalModeForSession,
+        showWrongPortalNotice,
+        clearWrongPortalNotice,
+        clearAdminLoginNotice,
+        rejectUnauthorizedAdmin,
+        sendPasswordReset,
         signUp,
         signIn,
         logOut,

@@ -35,6 +35,7 @@ import {
   pickNextEligibleQueueItem,
   postCampaignWebhookWithRetry,
 } from '../../lib/campaignUtils';
+import { fetchDoNotCallPhoneSet, syncCustomerFromCall } from '../../lib/customerCrmUtils';
 import { db } from '../../lib/firebase';
 import type { AudioLevels, TranscriptEntry } from '../../lib/geminiLiveSession';
 import {
@@ -68,6 +69,7 @@ interface CampaignRunnerStageProps {
   sipSettings: SipSettingsRecord | null;
   activeLocks: OutboundLockRecord[];
   webhookSettings: CampaignWebhookSettings | null;
+  doNotCallPhones?: Set<string>;
   onExitStage: () => void;
 }
 
@@ -98,6 +100,7 @@ export function CampaignRunnerStage({
   sipSettings,
   activeLocks,
   webhookSettings,
+  doNotCallPhones,
   onExitStage,
 }: CampaignRunnerStageProps) {
   const { user, userLink, staffProfile } = useAuth();
@@ -121,6 +124,7 @@ export function CampaignRunnerStage({
   const [pendingStopAfterCall, setPendingStopAfterCall] = useState(false);
   const [pendingPauseAfterCall, setPendingPauseAfterCall] = useState(false);
   const [feedEvents, setFeedEvents] = useState<RunnerFeedEvent[]>([]);
+  const [dncSkippedCount, setDncSkippedCount] = useState(0);
   const [resumeNonce, setResumeNonce] = useState(0);
 
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -141,6 +145,12 @@ export function CampaignRunnerStage({
   webhookRef.current = webhookSettings;
   const balanceRef = useRef(tenant.minutesBalance ?? 0);
   balanceRef.current = tenant.minutesBalance ?? 0;
+  const dncRef = useRef<Set<string>>(new Set(doNotCallPhones ?? []));
+  useEffect(() => {
+    if (doNotCallPhones) {
+      dncRef.current = new Set(doNotCallPhones);
+    }
+  }, [doNotCallPhones]);
 
   // Control flags
   const pauseRequestedRef = useRef(false);
@@ -213,6 +223,14 @@ export function CampaignRunnerStage({
       pauseRequestedRef.current = false;
       stopRequestedRef.current = false;
       skippedPhonesThisPassRef.current.clear();
+      setDncSkippedCount(0);
+
+      try {
+        const latestDnc = await fetchDoNotCallPhoneSet(db, tenantId);
+        dncRef.current = latestDnc;
+      } catch {
+        // Keep prop snapshot if network read fails temporarily
+      }
 
       await updateDoc(doc(db, 'tenants', tenantId, 'campaigns', campaignRef.current.id), {
         status: 'running',
@@ -381,6 +399,37 @@ export function CampaignRunnerStage({
           return;
         }
 
+        // 6b. Pre-dial Do-Not-Call (DNC) guardrail
+        if (dncRef.current.has(nextItem.phone)) {
+          skippedPhonesThisPassRef.current.add(nextItem.phone);
+          setDncSkippedCount((c) => c + 1);
+          await updateDoc(
+            doc(
+              db,
+              'tenants',
+              tenantId,
+              'campaigns',
+              currCampaign.id,
+              'queue',
+              nextItem.id,
+            ),
+            {
+              status: 'done',
+              outcomeNote: 'কল করবেন না তালিকাভুক্ত — বাদ দেওয়া হয়েছে',
+              updatedAt: serverTimestamp(),
+            },
+          ).catch(() => undefined);
+          pushFeed({
+            name: nextItem.name,
+            phone: nextItem.phone,
+            orderId: nextItem.orderId,
+            outcomeLabel: 'কল করবেন না — বাদ',
+            tone: 'warn',
+            detail: 'CRM তালিকায় ব্লক করা আছে',
+          });
+          continue;
+        }
+
         // 7. SIP channel capacity check
         const chCap = checkChannelCapacity(
           locksRef.current,
@@ -525,6 +574,20 @@ export function CampaignRunnerStage({
           payload,
           outcome: finalQueueStatus,
         });
+
+        await syncCustomerFromCall(db, tenantId, {
+          callId: callDocId || `camp_${callStartedMs}`,
+          customerPhone: nextItem.phone,
+          customerName: nextItem.name,
+          status: payload.status,
+          outcome: finalQueueStatus,
+          orderValueBdt: nextItem.amount || null,
+          summary:
+            finalNote ||
+            `${currCampaign.name}${nextItem.orderId ? ` · #${nextItem.orderId}` : ''}`,
+          channel: 'campaign',
+          source: 'campaign',
+        }).catch(() => undefined);
 
         // Create callback ticket in লাইভ কল -> কলব্যাক if customer asked for callback
         if (finalQueueStatus === 'callback') {
@@ -907,6 +970,15 @@ export function CampaignRunnerStage({
               কল চলাকালীন এই ব্রাউজার ট্যাব খোলা রাখতে হবে — আনঅ্যাটেন্ডেড অটো-কলিং নয়
             </span>
           </div>
+
+          {dncSkippedCount > 0 && (
+            <div className="w-full max-w-xl rounded-2xl border border-[#E4572E]/45 bg-[#E4572E]/16 px-4 py-2 flex items-center justify-center gap-2 text-xs font-semibold text-[#FFB09A]">
+              <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={2} />
+              <span>
+                {toBanglaNumber(dncSkippedCount)}টি নাম্বার "কল করবেন না" তালিকায় থাকায় কল বাদ দেওয়া হয়েছে
+              </span>
+            </div>
+          )}
 
           {/* Campaign Name & Phase */}
           <div className="space-y-1">

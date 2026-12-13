@@ -528,3 +528,91 @@ export async function appendStaffWebRtcIce(
     staffIce: arrayUnion(candidateJson),
   });
 }
+
+export const STAFF_APP_ONLINE_WINDOW_MS = 60_000;
+
+export interface StaffMobileAppStatus {
+  installed: boolean;
+  online: boolean;
+  revoked: boolean;
+  deviceModel: string | null;
+  lastSeenLabel: string;
+}
+
+const BANGLA_DIGITS_LOCAL = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+
+function toBnDigits(value: number | string): string {
+  return String(value).replace(/\d/g, (d) => BANGLA_DIGITS_LOCAL[Number(d)] ?? d);
+}
+
+export function formatRelativeBanglaSeen(
+  ts: Timestamp | string | null | undefined,
+  nowMs: number = Date.now(),
+): string {
+  const ms = getTimestampMs(ts);
+  if (ms <= 0) return 'অজানা';
+  const diffSec = Math.max(0, Math.floor((nowMs - ms) / 1000));
+  if (diffSec < 45) return 'এইমাত্র';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${toBnDigits(diffMin)} মিনিট আগে`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${toBnDigits(diffHour)} ঘণ্টা আগে`;
+  const diffDay = Math.floor(diffHour / 24);
+  return `${toBnDigits(diffDay)} দিন আগে`;
+}
+
+export function getStaffMobileAppStatus(
+  member: Pick<StaffMemberRecord, 'mobileApp'>,
+  nowMs: number = Date.now(),
+): StaffMobileAppStatus {
+  const app = member.mobileApp;
+  if (!app || !app.installed || app.status !== 'active') {
+    return {
+      installed: false,
+      online: false,
+      revoked: app?.status === 'revoked',
+      deviceModel: null,
+      lastSeenLabel: '—',
+    };
+  }
+
+  const lastSeenMs = getTimestampMs(app.lastSeenAt);
+  const online = lastSeenMs > 0 && nowMs - lastSeenMs <= STAFF_APP_ONLINE_WINDOW_MS;
+  return {
+    installed: true,
+    online,
+    revoked: false,
+    deviceModel: app.deviceModel || 'Android',
+    lastSeenLabel: formatRelativeBanglaSeen(app.lastSeenAt, nowMs),
+  };
+}
+
+export function buildStaffAppDeepLink(params: {
+  tenantId: string;
+  businessName: string;
+  inviteToken?: string | null;
+  email?: string | null;
+  extension?: number | null;
+}): string {
+  const qs = new URLSearchParams();
+  if (params.inviteToken) {
+    qs.set('token', params.inviteToken.trim());
+    if (params.businessName.trim()) {
+      qs.set('business', params.businessName.trim());
+    }
+    return `xona-staff://invite?${qs.toString()}`;
+  }
+
+  qs.set('tenant', params.tenantId.trim());
+  if (params.businessName.trim()) {
+    qs.set('business', params.businessName.trim());
+  }
+  if (params.email?.trim()) {
+    qs.set('email', params.email.trim().toLowerCase());
+  }
+  if (typeof params.extension === 'number' && Number.isFinite(params.extension)) {
+    qs.set('ext', String(params.extension));
+  }
+  return `xona-staff://login?${qs.toString()}`;
+}
+

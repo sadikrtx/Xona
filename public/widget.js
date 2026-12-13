@@ -22,7 +22,7 @@
     // Fallback to current origin
   }
 
-  var FIREBASE_PROJECT_ID = 'xona-bd';
+  var FIREBASE_PROJECT_ID = 'xonacall';
   var CONFIG_ENDPOINT =
     'https://firestore.googleapis.com/v1/projects/' +
     FIREBASE_PROJECT_ID +

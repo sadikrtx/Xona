@@ -85,9 +85,101 @@ export interface PublicWidgetRecord {
   updatedAt?: Timestamp | null;
 }
 
+export interface TenantAlertSettings {
+  enabled: boolean;
+  missedCallSpikeEnabled: boolean;
+  missedCallThreshold: number;
+  lowBalanceEnabled: boolean;
+  lowBalanceThreshold: number;
+  allStaffOfflineEnabled: boolean;
+  campaignFinishedEnabled: boolean;
+  cooldownMinutes: number;
+  whatsappNumber?: string;
+  notifyEmail?: string;
+}
+
+export type AlertType =
+  | 'missed_spike'
+  | 'low_balance'
+  | 'all_staff_offline'
+  | 'campaign_finished';
+
+export interface TenantAlertRecord {
+  id: string;
+  tenantId: string;
+  type: AlertType;
+  title: string;
+  message: string;
+  severity: 'warning' | 'critical' | 'info';
+  actionTab?: TenantTabId;
+  actionLabel?: string;
+  acknowledged: boolean;
+  createdAtMs: number;
+  createdAt?: Timestamp | null;
+}
+
+export type SupervisorActionType = 'listen' | 'whisper' | 'takeover' | 'end';
+
+export interface SupervisorLogRecord {
+  id: string;
+  tenantId: string;
+  callId: string;
+  customerName?: string | null;
+  customerPhone?: string | null;
+  action: SupervisorActionType;
+  note?: string | null;
+  actorUid: string;
+  actorName: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface LaunchFaqItem {
+  id: string;
+  question: string;
+  answer: string;
+}
+
+export interface LaunchContactInfo {
+  phone: string;
+  whatsapp: string;
+  email: string;
+  address: string;
+  hours: string;
+}
+
+export interface LaunchPolicyContent {
+  privacy: string;
+  terms: string;
+  refund: string;
+}
+
+export interface LaunchSettings {
+  heroTitle: string;
+  heroSubtitle: string;
+  heroCtaLabel: string;
+  demoCapMinutes: number;
+  demoTenantId: string;
+  demoWidgetKey: string;
+  trialMinutes: number;
+  announcementActive: boolean;
+  announcementText: string;
+  maintenanceMode: boolean;
+  maintenanceText: string;
+  faqs: LaunchFaqItem[];
+  contact: LaunchContactInfo;
+  policies: LaunchPolicyContent;
+  updatedAt?: Timestamp | null;
+}
+
+export interface TenantCrmSettings {
+  useCallerNameInAiGreeting?: boolean;
+  anonymiseCallsOnCustomerDelete?: boolean;
+}
+
 export interface TenantRecord {
   tenantId: string;
   businessName: string;
+  businessType?: string;
   ownerUid: string;
   ownerName: string;
   ownerEmail: string;
@@ -97,6 +189,7 @@ export interface TenantRecord {
   plan: TenantPlan;
   minutesBalance: number;
   status: TenantStatus;
+  statusReason?: string | null;
   todayCalls: number;
   totalCalls: number;
   setup?: TenantSetupFlags;
@@ -107,6 +200,9 @@ export interface TenantRecord {
   widgetKey?: string;
   allowedOrigins?: string[];
   widgetSettings?: TenantWidgetSettings;
+  alertSettings?: TenantAlertSettings;
+  recordingConsentEnabled?: boolean;
+  crmSettings?: TenantCrmSettings;
   createdAt?: Timestamp | null;
 }
 
@@ -147,6 +243,22 @@ export interface CallRecord {
 export type StaffRole = 'owner' | 'staff';
 export type StaffAvailability = 'available' | 'busy' | 'away';
 
+export interface StaffMobileAppDevice {
+  installed: boolean;
+  deviceId: string;
+  deviceModel: string;
+  platform: 'android';
+  appVersion?: string | null;
+  fcmToken?: string | null;
+  status: 'active' | 'revoked';
+  pairedAt?: Timestamp | null;
+  lastSeenAt?: Timestamp | null;
+}
+
+export interface StaffPermissions {
+  canExportCrm?: boolean;
+}
+
 export interface StaffMemberRecord {
   uid: string;
   email: string;
@@ -159,6 +271,82 @@ export interface StaffMemberRecord {
   lastSeenAt?: Timestamp | null;
   createdAt?: Timestamp | null;
   inviteToken?: string;
+  mobileApp?: StaffMobileAppDevice | null;
+  permissions?: StaffPermissions | null;
+}
+
+export type BdOperatorName =
+  | 'Grameenphone'
+  | 'Banglalink'
+  | 'Robi'
+  | 'Teletalk'
+  | 'অন্যান্য';
+
+export type CustomerSourceType = 'call' | 'csv' | 'manual' | 'campaign';
+
+export interface CustomerRecord {
+  id: string;
+  customerId: string;
+  tenantId: string;
+  phone: string;
+  normalizedPhone: string;
+  name: string;
+  operator: BdOperatorName;
+  firstCallAt?: Timestamp | null;
+  lastCallAt?: Timestamp | null;
+  lastCallStatus?: string | null;
+  lastCallSummary?: string | null;
+  lastCallChannel?: string | null;
+  totalCalls: number;
+  confirmedOrders: number;
+  cancelledOrders: number;
+  noAnswerCalls: number;
+  totalValueBdt: number;
+  tags: string[];
+  preferredTime?: string | null;
+  address?: string | null;
+  doNotCall: boolean;
+  doNotCallAt?: Timestamp | null;
+  source?: CustomerSourceType;
+  syncedCallIds?: string[];
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface CustomerNoteRecord {
+  id: string;
+  customerId: string;
+  tenantId: string;
+  text: string;
+  authorUid: string;
+  authorName: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface CrmExportLogRecord {
+  id: string;
+  tenantId: string;
+  actorUid: string;
+  actorName: string;
+  actorRole: 'owner' | 'staff';
+  exportedCount: number;
+  filterSummary: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface CustomerRecognitionInfo {
+  customerId: string;
+  normalizedPhone: string;
+  name: string;
+  operator: BdOperatorName;
+  totalCalls: number;
+  confirmedOrders: number;
+  cancelledOrders: number;
+  totalValueBdt: number;
+  lastCallSummary?: string | null;
+  tags: string[];
+  preferredTime?: string | null;
+  doNotCall: boolean;
 }
 
 export type StaffInviteStatus = 'pending' | 'accepted' | 'revoked';
@@ -215,6 +403,9 @@ export interface IncomingCallRecord {
   customerIce?: string[];
   staffAnswer?: string | null;
   staffIce?: string[];
+  supervisorWhisper?: string | null;
+  supervisorWhisperAt?: Timestamp | null;
+  supervisorWhisperBy?: string | null;
 }
 
 export interface SipSettingsRecord {
@@ -235,8 +426,113 @@ export interface OutboundLockRecord {
   phone: string;
   staffId: string;
   staffName: string;
-  mode?: 'staff' | 'ai';
+  mode?: 'staff' | 'ai' | 'sim';
   startedAt?: Timestamp | null;
+}
+
+export type SimGatewayCallState =
+  | 'idle'
+  | 'dialing'
+  | 'ringing'
+  | 'in_call'
+  | 'incoming_ringing';
+
+export type SimDialCommandStatus =
+  | 'pending'
+  | 'dialing'
+  | 'ringing'
+  | 'answered'
+  | 'completed'
+  | 'no-answer'
+  | 'busy'
+  | 'failed'
+  | 'rejected'
+  | 'cancelled';
+
+export interface SimDialCommand {
+  commandId: string;
+  phone: string;
+  customerName?: string | null;
+  orderId?: string | null;
+  note?: string | null;
+  requestedByUid: string;
+  requestedByName: string;
+  requestedByExtension: number;
+  status: SimDialCommandStatus;
+  reason?: string | null;
+  durationSeconds?: number | null;
+  createdAt?: Timestamp | string | null;
+  updatedAt?: Timestamp | string | null;
+}
+
+export interface SimIncomingEvent {
+  eventId: string;
+  phone: string;
+  status: 'ringing' | 'answered' | 'missed' | 'ended';
+  startedAt?: Timestamp | string | null;
+  endedAt?: Timestamp | string | null;
+  durationSeconds?: number | null;
+}
+
+export interface SimMissedCallEvent {
+  eventId: string;
+  phone: string;
+  occurredAt?: Timestamp | string | null;
+  ticketId?: string | null;
+}
+
+export interface SimPairingCodeRecord {
+  code: string;
+  tenantId: string;
+  businessName: string;
+  status: 'pending' | 'claimed' | 'revoked';
+  expiresAt?: Timestamp | null;
+  createdAt?: Timestamp | null;
+  claimedAt?: Timestamp | null;
+  claimedDeviceId?: string | null;
+  claimedDeviceModel?: string | null;
+}
+
+export interface SimGatewayPointerRecord {
+  tenantId: string;
+  gatewayKey: string;
+  deviceId: string;
+  deviceModel: string;
+  simNumber?: string | null;
+  operatorName?: string | null;
+  status: 'active' | 'unpaired';
+  pairingCode?: string | null;
+  pairedAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface SimGatewayLinkRecord {
+  gatewayKey: string;
+  tenantId: string;
+  businessName: string;
+  deviceId: string;
+  deviceModel: string;
+  simNumber?: string | null;
+  operatorName?: string | null;
+  batteryLevel?: number | null;
+  signalLevel?: number | null;
+  activeSimSlot?: number | null;
+  status: 'active' | 'unpaired';
+  paused: boolean;
+  callState: SimGatewayCallState;
+  todayOutgoing?: number;
+  todayIncoming?: number;
+  todayMissed?: number;
+  dailyDialCount?: number;
+  dailyDialLimit?: number;
+  dailyDialDateKey?: string | null;
+  activeCommand?: SimDialCommand | null;
+  liveIncomingCall?: SimIncomingEvent | null;
+  lastMissedCall?: SimMissedCallEvent | null;
+  pairingCode?: string | null;
+  pairedAt?: Timestamp | null;
+  lastSeenAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
 }
 
 export interface CallbackTicketRecord {
@@ -450,6 +746,7 @@ export type TenantTabId =
   | 'dashboard'
   | 'live-calls'
   | 'call-history'
+  | 'customers'
   | 'campaigns'
   | 'knowledge'
   | 'staff'
@@ -464,6 +761,7 @@ export type AdminTabId =
   | 'calls'
   | 'billing'
   | 'plans'
+  | 'launch'
   | 'settings';
 
 export interface KnowledgeCategoryMeta {

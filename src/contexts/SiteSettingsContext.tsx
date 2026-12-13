@@ -1,7 +1,18 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { doc, getDoc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+} from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import type { PlanSettings } from '../types/xona';
+import { DEFAULT_LAUNCH_SETTINGS, mergeLaunchSettings } from '../lib/launchDefaults';
+import type { BillingPlanRecord, LaunchSettings, PlanSettings } from '../types/xona';
 
 const DEFAULT_SITE_NAME = 'Xona';
 
@@ -9,10 +20,14 @@ interface SiteSettingsContextValue {
   siteName: string;
   workerUrl: string;
   plans: PlanSettings | null;
+  activePlans: BillingPlanRecord[];
+  launchSettings: LaunchSettings;
+  launchLoaded: boolean;
   settingsLoaded: boolean;
   ensureSiteSettingsExists: () => Promise<void>;
   updateSiteName: (nextName: string) => Promise<void>;
   updateWorkerUrl: (nextUrl: string) => Promise<void>;
+  updateLaunchSettings: (next: LaunchSettings) => Promise<void>;
 }
 
 const SiteSettingsContext = createContext<SiteSettingsContextValue | undefined>(undefined);
@@ -21,6 +36,9 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
   const [siteName, setSiteName] = useState<string>(DEFAULT_SITE_NAME);
   const [workerUrl, setWorkerUrl] = useState<string>('');
   const [plans, setPlans] = useState<PlanSettings | null>(null);
+  const [activePlans, setActivePlans] = useState<BillingPlanRecord[]>([]);
+  const [launchSettings, setLaunchSettings] = useState<LaunchSettings>(DEFAULT_LAUNCH_SETTINGS);
+  const [launchLoaded, setLaunchLoaded] = useState(false);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
 
   useEffect(() => {
@@ -67,9 +85,49 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
       },
     );
 
+    const catalogQuery = query(
+      collection(db, 'plans'),
+      orderBy('sortOrder', 'asc'),
+      limit(50),
+    );
+    const unsubscribeCatalog = onSnapshot(
+      catalogQuery,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<BillingPlanRecord, 'id'>),
+          }))
+          .filter((p) => p.isActive === true);
+        setActivePlans(list);
+      },
+      (error) => {
+        console.warn('Could not listen to public plans catalog:', error.message);
+      },
+    );
+
+    const launchRef = doc(db, 'settings', 'launch');
+    const unsubscribeLaunch = onSnapshot(
+      launchRef,
+      (snap) => {
+        if (snap.exists()) {
+          setLaunchSettings(mergeLaunchSettings(snap.data() as Partial<LaunchSettings>));
+        } else {
+          setLaunchSettings(DEFAULT_LAUNCH_SETTINGS);
+        }
+        setLaunchLoaded(true);
+      },
+      (error) => {
+        console.warn('Could not listen to settings/launch (using defaults):', error.message);
+        setLaunchLoaded(true);
+      },
+    );
+
     return () => {
       unsubscribeSite();
       unsubscribePlans();
+      unsubscribeCatalog();
+      unsubscribeLaunch();
     };
   }, []);
 
@@ -95,7 +153,6 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
         });
       }
     } catch (error) {
-      // If another client created it concurrently or rules reject, do not crash user flow
       console.warn('Could not initialize settings/site:', error);
     }
   }, []);
@@ -160,16 +217,61 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
     [siteName],
   );
 
+  const updateLaunchSettings = useCallback(async (next: LaunchSettings) => {
+    const clean = mergeLaunchSettings(next);
+    const payload = {
+      heroTitle: clean.heroTitle.slice(0, 200),
+      heroSubtitle: clean.heroSubtitle.slice(0, 600),
+      heroCtaLabel: clean.heroCtaLabel.slice(0, 100),
+      demoCapMinutes: Math.max(1, Math.min(15, Math.round(clean.demoCapMinutes))),
+      demoTenantId: clean.demoTenantId.slice(0, 128),
+      demoWidgetKey: clean.demoWidgetKey.slice(0, 128),
+      trialMinutes: Math.max(0, Math.min(60, Math.round(clean.trialMinutes))),
+      announcementActive: Boolean(clean.announcementActive),
+      announcementText: clean.announcementText.slice(0, 300),
+      maintenanceMode: Boolean(clean.maintenanceMode),
+      maintenanceText: clean.maintenanceText.slice(0, 400),
+      faqs: clean.faqs.slice(0, 30).map((item, idx) => ({
+        id: item.id || `faq-${idx + 1}`,
+        question: item.question.slice(0, 240),
+        answer: item.answer.slice(0, 1500),
+      })),
+      contact: {
+        phone: clean.contact.phone.slice(0, 40),
+        whatsapp: clean.contact.whatsapp.slice(0, 40),
+        email: clean.contact.email.slice(0, 150),
+        address: clean.contact.address.slice(0, 250),
+        hours: clean.contact.hours.slice(0, 120),
+      },
+      policies: {
+        privacy: clean.policies.privacy.slice(0, 12000),
+        terms: clean.policies.terms.slice(0, 12000),
+        refund: clean.policies.refund.slice(0, 12000),
+      },
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      await setDoc(doc(db, 'settings', 'launch'), payload, { merge: true });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'settings/launch');
+    }
+  }, []);
+
   return (
     <SiteSettingsContext.Provider
       value={{
         siteName,
         workerUrl,
         plans,
+        activePlans,
+        launchSettings,
+        launchLoaded,
         settingsLoaded,
         ensureSiteSettingsExists,
         updateSiteName,
         updateWorkerUrl,
+        updateLaunchSettings,
       }}
     >
       {children}

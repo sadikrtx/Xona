@@ -232,6 +232,7 @@ export interface ParsedCustomerImportRow {
   amount: number;
   valid: boolean;
   isDuplicate: boolean;
+  isDncBlocked?: boolean;
   skipReason?: string;
   otherCampaignWarning?: string;
 }
@@ -242,6 +243,7 @@ export interface CustomerImportParseResult {
   validCount: number;
   invalidCount: number;
   duplicateCount: number;
+  blockedDncCount: number;
   crossCampaignWarningCount: number;
 }
 
@@ -254,6 +256,7 @@ export function parseCustomerImportLines(
   rawText: string,
   existingCampaignPhones: Set<string>,
   otherActiveCampaignPhones: Map<string, string>,
+  doNotCallPhones?: Set<string>,
 ): CustomerImportParseResult {
   const rawLines = rawText.split(/\r?\n/);
   const rows: ParsedCustomerImportRow[] = [];
@@ -347,6 +350,22 @@ export function parseCustomerImportLines(
 
     const normPhone = phoneRes.normalized;
 
+    if (doNotCallPhones?.has(normPhone)) {
+      rows.push({
+        lineNumber: idx + 1,
+        rawLine,
+        name: rawName.slice(0, 120),
+        phone: normPhone,
+        orderId: rawOrderId.slice(0, 100),
+        amount: amountRes.value,
+        valid: false,
+        isDuplicate: false,
+        isDncBlocked: true,
+        skipReason: '"কল করবেন না" তালিকায় থাকায় বাদ দেওয়া হয়েছে',
+      });
+      continue;
+    }
+
     if (existingCampaignPhones.has(normPhone) || batchSeenPhones.has(normPhone)) {
       rows.push({
         lineNumber: idx + 1,
@@ -385,12 +404,15 @@ export function parseCustomerImportLines(
   let validCount = 0;
   let invalidCount = 0;
   let duplicateCount = 0;
+  let blockedDncCount = 0;
   let crossCampaignWarningCount = 0;
 
   for (const r of rows) {
     if (r.valid) {
       validCount += 1;
       if (r.otherCampaignWarning) crossCampaignWarningCount += 1;
+    } else if (r.isDncBlocked) {
+      blockedDncCount += 1;
     } else if (r.isDuplicate) {
       duplicateCount += 1;
     } else {
@@ -404,6 +426,7 @@ export function parseCustomerImportLines(
     validCount,
     invalidCount,
     duplicateCount,
+    blockedDncCount,
     crossCampaignWarningCount,
   };
 }
@@ -412,6 +435,7 @@ export function validateSingleCustomerInput(
   input: { name: string; phone: string; orderId?: string; amount?: string },
   existingCampaignPhones: Set<string>,
   otherActiveCampaignPhones: Map<string, string>,
+  doNotCallPhones?: Set<string>,
 ): {
   valid: boolean;
   name: string;
@@ -435,6 +459,17 @@ export function validateSingleCustomerInput(
       orderId: (input.orderId || '').trim(),
       amount: 0,
       error: phoneRes.error || 'সঠিক বাংলাদেশি মোবাইল নাম্বার দিন',
+    };
+  }
+
+  if (doNotCallPhones?.has(phoneRes.normalized)) {
+    return {
+      valid: false,
+      name,
+      phone: phoneRes.normalized,
+      orderId: (input.orderId || '').trim(),
+      amount: 0,
+      error: 'এই নাম্বারটি "কল করবেন না" তালিকায় আছে — ক্যাম্পেইনে যোগ করা যাবে না',
     };
   }
 

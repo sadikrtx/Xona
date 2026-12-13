@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   Globe,
+  Headphones,
   Info,
   Phone,
   PhoneCall,
@@ -34,29 +35,46 @@ import {
   sanitizeTelHref,
 } from '../../lib/callHistoryUtils';
 import { db } from '../../lib/firebase';
+import {
+  formatBdtCompact,
+  lookupCustomerRecognition,
+  syncCustomerFromCall,
+} from '../../lib/customerCrmUtils';
 import { evaluateOfficeHours } from '../../lib/handoffUtils';
+import { evaluateSimGatewayStatus } from '../../lib/simGatewayUtils';
 import { isSipSoftphoneReady, normalizeBdPhone } from '../../lib/sipUtils';
 import {
   formatBanglaDateTime,
   toBanglaNumber,
   type CallbackTicketRecord,
+  type CustomerRecognitionInfo,
   type IncomingCallRecord,
   type OutboundLockRecord,
+  type SimGatewayLinkRecord,
   type SipSettingsRecord,
+  type StaffMemberRecord,
   type TenantRecord,
   type TenantTabId,
 } from '../../types/xona';
 import { VoiceOrb } from '../VoiceOrb';
 import { CallStage } from './CallStage';
 import { SoftphoneDialerStage } from './SoftphoneDialerStage';
+import { SupervisorLiveView } from './SupervisorLiveView';
 
-export type LiveCallSubTab = 'live' | 'callbacks' | 'dialer';
+export type LiveCallSubTab = 'live' | 'supervisor' | 'callbacks' | 'dialer';
 
 interface TenantLiveCallTabProps {
   tenant: TenantRecord | null;
   sipSettings?: SipSettingsRecord | null;
+  simGatewayLink?: SimGatewayLinkRecord | null;
   incomingCalls?: IncomingCallRecord[];
-  prefillDial?: { phone: string; name?: string | null; nonce: number } | null;
+  staffList?: StaffMemberRecord[];
+  prefillDial?: {
+    phone: string;
+    name?: string | null;
+    mode?: 'staff' | 'sim' | 'ai';
+    nonce: number;
+  } | null;
   onClearPrefillDial?: () => void;
   onNavigateTab: (tab: TenantTabId) => void;
   isStaff?: boolean;
@@ -76,7 +94,9 @@ function formatTicketCreatedLabel(ticket: CallbackTicketRecord): string {
 export function TenantLiveCallTab({
   tenant,
   sipSettings = null,
+  simGatewayLink = null,
   incomingCalls = [],
+  staffList = [],
   prefillDial = null,
   onClearPrefillDial,
   onNavigateTab,
@@ -105,8 +125,30 @@ export function TenantLiveCallTab({
   const [localPrefill, setLocalPrefill] = useState<{
     phone: string;
     name?: string | null;
+    mode?: 'staff' | 'sim' | 'ai';
     nonce: number;
   } | null>(prefillDial);
+
+  // Optional test-caller phone/name for live-stage CRM auto-build & repeat-caller recognition
+  const [testCallerOpen, setTestCallerOpen] = useState(false);
+  const [testCallerPhone, setTestCallerPhone] = useState('');
+  const [testCallerName, setTestCallerName] = useState('');
+  const [testRecognition, setTestRecognition] = useState<CustomerRecognitionInfo | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const norm = normalizeBdPhone(testCallerPhone);
+    if (!tenantId || !norm.valid) {
+      setTestRecognition(null);
+      return;
+    }
+    void lookupCustomerRecognition(db, tenantId, norm.normalized).then((info) => {
+      if (!cancelled) setTestRecognition(info);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [tenantId, testCallerPhone]);
 
   // Keep office-hours evaluation updated every 60s
   useEffect(() => {
@@ -263,6 +305,11 @@ export function TenantLiveCallTab({
   }, [incomingCalls, recentCallPhones]);
 
   const sipReadyCheck = useMemo(() => isSipSoftphoneReady(sipSettings), [sipSettings]);
+  const simGatewayReady = useMemo(
+    () => evaluateSimGatewayStatus(simGatewayLink, nowTick).canDial,
+    [simGatewayLink, nowTick],
+  );
+  const canDialInApp = sipReadyCheck.ready || simGatewayReady;
 
   const pendingCallbacksCount = useMemo(
     () => sortedCallbacks.filter((c) => c.status === 'pending').length,
@@ -390,6 +437,28 @@ export function TenantLiveCallTab({
           <button
             type="button"
             role="tab"
+            aria-selected={subTab === 'supervisor'}
+            onClick={() => setSubTab('supervisor')}
+            className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 rounded-full px-4 sm:px-5 py-2 text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+              subTab === 'supervisor'
+                ? 'bg-[#0E6B5C] text-[#FAF6F0] shadow-sm'
+                : 'text-[#355952] dark:text-[#B9CFC9] hover:text-[#06231E] dark:hover:text-[#FAF6F0]'
+            }`}
+          >
+            <Headphones className="h-3.5 w-3.5" strokeWidth={1.9} />
+            <span>সুপারভাইজার</span>
+            {incomingCalls.filter((c) => c.status === 'ringing' || c.status === 'answered').length > 0 && (
+              <span className="rounded-full bg-[#2FBF71] text-[#06231E] px-1.5 py-0.5 text-[10px] font-bold leading-none tabular-nums">
+                {toBanglaNumber(
+                  incomingCalls.filter((c) => c.status === 'ringing' || c.status === 'answered').length,
+                )}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
             aria-selected={subTab === 'dialer'}
             onClick={() => setSubTab('dialer')}
             className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 rounded-full px-4 sm:px-5 py-2 text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
@@ -448,14 +517,14 @@ export function TenantLiveCallTab({
                     </button>
                   )}
 
-                  {sipReadyCheck.ready && (
+                  {canDialInApp && (
                     <button
                       type="button"
                       onClick={() => setSubTab('dialer')}
                       className="inline-flex items-center gap-2 rounded-full border border-[#E9A426]/55 bg-[#E9A426]/14 px-5 py-3 text-sm font-semibold text-[#E9A426] hover:bg-[#E9A426]/22 cursor-pointer"
                     >
                       <PhoneOutgoing className="h-4 w-4" strokeWidth={2} />
-                      <span>096 ডায়ালার খুলুন</span>
+                      <span>{sipReadyCheck.ready ? '096 ডায়ালার খুলুন' : 'SIM ডায়ালার খুলুন'}</span>
                     </button>
                   )}
                 </div>
@@ -515,6 +584,76 @@ export function TenantLiveCallTab({
                 </div>
               </div>
 
+              {/* Optional Test Caller Strip (CRM Card + Repeat-Caller Recognition Check) */}
+              <div className="xona-glass px-4 py-3 sm:px-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs text-[#274640] dark:text-[#B9CFC9]">
+                    <User className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={2} />
+                    <span>
+                      {testRecognition ? (
+                        <>
+                          পরিচিত কাস্টমার: <strong className="text-[#06231E] dark:text-[#FAF6F0]">{testRecognition.name || testRecognition.normalizedPhone}</strong>
+                          {' · '}{toBanglaNumber(testRecognition.totalCalls)} বার কল
+                          {testRecognition.confirmedOrders > 0 && ` · ${toBanglaNumber(testRecognition.confirmedOrders)}টি অর্ডার`}
+                        </>
+                      ) : (
+                        'টেস্ট কলারের নাম্বার দিলে কল শেষে কাস্টমার কার্ড তৈরি হবে ও রিপিট-কলার চেনা যাবে'
+                      )}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTestCallerOpen((prev) => !prev)}
+                    className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+                  >
+                    {testCallerOpen ? 'বন্ধ করুন' : 'কলার তথ্য দিন'}
+                  </button>
+                </div>
+
+                {testCallerOpen && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      value={testCallerPhone}
+                      onChange={(e) => setTestCallerPhone(e.target.value)}
+                      placeholder="টেস্ট কলারের মোবাইল (01XXXXXXXXX)"
+                      className="xona-input font-mono text-xs sm:text-sm py-2"
+                    />
+                    <input
+                      type="text"
+                      maxLength={100}
+                      value={testCallerName}
+                      onChange={(e) => setTestCallerName(e.target.value)}
+                      placeholder="নাম (ঐচ্ছিক)"
+                      className="xona-input text-xs sm:text-sm py-2"
+                    />
+                  </div>
+                )}
+
+                {testRecognition && (
+                  <div className="rounded-xl border border-[#2FBF71]/35 bg-[#2FBF71]/10 px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                        {testRecognition.name || 'নাম জানা নেই'} · {testRecognition.operator}
+                        {testRecognition.confirmedOrders > 0 &&
+                          ` · ${toBanglaNumber(testRecognition.confirmedOrders)} অর্ডার (${formatBdtCompact(testRecognition.totalValueBdt)})`}
+                      </p>
+                      {testRecognition.lastCallSummary && (
+                        <p className="text-[11px] text-[#355952] dark:text-[#B9CFC9] truncate">
+                          শেষ কথা: {testRecognition.lastCallSummary}
+                        </p>
+                      )}
+                    </div>
+                    {testRecognition.doNotCall && (
+                      <span className="rounded-full bg-[#E4572E] text-[#FAF6F0] px-2.5 py-0.5 text-[10px] font-bold">
+                        কল করবেন না
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <CallStage
                 widgetKey={widgetKey}
                 workerUrl={workerUrl}
@@ -523,6 +662,34 @@ export function TenantLiveCallTab({
                 welcomeText={tenant?.widgetSettings?.welcomeText}
                 mode="tenant-test"
                 inOfficeHours={officeStatus.isOpen}
+                callerName={testCallerName.trim() || testRecognition?.name || undefined}
+                callerPhone={
+                  normalizeBdPhone(testCallerPhone).valid
+                    ? normalizeBdPhone(testCallerPhone).normalized
+                    : undefined
+                }
+                useCallerNameInGreeting={Boolean(tenant?.crmSettings?.useCallerNameInAiGreeting)}
+                onCallEnded={(info) => {
+                  const targetPhone =
+                    info.phone ||
+                    (normalizeBdPhone(testCallerPhone).valid
+                      ? normalizeBdPhone(testCallerPhone).normalized
+                      : '');
+                  if (!tenantId || !targetPhone) return;
+                  void syncCustomerFromCall(db, tenantId, {
+                    callId: info.callId,
+                    customerPhone: targetPhone,
+                    customerName: testCallerName.trim() || testRecognition?.name || null,
+                    status: 'completed',
+                    summary: info.summary || null,
+                    channel: 'widget',
+                    source: 'call',
+                  }).then(() => {
+                    void lookupCustomerRecognition(db, tenantId, targetPhone).then((updated) => {
+                      if (updated) setTestRecognition(updated);
+                    });
+                  });
+                }}
               />
             </div>
           )}
@@ -680,7 +847,7 @@ export function TenantLiveCallTab({
                           )}
                         </button>
 
-                        {sipReadyCheck.ready ? (
+                        {canDialInApp ? (
                           <button
                             type="button"
                             onClick={() => void handleDialCallbackTicket(ticket)}
@@ -734,15 +901,29 @@ export function TenantLiveCallTab({
         </section>
       )}
 
-      {/* TAB 3: SOFTPHONE DIALER */}
+      {/* TAB 3: SUPERVISOR LIVE VIEW */}
+      {subTab === 'supervisor' && (
+        <SupervisorLiveView
+          tenant={tenant}
+          staffList={staffList}
+          incomingCalls={incomingCalls}
+          simGatewayLink={simGatewayLink}
+          isStaff={isStaff}
+          onNavigateTab={onNavigateTab}
+        />
+      )}
+
+      {/* TAB 4: SOFTPHONE DIALER */}
       {subTab === 'dialer' && (
         <SoftphoneDialerStage
           tenant={tenant}
           sipSettings={sipSettings}
+          simGatewayLink={simGatewayLink}
           activeLocks={activeLocks}
           recentPhones={mergedRecentPhones}
           prefillPhone={localPrefill?.phone ?? null}
           prefillName={localPrefill?.name ?? null}
+          prefillMode={localPrefill?.mode ?? null}
           onClearPrefill={() => {
             setLocalPrefill(null);
             onClearPrefillDial?.();

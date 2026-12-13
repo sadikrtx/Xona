@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Bold Marigold X emblem -->
+    <path
+        android:fillColor="#E9A426"
+        android:pathData="M34,32 L44,32 L54,47 L64,32 L74,32 L59,54 L75,76 L65,76 L54,60 L43,76 L33,76 L49,54 Z" />
+    <!-- Subtle ivory SIM dot accent -->
+    <path
+        android:fillColor="#FAF6F0"
+        android:pathData="M54,22 A3.5,3.5 0 1,0 54,29 A3.5,3.5 0 1,0 54,22 Z" />
+</vector>

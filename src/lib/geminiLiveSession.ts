@@ -216,10 +216,18 @@ export class GeminiLiveCallController {
   private turnSeq = 0;
   private isAiSpeaking = false;
 
-  constructor(workerUrl: string, widgetKey: string, callbacks: GeminiLiveCallbacks) {
+  private readonly greetingInstruction?: string;
+
+  constructor(
+    workerUrl: string,
+    widgetKey: string,
+    callbacks: GeminiLiveCallbacks,
+    options?: { greetingInstruction?: string },
+  ) {
     this.workerUrl = workerUrl.trim().replace(/\/+$/, '');
     this.widgetKey = widgetKey.trim();
     this.callbacks = callbacks;
+    this.greetingInstruction = options?.greetingInstruction;
   }
 
   public async start(): Promise<WorkerSessionSuccess> {
@@ -518,7 +526,13 @@ export class GeminiLiveCallController {
                 turns: [
                   {
                     role: 'user',
-                    parts: [{ text: 'কল শুরু হয়েছে, সালাম দিয়ে শুরু করুন।' }],
+                    parts: [
+                      {
+                        text:
+                          this.greetingInstruction?.trim() ||
+                          'কল শুরু হয়েছে, সালাম দিয়ে শুরু করুন।',
+                      },
+                    ],
                   },
                 ],
                 turnComplete: true,

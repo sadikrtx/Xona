@@ -232,7 +232,9 @@
   }
 
   .xona-print-receipt,
-  .xona-print-receipt * {
+  .xona-print-receipt *,
+  .xona-print-report,
+  .xona-print-report * {
     visibility: visible !important;
   }
 
@@ -248,6 +250,26 @@
     padding: 24px !important;
     margin: 0 !important;
     overflow: visible !important;
+  }
+
+  .xona-print-report {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    background: #ffffff !important;
+    color: #06231E !important;
+    padding: 20px !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+
+  .xona-print-report * {
+    color: #06231E !important;
+    border-color: rgba(14, 107, 92, 0.25) !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
   }
 
   .no-print {

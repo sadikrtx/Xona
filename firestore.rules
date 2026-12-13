@@ -60,6 +60,14 @@ service cloud.firestore {
       return isTenantOwner(tenantId) || isActiveTenantStaff(tenantId);
     }
 
+    function staffHasCrmExportPermission(tenantId) {
+      return isActiveTenantStaff(tenantId) &&
+        'permissions' in get(/databases/$(database)/documents/tenants/$(tenantId)/staff/$(request.auth.uid)).data &&
+        get(/databases/$(database)/documents/tenants/$(tenantId)/staff/$(request.auth.uid)).data.permissions is map &&
+        'canExportCrm' in get(/databases/$(database)/documents/tenants/$(tenantId)/staff/$(request.auth.uid)).data.permissions &&
+        get(/databases/$(database)/documents/tenants/$(tenantId)/staff/$(request.auth.uid)).data.permissions.canExportCrm == true;
+    }
+
     // Validation Blueprints
     function isValidSiteSettings(data) {
       return data.keys().hasAll(['siteName']) &&
@@ -85,6 +93,31 @@ service cloud.firestore {
         data.emails is list &&
         data.emails.size() <= 50 &&
         (data.emails.size() == 0 || (data.emails[0] is string && data.emails[0].size() >= 3 && data.emails[0].size() <= 254));
+    }
+
+    function isValidLaunchSettings(data) {
+      return data.keys().hasOnly([
+          'heroTitle', 'heroSubtitle', 'heroCtaLabel',
+          'demoCapMinutes', 'demoTenantId', 'demoWidgetKey',
+          'trialMinutes', 'announcementActive', 'announcementText',
+          'maintenanceMode', 'maintenanceText',
+          'faqs', 'contact', 'policies', 'updatedAt'
+        ]) &&
+        (!('heroTitle' in data) || (data.heroTitle is string && data.heroTitle.size() <= 200)) &&
+        (!('heroSubtitle' in data) || (data.heroSubtitle is string && data.heroSubtitle.size() <= 600)) &&
+        (!('heroCtaLabel' in data) || (data.heroCtaLabel is string && data.heroCtaLabel.size() <= 100)) &&
+        (!('demoCapMinutes' in data) || (data.demoCapMinutes is number && data.demoCapMinutes >= 1 && data.demoCapMinutes <= 15)) &&
+        (!('demoTenantId' in data) || (data.demoTenantId is string && data.demoTenantId.size() <= 128)) &&
+        (!('demoWidgetKey' in data) || (data.demoWidgetKey is string && data.demoWidgetKey.size() <= 128)) &&
+        (!('trialMinutes' in data) || (data.trialMinutes is number && data.trialMinutes >= 0 && data.trialMinutes <= 60)) &&
+        (!('announcementActive' in data) || data.announcementActive is bool) &&
+        (!('announcementText' in data) || (data.announcementText is string && data.announcementText.size() <= 300)) &&
+        (!('maintenanceMode' in data) || data.maintenanceMode is bool) &&
+        (!('maintenanceText' in data) || (data.maintenanceText is string && data.maintenanceText.size() <= 400)) &&
+        (!('faqs' in data) || (data.faqs is list && data.faqs.size() <= 30)) &&
+        (!('contact' in data) || (data.contact is map && data.contact.keys().hasOnly(['phone', 'whatsapp', 'email', 'address', 'hours']))) &&
+        (!('policies' in data) || (data.policies is map && data.policies.keys().hasOnly(['privacy', 'terms', 'refund']))) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
     function isValidTenantSetup(setup) {
@@ -145,6 +178,82 @@ service cloud.firestore {
         (!('welcomeText' in ws) || (ws.welcomeText is string && ws.welcomeText.size() <= 160));
     }
 
+    function isValidCrmSettings(cs) {
+      return cs is map &&
+        cs.keys().hasOnly(['useCallerNameInAiGreeting', 'anonymiseCallsOnCustomerDelete']) &&
+        (!('useCallerNameInAiGreeting' in cs) || cs.useCallerNameInAiGreeting is bool) &&
+        (!('anonymiseCallsOnCustomerDelete' in cs) || cs.anonymiseCallsOnCustomerDelete is bool);
+    }
+
+    function isValidAlertSettings(a) {
+      return a is map &&
+        a.keys().hasOnly([
+          'enabled', 'missedCallSpikeEnabled', 'missedCallThreshold',
+          'lowBalanceEnabled', 'lowBalanceThreshold', 'allStaffOfflineEnabled',
+          'campaignFinishedEnabled', 'cooldownMinutes', 'whatsappNumber', 'notifyEmail'
+        ]) &&
+        (!('enabled' in a) || a.enabled is bool) &&
+        (!('missedCallSpikeEnabled' in a) || a.missedCallSpikeEnabled is bool) &&
+        (!('missedCallThreshold' in a) || (a.missedCallThreshold is number && a.missedCallThreshold >= 1 && a.missedCallThreshold <= 100)) &&
+        (!('lowBalanceEnabled' in a) || a.lowBalanceEnabled is bool) &&
+        (!('lowBalanceThreshold' in a) || (a.lowBalanceThreshold is number && a.lowBalanceThreshold >= 1 && a.lowBalanceThreshold <= 10000)) &&
+        (!('allStaffOfflineEnabled' in a) || a.allStaffOfflineEnabled is bool) &&
+        (!('campaignFinishedEnabled' in a) || a.campaignFinishedEnabled is bool) &&
+        (!('cooldownMinutes' in a) || (a.cooldownMinutes is number && a.cooldownMinutes >= 5 && a.cooldownMinutes <= 1440)) &&
+        (!('whatsappNumber' in a) || (a.whatsappNumber is string && a.whatsappNumber.size() <= 30)) &&
+        (!('notifyEmail' in a) || (a.notifyEmail is string && a.notifyEmail.size() <= 254));
+    }
+
+    function isValidSupervisorLog(data, tenantId) {
+      return data.keys().hasAll(['tenantId', 'callId', 'action', 'actorUid', 'actorName', 'createdAt']) &&
+        data.keys().hasOnly([
+          'tenantId', 'callId', 'customerName', 'customerPhone',
+          'action', 'note', 'actorUid', 'actorName', 'createdAt'
+        ]) &&
+        data.tenantId is string &&
+        data.tenantId == tenantId &&
+        isValidId(data.tenantId) &&
+        data.callId is string &&
+        data.callId.size() >= 1 &&
+        data.callId.size() <= 128 &&
+        (!('customerName' in data) || data.customerName == null || (data.customerName is string && data.customerName.size() <= 120)) &&
+        (!('customerPhone' in data) || data.customerPhone == null || (data.customerPhone is string && data.customerPhone.size() <= 40)) &&
+        data.action is string &&
+        data.action in ['listen', 'whisper', 'takeover', 'end'] &&
+        (!('note' in data) || data.note == null || (data.note is string && data.note.size() <= 500)) &&
+        data.actorUid is string &&
+        isValidId(data.actorUid) &&
+        data.actorName is string &&
+        data.actorName.size() >= 1 &&
+        data.actorName.size() <= 100 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTenantAlert(data, tenantId) {
+      return data.keys().hasAll(['tenantId', 'type', 'title', 'message', 'severity', 'acknowledged', 'createdAt']) &&
+        data.keys().hasOnly([
+          'tenantId', 'type', 'title', 'message', 'severity',
+          'actionTab', 'actionLabel', 'acknowledged', 'createdAt'
+        ]) &&
+        data.tenantId is string &&
+        data.tenantId == tenantId &&
+        isValidId(data.tenantId) &&
+        data.type is string &&
+        data.type in ['missed_spike', 'low_balance', 'all_staff_offline', 'campaign_finished'] &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 160 &&
+        data.message is string &&
+        data.message.size() >= 1 &&
+        data.message.size() <= 600 &&
+        data.severity is string &&
+        data.severity in ['warning', 'critical', 'info'] &&
+        (!('actionTab' in data) || data.actionTab == null || (data.actionTab is string && data.actionTab.size() <= 40)) &&
+        (!('actionLabel' in data) || data.actionLabel == null || (data.actionLabel is string && data.actionLabel.size() <= 80)) &&
+        data.acknowledged is bool &&
+        data.createdAt is timestamp;
+    }
+
     function isValidPublicWidget(data, widgetKey) {
       return data.keys().hasAll([
           'widgetKey', 'tenantId', 'businessName', 'botName', 'color', 'position', 'welcomeText'
@@ -179,10 +288,11 @@ service cloud.firestore {
           'plan', 'minutesBalance', 'status', 'todayCalls', 'totalCalls', 'createdAt'
         ]) &&
         data.keys().hasOnly([
-          'tenantId', 'businessName', 'ownerUid', 'ownerName', 'ownerEmail',
+          'tenantId', 'businessName', 'businessType', 'ownerUid', 'ownerName', 'ownerEmail',
           'phone', 'address', 'websiteUrl', 'setup', 'aiSettings', 'officeHours',
           'aiRules', 'liveData', 'widgetKey', 'allowedOrigins', 'widgetSettings',
-          'plan', 'minutesBalance', 'status', 'todayCalls', 'totalCalls', 'createdAt'
+          'alertSettings', 'recordingConsentEnabled', 'crmSettings',
+          'plan', 'minutesBalance', 'status', 'statusReason', 'todayCalls', 'totalCalls', 'createdAt'
         ]) &&
         data.tenantId is string &&
         data.tenantId == tenantId &&
@@ -190,6 +300,7 @@ service cloud.firestore {
         data.businessName is string &&
         data.businessName.size() >= 1 &&
         data.businessName.size() <= 120 &&
+        (!('businessType' in data) || (data.businessType is string && data.businessType.size() <= 80)) &&
         data.ownerUid is string &&
         isValidId(data.ownerUid) &&
         data.ownerName is string &&
@@ -213,6 +324,9 @@ service cloud.firestore {
           (data.allowedOrigins.size() == 0 || (data.allowedOrigins[0] is string && data.allowedOrigins[0].size() >= 8 && data.allowedOrigins[0].size() <= 200))
         )) &&
         (!('widgetSettings' in data) || isValidWidgetSettings(data.widgetSettings)) &&
+        (!('alertSettings' in data) || isValidAlertSettings(data.alertSettings)) &&
+        (!('recordingConsentEnabled' in data) || data.recordingConsentEnabled is bool) &&
+        (!('crmSettings' in data) || isValidCrmSettings(data.crmSettings)) &&
         data.plan is string &&
         data.plan in ['trial', 'starter', 'growth', 'business'] &&
         data.minutesBalance is number &&
@@ -220,6 +334,7 @@ service cloud.firestore {
         data.minutesBalance <= 10000000 &&
         data.status is string &&
         data.status in ['active', 'paused', 'suspended'] &&
+        (!('statusReason' in data) || data.statusReason == null || (data.statusReason is string && data.statusReason.size() <= 300)) &&
         data.todayCalls is number &&
         data.todayCalls >= 0 &&
         data.todayCalls <= 10000000 &&
@@ -297,12 +412,41 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidStaffMobileApp(app) {
+      return app is map &&
+        app.keys().hasAll(['installed', 'deviceId', 'deviceModel', 'platform', 'status']) &&
+        app.keys().hasOnly([
+          'installed', 'deviceId', 'deviceModel', 'platform', 'appVersion',
+          'fcmToken', 'status', 'pairedAt', 'lastSeenAt'
+        ]) &&
+        app.installed is bool &&
+        app.deviceId is string &&
+        isValidId(app.deviceId) &&
+        app.deviceModel is string &&
+        app.deviceModel.size() >= 1 &&
+        app.deviceModel.size() <= 120 &&
+        app.platform is string &&
+        app.platform == 'android' &&
+        (!('appVersion' in app) || app.appVersion == null || (app.appVersion is string && app.appVersion.size() <= 40)) &&
+        (!('fcmToken' in app) || app.fcmToken == null || (app.fcmToken is string && app.fcmToken.size() <= 512)) &&
+        app.status is string &&
+        app.status in ['active', 'revoked'] &&
+        (!('pairedAt' in app) || app.pairedAt == null || app.pairedAt is timestamp) &&
+        (!('lastSeenAt' in app) || app.lastSeenAt == null || app.lastSeenAt is timestamp);
+    }
+
+    function isValidStaffPermissions(perms) {
+      return perms is map &&
+        perms.keys().hasOnly(['canExportCrm']) &&
+        (!('canExportCrm' in perms) || perms.canExportCrm is bool);
+    }
+
     function isValidStaffMember(data, staffId) {
       return data.keys().hasAll([
           'uid', 'email', 'name', 'extension', 'role', 'active', 'ringGroup', 'availability', 'lastSeenAt', 'createdAt'
         ]) &&
         data.keys().hasOnly([
-          'uid', 'email', 'name', 'extension', 'role', 'active', 'ringGroup', 'availability', 'lastSeenAt', 'createdAt', 'inviteToken'
+          'uid', 'email', 'name', 'extension', 'role', 'active', 'ringGroup', 'availability', 'lastSeenAt', 'createdAt', 'inviteToken', 'mobileApp', 'permissions'
         ]) &&
         data.uid is string &&
         data.uid == staffId &&
@@ -324,7 +468,9 @@ service cloud.firestore {
         data.availability in ['available', 'busy', 'away'] &&
         data.lastSeenAt is timestamp &&
         data.createdAt is timestamp &&
-        (!('inviteToken' in data) || (data.inviteToken is string && isValidId(data.inviteToken)));
+        (!('inviteToken' in data) || (data.inviteToken is string && isValidId(data.inviteToken))) &&
+        (!('mobileApp' in data) || data.mobileApp == null || isValidStaffMobileApp(data.mobileApp)) &&
+        (!('permissions' in data) || data.permissions == null || isValidStaffPermissions(data.permissions));
     }
 
     function isValidStaffInvite(data) {
@@ -394,7 +540,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'status', 'source', 'customerName', 'customerPhone', 'summary', 'reason', 'officeClosed', 'orderId',
           'createdAt', 'answeredBy', 'answeredByName', 'answeredAt', 'endedAt', 'durationSeconds',
-          'declinedBy', 'isTest', 'customerOffer', 'customerIce', 'staffAnswer', 'staffIce'
+          'declinedBy', 'isTest', 'customerOffer', 'customerIce', 'staffAnswer', 'staffIce',
+          'supervisorWhisper', 'supervisorWhisperAt', 'supervisorWhisperBy'
         ]) &&
         data.status is string &&
         data.status in ['ringing', 'answered', 'missed', 'ended'] &&
@@ -422,7 +569,10 @@ service cloud.firestore {
         (!('customerOffer' in data) || data.customerOffer == null || (data.customerOffer is string && data.customerOffer.size() <= 20000)) &&
         (!('customerIce' in data) || (data.customerIce is list && data.customerIce.size() <= 80)) &&
         (!('staffAnswer' in data) || data.staffAnswer == null || (data.staffAnswer is string && data.staffAnswer.size() <= 20000)) &&
-        (!('staffIce' in data) || (data.staffIce is list && data.staffIce.size() <= 80));
+        (!('staffIce' in data) || (data.staffIce is list && data.staffIce.size() <= 80)) &&
+        (!('supervisorWhisper' in data) || data.supervisorWhisper == null || (data.supervisorWhisper is string && data.supervisorWhisper.size() <= 500)) &&
+        (!('supervisorWhisperAt' in data) || data.supervisorWhisperAt == null || data.supervisorWhisperAt is timestamp) &&
+        (!('supervisorWhisperBy' in data) || data.supervisorWhisperBy == null || (data.supervisorWhisperBy is string && data.supervisorWhisperBy.size() <= 100));
     }
 
     function isValidSipSettings(data) {
@@ -468,8 +618,183 @@ service cloud.firestore {
         data.staffName is string &&
         data.staffName.size() >= 1 &&
         data.staffName.size() <= 100 &&
-        (!('mode' in data) || (data.mode is string && data.mode in ['staff', 'ai'])) &&
+        (!('mode' in data) || (data.mode is string && data.mode in ['staff', 'ai', 'sim'])) &&
         data.startedAt is timestamp;
+    }
+
+    function isActiveTenantSimGateway(tenantId, gatewayKey) {
+      return isValidId(tenantId) &&
+        gatewayKey is string &&
+        gatewayKey.size() >= 32 &&
+        gatewayKey.size() <= 128 &&
+        isValidId(gatewayKey) &&
+        exists(/databases/$(database)/documents/simGatewayLinks/$(gatewayKey)) &&
+        get(/databases/$(database)/documents/simGatewayLinks/$(gatewayKey)).data.tenantId == tenantId &&
+        get(/databases/$(database)/documents/simGatewayLinks/$(gatewayKey)).data.status == 'active' &&
+        exists(/databases/$(database)/documents/tenants/$(tenantId)/simGateway/current) &&
+        get(/databases/$(database)/documents/tenants/$(tenantId)/simGateway/current).data.gatewayKey == gatewayKey &&
+        get(/databases/$(database)/documents/tenants/$(tenantId)/simGateway/current).data.status == 'active';
+    }
+
+    function isValidSimPairingCode(data, code) {
+      return data.keys().hasAll([
+          'code', 'tenantId', 'businessName', 'status', 'expiresAt', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code', 'tenantId', 'businessName', 'status', 'expiresAt', 'createdAt',
+          'claimedAt', 'claimedDeviceId', 'claimedDeviceModel'
+        ]) &&
+        data.code is string &&
+        data.code == code &&
+        data.code.matches('^[A-Z0-9]{8}$') &&
+        data.tenantId is string &&
+        isValidId(data.tenantId) &&
+        data.businessName is string &&
+        data.businessName.size() >= 1 &&
+        data.businessName.size() <= 120 &&
+        data.status is string &&
+        data.status in ['pending', 'claimed', 'revoked'] &&
+        data.expiresAt is timestamp &&
+        data.createdAt is timestamp &&
+        (!('claimedAt' in data) || data.claimedAt == null || data.claimedAt is timestamp) &&
+        (!('claimedDeviceId' in data) || data.claimedDeviceId == null || (data.claimedDeviceId is string && isValidId(data.claimedDeviceId))) &&
+        (!('claimedDeviceModel' in data) || data.claimedDeviceModel == null || (data.claimedDeviceModel is string && data.claimedDeviceModel.size() <= 120));
+    }
+
+    function isValidSimGatewayPointer(data, tenantId) {
+      return data.keys().hasAll([
+          'tenantId', 'gatewayKey', 'deviceId', 'deviceModel', 'status', 'pairedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'tenantId', 'gatewayKey', 'deviceId', 'deviceModel', 'simNumber', 'operatorName',
+          'status', 'pairingCode', 'pairedAt', 'updatedAt'
+        ]) &&
+        data.tenantId is string &&
+        data.tenantId == tenantId &&
+        isValidId(data.tenantId) &&
+        data.gatewayKey is string &&
+        data.gatewayKey.size() >= 32 &&
+        data.gatewayKey.size() <= 128 &&
+        isValidId(data.gatewayKey) &&
+        data.deviceId is string &&
+        isValidId(data.deviceId) &&
+        data.deviceModel is string &&
+        data.deviceModel.size() >= 1 &&
+        data.deviceModel.size() <= 120 &&
+        (!('simNumber' in data) || data.simNumber == null || (data.simNumber is string && data.simNumber.size() <= 30)) &&
+        (!('operatorName' in data) || data.operatorName == null || (data.operatorName is string && data.operatorName.size() <= 80)) &&
+        data.status is string &&
+        data.status in ['active', 'unpaired'] &&
+        (!('pairingCode' in data) || data.pairingCode == null || (data.pairingCode is string && data.pairingCode.matches('^[A-Z0-9]{8}$'))) &&
+        data.pairedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSimGatewayLink(data, gatewayKey) {
+      return data.keys().hasAll([
+          'gatewayKey', 'tenantId', 'businessName', 'deviceId', 'deviceModel',
+          'status', 'paused', 'callState', 'pairedAt', 'lastSeenAt'
+        ]) &&
+        data.keys().hasOnly([
+          'gatewayKey', 'tenantId', 'businessName', 'deviceId', 'deviceModel',
+          'simNumber', 'operatorName', 'batteryLevel', 'signalLevel', 'activeSimSlot',
+          'status', 'paused', 'callState', 'todayOutgoing', 'todayIncoming', 'todayMissed',
+          'dailyDialCount', 'dailyDialLimit', 'dailyDialDateKey',
+          'activeCommand', 'liveIncomingCall', 'lastMissedCall',
+          'pairingCode', 'pairedAt', 'lastSeenAt', 'updatedAt'
+        ]) &&
+        data.gatewayKey is string &&
+        data.gatewayKey == gatewayKey &&
+        data.gatewayKey.size() >= 32 &&
+        data.gatewayKey.size() <= 128 &&
+        isValidId(data.gatewayKey) &&
+        data.tenantId is string &&
+        isValidId(data.tenantId) &&
+        data.businessName is string &&
+        data.businessName.size() >= 1 &&
+        data.businessName.size() <= 120 &&
+        data.deviceId is string &&
+        isValidId(data.deviceId) &&
+        data.deviceModel is string &&
+        data.deviceModel.size() >= 1 &&
+        data.deviceModel.size() <= 120 &&
+        (!('simNumber' in data) || data.simNumber == null || (data.simNumber is string && data.simNumber.size() <= 30)) &&
+        (!('operatorName' in data) || data.operatorName == null || (data.operatorName is string && data.operatorName.size() <= 80)) &&
+        (!('batteryLevel' in data) || data.batteryLevel == null || (data.batteryLevel is number && data.batteryLevel >= 0 && data.batteryLevel <= 100)) &&
+        (!('signalLevel' in data) || data.signalLevel == null || (data.signalLevel is number && data.signalLevel >= 0 && data.signalLevel <= 4)) &&
+        (!('activeSimSlot' in data) || data.activeSimSlot == null || (data.activeSimSlot is number && data.activeSimSlot >= 0 && data.activeSimSlot <= 2)) &&
+        data.status is string &&
+        data.status in ['active', 'unpaired'] &&
+        data.paused is bool &&
+        data.callState is string &&
+        data.callState in ['idle', 'dialing', 'ringing', 'in_call', 'incoming_ringing'] &&
+        (!('todayOutgoing' in data) || (data.todayOutgoing is number && data.todayOutgoing >= 0 && data.todayOutgoing <= 100000)) &&
+        (!('todayIncoming' in data) || (data.todayIncoming is number && data.todayIncoming >= 0 && data.todayIncoming <= 100000)) &&
+        (!('todayMissed' in data) || (data.todayMissed is number && data.todayMissed >= 0 && data.todayMissed <= 100000)) &&
+        (!('dailyDialCount' in data) || (data.dailyDialCount is number && data.dailyDialCount >= 0 && data.dailyDialCount <= 100000)) &&
+        (!('dailyDialLimit' in data) || (data.dailyDialLimit is number && data.dailyDialLimit >= 1 && data.dailyDialLimit <= 10000)) &&
+        (!('dailyDialDateKey' in data) || data.dailyDialDateKey == null || (data.dailyDialDateKey is string && data.dailyDialDateKey.size() <= 20)) &&
+        (!('pairingCode' in data) || data.pairingCode == null || (data.pairingCode is string && data.pairingCode.matches('^[A-Z0-9]{8}$'))) &&
+        data.pairedAt is timestamp &&
+        data.lastSeenAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp);
+    }
+
+    function isValidSimCallLogCreate(data, tenantId) {
+      return data.keys().hasAll([
+          'tenantId', 'source', 'channel', 'direction', 'status', 'durationSeconds',
+          'minutesUsed', 'customerPhone', 'startedAt', 'endedAt', 'gatewayKey'
+        ]) &&
+        data.keys().hasOnly([
+          'tenantId', 'source', 'channel', 'direction', 'status', 'durationSeconds',
+          'minutesUsed', 'customerPhone', 'customerName', 'orderId', 'outcome',
+          'staffName', 'staffExtension', 'staffUid', 'summary', 'startedAt', 'endedAt', 'gatewayKey'
+        ]) &&
+        data.tenantId is string &&
+        data.tenantId == tenantId &&
+        data.source == 'sim' &&
+        data.channel == 'SIM' &&
+        data.direction is string &&
+        data.direction in ['inbound', 'outbound'] &&
+        data.status is string &&
+        data.status in ['completed', 'answered', 'no-answer', 'busy', 'missed', 'failed'] &&
+        data.durationSeconds is number &&
+        data.durationSeconds >= 0 &&
+        data.durationSeconds <= 86400 &&
+        data.minutesUsed == 0 &&
+        data.customerPhone is string &&
+        data.customerPhone.size() >= 4 &&
+        data.customerPhone.size() <= 40 &&
+        (!('customerName' in data) || data.customerName == null || (data.customerName is string && data.customerName.size() <= 120)) &&
+        (!('orderId' in data) || data.orderId == null || (data.orderId is string && data.orderId.size() <= 100)) &&
+        (!('outcome' in data) || data.outcome == null || (data.outcome is string && data.outcome.size() <= 60)) &&
+        (!('staffName' in data) || data.staffName == null || (data.staffName is string && data.staffName.size() <= 100)) &&
+        (!('staffExtension' in data) || data.staffExtension == null || (data.staffExtension is number && data.staffExtension >= 100 && data.staffExtension <= 9999)) &&
+        (!('staffUid' in data) || data.staffUid == null || (data.staffUid is string && isValidId(data.staffUid))) &&
+        (!('summary' in data) || data.summary == null || (data.summary is string && data.summary.size() <= 1000)) &&
+        data.startedAt is timestamp &&
+        data.endedAt == request.time &&
+        isActiveTenantSimGateway(tenantId, data.gatewayKey);
+    }
+
+    function isValidSimMissedCallbackCreate(data, tenantId) {
+      return data.keys().hasAll([
+          'customerPhone', 'status', 'createdAt', 'source', 'gatewayKey'
+        ]) &&
+        data.keys().hasOnly([
+          'customerName', 'customerPhone', 'reason', 'summary', 'status',
+          'source', 'createdAt', 'gatewayKey'
+        ]) &&
+        (!('customerName' in data) || data.customerName == null || (data.customerName is string && data.customerName.size() <= 120)) &&
+        data.customerPhone is string &&
+        data.customerPhone.size() >= 4 &&
+        data.customerPhone.size() <= 30 &&
+        (!('reason' in data) || data.reason == null || (data.reason is string && data.reason.size() <= 300)) &&
+        (!('summary' in data) || data.summary == null || (data.summary is string && data.summary.size() <= 600)) &&
+        data.status == 'pending' &&
+        data.source == 'sim-missed' &&
+        data.createdAt == request.time &&
+        isActiveTenantSimGateway(tenantId, data.gatewayKey);
     }
 
     function isValidTenantOutboundCallCreate(data, tenantId) {
@@ -478,7 +803,7 @@ service cloud.firestore {
           'customerPhone', 'staffName', 'staffExtension', 'staffUid', 'startedAt', 'endedAt'
         ]) &&
         data.keys().hasOnly([
-          'tenantId', 'source', 'direction', 'status', 'durationSeconds', 'minutesUsed',
+          'tenantId', 'source', 'channel', 'direction', 'status', 'durationSeconds', 'minutesUsed',
           'customerPhone', 'customerName', 'staffName', 'staffExtension', 'staffUid',
           'callPurpose', 'campaignId', 'campaignName', 'orderId', 'outcome',
           'transcript', 'summary', 'unanswered', 'startedAt', 'endedAt'
@@ -487,7 +812,7 @@ service cloud.firestore {
         data.tenantId == tenantId &&
         isValidId(data.tenantId) &&
         data.source is string &&
-        data.source in ['sip-outbound', 'sip-ai-outbound', 'campaign'] &&
+        data.source in ['sip-outbound', 'sip-ai-outbound', 'campaign', 'sim'] &&
         data.direction is string &&
         data.direction == 'outbound' &&
         data.status is string &&
@@ -499,6 +824,7 @@ service cloud.firestore {
         data.minutesUsed >= 0 &&
         data.minutesUsed <= 1440 &&
         (data.source in ['sip-ai-outbound', 'campaign'] || data.minutesUsed == 0) &&
+        (!('channel' in data) || (data.channel is string && data.channel.size() <= 20)) &&
         data.customerPhone is string &&
         data.customerPhone.size() >= 4 &&
         data.customerPhone.size() <= 40 &&
@@ -835,6 +1161,112 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidCustomer(data, tenantId, customerId) {
+      return data.keys().hasAll([
+          'customerId', 'tenantId', 'phone', 'normalizedPhone', 'name', 'operator',
+          'totalCalls', 'confirmedOrders', 'cancelledOrders', 'noAnswerCalls',
+          'totalValueBdt', 'tags', 'doNotCall', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'customerId', 'tenantId', 'phone', 'normalizedPhone', 'name', 'operator',
+          'firstCallAt', 'lastCallAt', 'lastCallStatus', 'lastCallSummary', 'lastCallChannel',
+          'totalCalls', 'confirmedOrders', 'cancelledOrders', 'noAnswerCalls',
+          'totalValueBdt', 'tags', 'preferredTime', 'address', 'doNotCall', 'doNotCallAt',
+          'source', 'syncedCallIds', 'createdAt', 'updatedAt'
+        ]) &&
+        data.customerId is string &&
+        data.customerId == customerId &&
+        isValidId(data.customerId) &&
+        data.tenantId is string &&
+        data.tenantId == tenantId &&
+        isValidId(data.tenantId) &&
+        data.phone is string &&
+        data.phone.size() >= 6 &&
+        data.phone.size() <= 30 &&
+        data.normalizedPhone is string &&
+        data.normalizedPhone.matches('^01[3-9][0-9]{8}$') &&
+        data.name is string &&
+        data.name.size() <= 120 &&
+        data.operator is string &&
+        data.operator in ['Grameenphone', 'Banglalink', 'Robi', 'Teletalk', 'অন্যান্য'] &&
+        (!('firstCallAt' in data) || data.firstCallAt == null || data.firstCallAt is timestamp) &&
+        (!('lastCallAt' in data) || data.lastCallAt == null || data.lastCallAt is timestamp) &&
+        (!('lastCallStatus' in data) || data.lastCallStatus == null || (data.lastCallStatus is string && data.lastCallStatus.size() <= 40)) &&
+        (!('lastCallSummary' in data) || data.lastCallSummary == null || (data.lastCallSummary is string && data.lastCallSummary.size() <= 2000)) &&
+        (!('lastCallChannel' in data) || data.lastCallChannel == null || (data.lastCallChannel is string && data.lastCallChannel.size() <= 40)) &&
+        data.totalCalls is number &&
+        data.totalCalls >= 0 &&
+        data.totalCalls <= 1000000 &&
+        data.confirmedOrders is number &&
+        data.confirmedOrders >= 0 &&
+        data.confirmedOrders <= 1000000 &&
+        data.cancelledOrders is number &&
+        data.cancelledOrders >= 0 &&
+        data.cancelledOrders <= 1000000 &&
+        data.noAnswerCalls is number &&
+        data.noAnswerCalls >= 0 &&
+        data.noAnswerCalls <= 1000000 &&
+        data.totalValueBdt is number &&
+        data.totalValueBdt >= 0 &&
+        data.totalValueBdt <= 1000000000 &&
+        data.tags is list &&
+        data.tags.size() <= 20 &&
+        (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() >= 1 && data.tags[0].size() <= 40)) &&
+        (!('preferredTime' in data) || data.preferredTime == null || (data.preferredTime is string && data.preferredTime.size() <= 120)) &&
+        (!('address' in data) || data.address == null || (data.address is string && data.address.size() <= 300)) &&
+        data.doNotCall is bool &&
+        (!('doNotCallAt' in data) || data.doNotCallAt == null || data.doNotCallAt is timestamp) &&
+        (!('source' in data) || data.source == null || (data.source is string && data.source in ['call', 'csv', 'manual', 'campaign'])) &&
+        (!('syncedCallIds' in data) || (data.syncedCallIds is list && data.syncedCallIds.size() <= 60)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCustomerNote(data, tenantId, customerId) {
+      return data.keys().hasAll(['customerId', 'tenantId', 'text', 'authorUid', 'authorName', 'createdAt']) &&
+        data.keys().hasOnly(['customerId', 'tenantId', 'text', 'authorUid', 'authorName', 'createdAt']) &&
+        data.customerId is string &&
+        data.customerId == customerId &&
+        isValidId(data.customerId) &&
+        data.tenantId is string &&
+        data.tenantId == tenantId &&
+        isValidId(data.tenantId) &&
+        data.text is string &&
+        data.text.size() >= 1 &&
+        data.text.size() <= 1000 &&
+        data.authorUid is string &&
+        isValidId(data.authorUid) &&
+        data.authorName is string &&
+        data.authorName.size() >= 1 &&
+        data.authorName.size() <= 100 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCrmExportLog(data, tenantId) {
+      return data.keys().hasAll([
+          'tenantId', 'actorUid', 'actorName', 'actorRole', 'exportedCount', 'filterSummary', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'tenantId', 'actorUid', 'actorName', 'actorRole', 'exportedCount', 'filterSummary', 'createdAt'
+        ]) &&
+        data.tenantId is string &&
+        data.tenantId == tenantId &&
+        isValidId(data.tenantId) &&
+        data.actorUid is string &&
+        isValidId(data.actorUid) &&
+        data.actorName is string &&
+        data.actorName.size() >= 1 &&
+        data.actorName.size() <= 100 &&
+        data.actorRole is string &&
+        data.actorRole in ['owner', 'staff'] &&
+        data.exportedCount is number &&
+        data.exportedCount >= 0 &&
+        data.exportedCount <= 1000000 &&
+        data.filterSummary is string &&
+        data.filterSummary.size() <= 240 &&
+        data.createdAt is timestamp;
+    }
+
     // Settings: Global site branding & Worker URL
     match /settings/site {
       allow get: if true;
@@ -883,6 +1315,17 @@ service cloud.firestore {
       allow create, update: if isSignedIn() &&
         isValidPaymentSettings(incoming()) &&
         incoming().updatedAt == request.time &&
+        isSuperAdmin();
+      allow delete: if false;
+    }
+
+    // Settings: Public Launch Page content, FAQs, Policies, Contact, Demo cap & Trial minutes
+    match /settings/launch {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isSignedIn() &&
+        isValidLaunchSettings(incoming()) &&
+        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time) &&
         isSuperAdmin();
       allow delete: if false;
     }
@@ -964,7 +1407,20 @@ service cloud.firestore {
         isValidTenant(incoming(), tenantId) &&
         incoming().ownerUid == request.auth.uid &&
         incoming().plan == 'trial' &&
-        incoming().minutesBalance == 0 &&
+        (
+          incoming().minutesBalance == 0 ||
+          (
+            exists(/databases/$(database)/documents/settings/launch) &&
+            get(/databases/$(database)/documents/settings/launch).data.trialMinutes is number &&
+            get(/databases/$(database)/documents/settings/launch).data.trialMinutes >= 0 &&
+            get(/databases/$(database)/documents/settings/launch).data.trialMinutes <= 60 &&
+            incoming().minutesBalance == get(/databases/$(database)/documents/settings/launch).data.trialMinutes
+          ) ||
+          (
+            !exists(/databases/$(database)/documents/settings/launch) &&
+            incoming().minutesBalance == 5
+          )
+        ) &&
         incoming().status == 'active' &&
         incoming().todayCalls == 0 &&
         incoming().totalCalls == 0 &&
@@ -981,24 +1437,28 @@ service cloud.firestore {
           (
             isSuperAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'businessName', 'ownerName', 'phone', 'address', 'websiteUrl',
+              'businessName', 'businessType', 'ownerName', 'phone', 'address', 'websiteUrl',
               'setup', 'aiSettings', 'officeHours', 'aiRules', 'liveData',
               'widgetKey', 'allowedOrigins', 'widgetSettings',
-              'plan', 'minutesBalance', 'status', 'todayCalls', 'totalCalls'
+              'alertSettings', 'recordingConsentEnabled', 'crmSettings',
+              'plan', 'minutesBalance', 'status', 'statusReason', 'todayCalls', 'totalCalls'
             ])
           ) ||
           (
             existing().ownerUid == request.auth.uid &&
             existing().status != 'suspended' &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'businessName', 'ownerName', 'phone', 'address', 'websiteUrl',
+              'businessName', 'businessType', 'ownerName', 'phone', 'address', 'websiteUrl',
               'setup', 'aiSettings', 'officeHours', 'aiRules', 'liveData',
-              'widgetKey', 'allowedOrigins', 'widgetSettings'
+              'widgetKey', 'allowedOrigins', 'widgetSettings',
+              'alertSettings', 'recordingConsentEnabled', 'crmSettings'
             ])
           )
         );
 
-      allow delete: if isValidId(tenantId) && isSuperAdmin();
+      allow delete: if isSignedIn() &&
+        isValidId(tenantId) &&
+        (isSuperAdmin() || existing().ownerUid == request.auth.uid);
 
       // Master Gate Subcollection: Tenant Knowledge Base Items
       match /knowledgeItems/{itemId} {
@@ -1055,6 +1515,10 @@ service cloud.firestore {
           isValidId(sessionId) &&
           isValidTenantOutboundCallCreate(incoming(), tenantId) &&
           isActiveTenantMember(tenantId)
+        ) || (
+          isValidId(tenantId) &&
+          isValidId(sessionId) &&
+          isValidSimCallLogCreate(incoming(), tenantId)
         );
 
         // Owner may update unanswered array; active member may attach outbound SIP metadata onto Worker AI outbound record
@@ -1068,6 +1532,11 @@ service cloud.firestore {
               incoming().unanswered is list &&
               incoming().unanswered.size() <= 50 &&
               (incoming().unanswered.size() == 0 || (incoming().unanswered[0] is string && incoming().unanswered[0].size() <= 500))
+            ) ||
+            (
+              isActiveTenantMember(tenantId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['customerName']) &&
+              incoming().customerName == 'অজ্ঞাত কাস্টমার'
             ) ||
             (
               isActiveTenantMember(tenantId) &&
@@ -1139,20 +1608,20 @@ service cloud.firestore {
             (
               isTenantOwner(tenantId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'name', 'extension', 'ringGroup', 'active', 'availability', 'lastSeenAt'
+                'name', 'extension', 'ringGroup', 'active', 'availability', 'lastSeenAt', 'mobileApp', 'permissions'
               ])
             ) ||
             (
               isSuperAdmin() &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'name', 'extension', 'ringGroup', 'active', 'availability', 'lastSeenAt'
+                'name', 'extension', 'ringGroup', 'active', 'availability', 'lastSeenAt', 'mobileApp', 'permissions'
               ])
             ) ||
             (
               request.auth.uid == staffId &&
               existing().active == true &&
               incoming().lastSeenAt == request.time &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['availability', 'lastSeenAt'])
+              incoming().diff(existing()).affectedKeys().hasOnly(['availability', 'lastSeenAt', 'mobileApp'])
             )
           );
 
@@ -1221,13 +1690,26 @@ service cloud.firestore {
           isValidId(tenantId) &&
           isValidId(callId) &&
           isValidIncomingCall(incoming()) &&
-          incoming().status == 'ringing' &&
           incoming().createdAt == request.time &&
           incoming().declinedBy.size() == 0 &&
-          (!('answeredBy' in incoming()) || incoming().answeredBy == null) &&
-          (!('answeredAt' in incoming()) || incoming().answeredAt == null) &&
           (!('endedAt' in incoming()) || incoming().endedAt == null) &&
-          (isTenantOwner(tenantId) || isSuperAdmin());
+          (
+            (
+              incoming().status == 'ringing' &&
+              (!('answeredBy' in incoming()) || incoming().answeredBy == null) &&
+              (!('answeredAt' in incoming()) || incoming().answeredAt == null) &&
+              (isTenantOwner(tenantId) || isSuperAdmin())
+            ) ||
+            (
+              // Atomic first-winner live AI call takeover from Staff App / Panel
+              incoming().source == 'ai-takeover' &&
+              incoming().status == 'answered' &&
+              incoming().answeredBy == request.auth.uid &&
+              incoming().answeredAt == request.time &&
+              incoming().isTest == false &&
+              isActiveTenantMember(tenantId)
+            )
+          );
 
         allow update: if isSignedIn() &&
           isValidId(tenantId) &&
@@ -1309,13 +1791,36 @@ service cloud.firestore {
                 )
               )
             ) ||
-            // 6) End answered call (frees lock)
+            // 6) End answered or ringing call (frees lock; owner can end any live call)
             (
-              existing().status == 'answered' &&
-              (existing().answeredBy == request.auth.uid || isTenantOwner(tenantId)) &&
+              (
+                (existing().status == 'answered' && (existing().answeredBy == request.auth.uid || isTenantOwner(tenantId))) ||
+                (existing().status == 'ringing' && isTenantOwner(tenantId))
+              ) &&
               incoming().status == 'ended' &&
               incoming().endedAt == request.time &&
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt', 'durationSeconds'])
+            ) ||
+            // 7) Owner Supervisor Whisper (private cue visible only to active staff member)
+            (
+              existing().status == 'answered' &&
+              isTenantOwner(tenantId) &&
+              incoming().status == 'answered' &&
+              incoming().supervisorWhisperAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'supervisorWhisper', 'supervisorWhisperAt', 'supervisorWhisperBy'
+              ])
+            ) ||
+            // 8) Owner Supervisor Takeover (atomic lock reassignment to owner)
+            (
+              existing().status == 'answered' &&
+              isTenantOwner(tenantId) &&
+              incoming().status == 'answered' &&
+              incoming().answeredBy == request.auth.uid &&
+              incoming().answeredAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'answeredBy', 'answeredByName', 'answeredAt'
+              ])
             )
           );
 
@@ -1323,6 +1828,46 @@ service cloud.firestore {
           isValidId(tenantId) &&
           isValidId(callId) &&
           (isTenantOwner(tenantId) || isSuperAdmin());
+      }
+
+      // Immutable Supervisor Action Audit Logs (logged in Call History)
+      match /supervisorLogs/{logId} {
+        allow get, list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(logId) &&
+          isTenantOwner(tenantId) &&
+          isValidSupervisorLog(incoming(), tenantId) &&
+          incoming().actorUid == request.auth.uid &&
+          incoming().createdAt == request.time;
+
+        allow update, delete: if false;
+      }
+
+      // Owner Operational Alerts (missed spike, low balance, all staff offline, campaign finished)
+      match /alerts/{alertId} {
+        allow get, list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(alertId) &&
+          isTenantOwner(tenantId) &&
+          isValidTenantAlert(incoming(), tenantId) &&
+          incoming().createdAt == request.time;
+
+        allow update: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(alertId) &&
+          isTenantOwner(tenantId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['acknowledged']) &&
+          incoming().acknowledged is bool;
+
+        allow delete: if false;
       }
 
       // Private 096 SIP/WSS settings & optional Campaign Webhook (never listable)
@@ -1438,7 +1983,30 @@ service cloud.firestore {
           isValidId(tenantId) &&
           (isActiveTenantMember(tenantId) || isSuperAdmin());
 
-        allow create: if isSuperAdmin();
+        allow create: if isSuperAdmin() || (
+          isValidId(tenantId) &&
+          isValidId(ticketId) &&
+          isValidSimMissedCallbackCreate(incoming(), tenantId)
+        ) || (
+          isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(ticketId) &&
+          isActiveTenantMember(tenantId) &&
+          incoming().keys().hasAll(['customerPhone', 'status', 'createdAt']) &&
+          incoming().keys().hasOnly([
+            'customerName', 'customerPhone', 'reason', 'summary', 'callId', 'orderId', 'status', 'createdAt'
+          ]) &&
+          (!('customerName' in incoming()) || incoming().customerName == null || (incoming().customerName is string && incoming().customerName.size() <= 120)) &&
+          incoming().customerPhone is string &&
+          incoming().customerPhone.size() >= 4 &&
+          incoming().customerPhone.size() <= 30 &&
+          (!('reason' in incoming()) || incoming().reason == null || (incoming().reason is string && incoming().reason.size() <= 300)) &&
+          (!('summary' in incoming()) || incoming().summary == null || (incoming().summary is string && incoming().summary.size() <= 1000)) &&
+          (!('callId' in incoming()) || incoming().callId == null || (incoming().callId is string && incoming().callId.size() <= 128)) &&
+          (!('orderId' in incoming()) || incoming().orderId == null || (incoming().orderId is string && incoming().orderId.size() <= 100)) &&
+          incoming().status == 'pending' &&
+          incoming().createdAt == request.time
+        );
 
         allow update: if isSignedIn() &&
           isValidId(tenantId) &&
@@ -1448,9 +2016,10 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().status is string &&
           incoming().status in ['pending', 'done'] &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'doneBy', 'doneAt']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'doneBy', 'doneAt', 'outcomeNote']) &&
           (!('doneBy' in incoming()) || incoming().doneBy == null || (incoming().doneBy is string && incoming().doneBy.size() <= 100)) &&
-          (!('doneAt' in incoming()) || incoming().doneAt == null || incoming().doneAt == request.time);
+          (!('doneAt' in incoming()) || incoming().doneAt == null || incoming().doneAt == request.time) &&
+          (!('outcomeNote' in incoming()) || incoming().outcomeNote == null || (incoming().outcomeNote is string && incoming().outcomeNote.size() <= 400));
 
         allow delete: if isSignedIn() &&
           isValidId(tenantId) &&
@@ -1599,6 +2168,238 @@ service cloud.firestore {
 
         allow delete: if false;
       }
+
+      // SIM Gateway Pointer (single paired Android device per tenant; never listable)
+      match /simGateway/{docId} {
+        allow get: if isSignedIn() &&
+          isValidId(tenantId) &&
+          docId == 'current' &&
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
+
+        allow list: if false;
+
+        allow create, update: if isValidId(tenantId) &&
+          docId == 'current' &&
+          isValidSimGatewayPointer(incoming(), tenantId) &&
+          incoming().updatedAt == request.time &&
+          (
+            (
+              isSignedIn() &&
+              (isTenantOwner(tenantId) || isSuperAdmin())
+            ) ||
+            (
+              incoming().status == 'active' &&
+              'pairingCode' in incoming() &&
+              incoming().pairingCode is string &&
+              exists(/databases/$(database)/documents/simPairingCodes/$(incoming().pairingCode)) &&
+              get(/databases/$(database)/documents/simPairingCodes/$(incoming().pairingCode)).data.tenantId == tenantId &&
+              get(/databases/$(database)/documents/simPairingCodes/$(incoming().pairingCode)).data.status == 'pending' &&
+              get(/databases/$(database)/documents/simPairingCodes/$(incoming().pairingCode)).data.expiresAt > request.time &&
+              getAfter(/databases/$(database)/documents/simPairingCodes/$(incoming().pairingCode)).data.status == 'claimed' &&
+              existsAfter(/databases/$(database)/documents/simGatewayLinks/$(incoming().gatewayKey))
+            ) ||
+            (
+              resource != null &&
+              incoming().status == 'unpaired' &&
+              incoming().gatewayKey == existing().gatewayKey &&
+              incoming().deviceId == existing().deviceId &&
+              incoming().pairedAt == existing().pairedAt &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+              getAfter(/databases/$(database)/documents/simGatewayLinks/$(existing().gatewayKey)).data.status == 'unpaired'
+            )
+          );
+
+        allow delete: if isSignedIn() &&
+          isValidId(tenantId) &&
+          docId == 'current' &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+      }
+
+      // Customer CRM Caller Book Cards (tenant-isolated to owner & active staff)
+      match /customers/{customerId} {
+        allow get, list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(customerId) &&
+          isActiveTenantMember(tenantId) &&
+          isValidCustomer(incoming(), tenantId, customerId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(customerId) &&
+          isActiveTenantMember(tenantId) &&
+          isValidCustomer(incoming(), tenantId, customerId) &&
+          incoming().customerId == existing().customerId &&
+          incoming().tenantId == existing().tenantId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time;
+
+        allow delete: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(customerId) &&
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
+
+        // Customer CRM Notes
+        match /notes/{noteId} {
+          allow get, list: if isSignedIn() &&
+            isValidId(tenantId) &&
+            isValidId(customerId) &&
+            (isActiveTenantMember(tenantId) || isSuperAdmin());
+
+          allow create: if isSignedIn() &&
+            isValidId(tenantId) &&
+            isValidId(customerId) &&
+            isValidId(noteId) &&
+            isActiveTenantMember(tenantId) &&
+            isValidCustomerNote(incoming(), tenantId, customerId) &&
+            incoming().authorUid == request.auth.uid &&
+            incoming().createdAt == request.time;
+
+          allow update: if false;
+
+          allow delete: if isSignedIn() &&
+            isValidId(tenantId) &&
+            isValidId(customerId) &&
+            isValidId(noteId) &&
+            (isActiveTenantMember(tenantId) || isSuperAdmin());
+        }
+      }
+
+      // Immutable CRM Export Audit Logs (staff require explicit owner-granted canExportCrm permission)
+      match /crmExportLogs/{logId} {
+        allow get, list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(logId) &&
+          isValidCrmExportLog(incoming(), tenantId) &&
+          incoming().actorUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          (
+            (isTenantOwner(tenantId) && incoming().actorRole == 'owner') ||
+            (staffHasCrmExportPermission(tenantId) && incoming().actorRole == 'staff')
+          );
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(logId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+      }
+    }
+
+    // One-Time SIM Gateway Pairing Codes (never listable; 10-min TTL)
+    match /simPairingCodes/{code} {
+      allow get: if code.matches('^[A-Z0-9]{8}$');
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        code.matches('^[A-Z0-9]{8}$') &&
+        isValidSimPairingCode(incoming(), code) &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().expiresAt > request.time &&
+        (isTenantOwner(incoming().tenantId) || isSuperAdmin());
+
+      allow update: if code.matches('^[A-Z0-9]{8}$') &&
+        isValidSimPairingCode(incoming(), code) &&
+        incoming().code == existing().code &&
+        incoming().tenantId == existing().tenantId &&
+        incoming().businessName == existing().businessName &&
+        incoming().expiresAt == existing().expiresAt &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (
+            isSignedIn() &&
+            (isTenantOwner(existing().tenantId) || isSuperAdmin()) &&
+            incoming().status == 'revoked' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+          ) ||
+          (
+            existing().status == 'pending' &&
+            existing().expiresAt > request.time &&
+            incoming().status == 'claimed' &&
+            incoming().claimedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'claimedAt', 'claimedDeviceId', 'claimedDeviceModel'
+            ])
+          )
+        );
+
+      allow delete: if isSignedIn() &&
+        code.matches('^[A-Z0-9]{8}$') &&
+        (isTenantOwner(existing().tenantId) || isSuperAdmin());
+    }
+
+    // Capability-Addressed SIM Gateway Live Link (256-bit unguessable gatewayKey; never listable)
+    match /simGatewayLinks/{gatewayKey} {
+      allow get: if isValidId(gatewayKey) && gatewayKey.size() >= 32;
+      allow list: if false;
+
+      allow create: if isValidId(gatewayKey) &&
+        gatewayKey.size() >= 32 &&
+        isValidSimGatewayLink(incoming(), gatewayKey) &&
+        incoming().status == 'active' &&
+        incoming().pairedAt == request.time &&
+        incoming().lastSeenAt == request.time &&
+        'pairingCode' in incoming() &&
+        incoming().pairingCode is string &&
+        exists(/databases/$(database)/documents/simPairingCodes/$(incoming().pairingCode)) &&
+        get(/databases/$(database)/documents/simPairingCodes/$(incoming().pairingCode)).data.tenantId == incoming().tenantId &&
+        get(/databases/$(database)/documents/simPairingCodes/$(incoming().pairingCode)).data.status == 'pending' &&
+        get(/databases/$(database)/documents/simPairingCodes/$(incoming().pairingCode)).data.expiresAt > request.time &&
+        getAfter(/databases/$(database)/documents/simPairingCodes/$(incoming().pairingCode)).data.status == 'claimed';
+
+      allow update: if isValidId(gatewayKey) &&
+        gatewayKey.size() >= 32 &&
+        isValidSimGatewayLink(incoming(), gatewayKey) &&
+        incoming().gatewayKey == existing().gatewayKey &&
+        incoming().tenantId == existing().tenantId &&
+        incoming().businessName == existing().businessName &&
+        incoming().deviceId == existing().deviceId &&
+        incoming().pairedAt == existing().pairedAt &&
+        (
+          // Authenticated tenant member: issue/cancel dial command or unpair
+          (
+            isSignedIn() &&
+            (isActiveTenantMember(existing().tenantId) || isSuperAdmin()) &&
+            (
+              (
+                existing().status == 'active' &&
+                incoming().status == 'active' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['activeCommand', 'updatedAt'])
+              ) ||
+              (
+                (isTenantOwner(existing().tenantId) || isSuperAdmin()) &&
+                incoming().status == 'unpaired' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'activeCommand', 'updatedAt'])
+              )
+            )
+          ) ||
+          // Paired Android device holding the 256-bit gatewayKey (active session only)
+          (
+            existing().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'deviceModel', 'simNumber', 'operatorName', 'batteryLevel', 'signalLevel',
+              'activeSimSlot', 'paused', 'callState', 'todayOutgoing', 'todayIncoming',
+              'todayMissed', 'dailyDialCount', 'dailyDialLimit', 'dailyDialDateKey',
+              'activeCommand', 'liveIncomingCall', 'lastMissedCall', 'lastSeenAt',
+              'updatedAt', 'status'
+            ])
+          )
+        );
+
+      allow delete: if isSignedIn() &&
+        isValidId(gatewayKey) &&
+        (isTenantOwner(existing().tenantId) || isSuperAdmin());
     }
 
     // Super Admin read-only collectionGroup access across tenants/{tenantId}/calls
@@ -1734,7 +2535,9 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isValidId(uid) && isSuperAdmin();
+      allow delete: if isSignedIn() &&
+        isValidId(uid) &&
+        (isSuperAdmin() || request.auth.uid == uid);
     }
 
     // Calls: Tenant-isolated call logs (strictly scoped by tenantId)

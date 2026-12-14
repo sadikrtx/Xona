@@ -29,39 +29,9 @@ jobs:
 
       - name: Deploy Firestore Rules to xonacall
         env:
+          FIREBASE_PROJECT_ID: xonacall
           FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_XONA }}
-        run: |
-          set -euo pipefail
-          if [ -z "${FIREBASE_SA_JSON:-}" ]; then
-            echo "::error::Missing GitHub Actions secret FIREBASE_SERVICE_ACCOUNT_XONA."
-            exit 1
-          fi
-
-          SA_PATH="${RUNNER_TEMP}/firebase-sa-xonacall.json"
-          printf '%s' "$FIREBASE_SA_JSON" > "$SA_PATH"
-          chmod 600 "$SA_PATH"
-
-          node -e '
-            const fs = require("fs");
-            const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-            if (!data.client_email || !data.private_key) {
-              throw new Error("Service account JSON missing client_email or private_key");
-            }
-            console.log("Deploying Firestore rules for project xonacall using service account:", data.client_email, "(key project_id:", data.project_id || "unset", ")");
-            if (data.project_id && data.project_id !== "xonacall") {
-              console.warn("::warning::Service account project_id is " + data.project_id + " (expected xonacall). Ensure this service account has Firebase Admin / Firebase Rules Admin role on xonacall.");
-            }
-          ' "$SA_PATH"
-
-          export GOOGLE_APPLICATION_CREDENTIALS="$SA_PATH"
-          if ! npx --yes firebase-tools deploy --only firestore:rules --project xonacall --non-interactive; then
-            echo "::error::Firestore rules deploy failed. Ensure the FIREBASE_SERVICE_ACCOUNT_XONA service account has IAM role roles/firebase.admin (Firebase Admin) or roles/firebaserules.admin on GCP project xonacall."
-            exit 1
-          fi
-
-      - name: Cleanup temporary Firebase credentials
-        if: always()
-        run: rm -f "${RUNNER_TEMP}/firebase-sa-xonacall.json"
+        run: node .github/scripts/deploy-firestore-rules.mjs
 
       - name: Deploy to Firebase Hosting
         uses: FirebaseExtended/action-hosting-deploy@v0

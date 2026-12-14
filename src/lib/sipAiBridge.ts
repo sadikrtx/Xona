@@ -196,7 +196,6 @@ export class SipOutboundController {
   private ws: WebSocket | null = null;
   private workerSession: WorkerSessionSuccess | null = null;
   private setupComplete = false;
-  private setupFallbackTimer: number | null = null;
   private hasSentWorkerEnd = false;
   private aiStartedAtMs: number | null = null;
   private aiDurationSaved = 0;
@@ -473,6 +472,9 @@ export class SipOutboundController {
               : 'AI সেশন শুরু করা যায়নি';
           throw new Error(workerMsg);
         }
+        if (!sessionData.token || !sessionData.model) {
+          throw new Error('ভয়েস সার্ভার থেকে বৈধ AI টোকেন বা মডেল পাওয়া যায়নি');
+        }
       } finally {
         window.clearTimeout(timer);
       }
@@ -491,7 +493,12 @@ export class SipOutboundController {
 
   private connectGeminiLiveWs(session: WorkerSessionSuccess): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      const wsUrl = `${GEMINI_LIVE_WS_BASE}?access_token=${encodeURIComponent(session.token)}`;
+      const baseWsUrl =
+        typeof session.wsUrl === 'string' && session.wsUrl.trim().startsWith('wss://')
+          ? session.wsUrl.trim()
+          : GEMINI_LIVE_WS_BASE;
+      const wsSeparator = baseWsUrl.includes('?') ? '&' : '?';
+      const wsUrl = `${baseWsUrl}${wsSeparator}access_token=${encodeURIComponent(session.token)}`;
       const ws = new WebSocket(wsUrl);
       ws.binaryType = 'arraybuffer';
       this.ws = ws;
@@ -504,7 +511,7 @@ export class SipOutboundController {
       const timeout = window.setTimeout(() => {
         if (!settled) {
           settled = true;
-          reject(new Error('AI ভয়েস সার্ভারে সংযোগ হচ্ছে না'));
+          reject(new Error('AI ভয়েস সার্ভারে সংযোগ হচ্ছে না (WS_HANDSHAKE_TIMEOUT)'));
         }
       }, 14_000);
 
@@ -513,95 +520,9 @@ export class SipOutboundController {
           ws.close();
           return;
         }
-        if (!session.tokenConstrained) {
-          const outboundPromptSuffix = this.buildOutboundPromptBlock();
-          const fullSystemInstruction = [
-            session.systemInstruction || '',
-            outboundPromptSuffix,
-          ]
-            .filter(Boolean)
-            .join('\n\n');
-
-          ws.send(
-            JSON.stringify({
-              setup: {
-                model: modelPath,
-                generationConfig: {
-                  responseModalities: ['AUDIO'],
-                  speechConfig: {
-                    voiceConfig: {
-                      prebuiltVoiceConfig: {
-                        voiceName: session.voice,
-                      },
-                    },
-                  },
-                },
-                systemInstruction: {
-                  parts: [{ text: fullSystemInstruction }],
-                },
-                tools: [
-                  {
-                    functionDeclarations: [
-                      {
-                        name: 'request_human_handoff',
-                        description:
-                          'Transfers the active outbound phone call to the supervising human staff member immediately when the customer asks for a person or requires human support.',
-                        parameters: {
-                          type: 'OBJECT',
-                          properties: {
-                            reason: {
-                              type: 'STRING',
-                              description: 'Short Bangla reason why human handoff is needed',
-                            },
-                          },
-                          required: ['reason'],
-                        },
-                      },
-                      ...(this.options?.campaignContext
-                        ? [
-                            {
-                              name: 'record_outcome',
-                              description:
-                                'Records the final outcome of an outbound campaign or order confirmation call once the customer clearly confirms, cancels, asks for callback later, or says wrong number.',
-                              parameters: {
-                                type: 'OBJECT',
-                                properties: {
-                                  outcome: {
-                                    type: 'STRING',
-                                    description:
-                                      'Must be one of: confirmed, cancelled, callback, failed',
-                                  },
-                                  note: {
-                                    type: 'STRING',
-                                    description:
-                                      'Short Bangla note such as cancel reason, callback preference, or wrong-person explanation',
-                                  },
-                                  callbackTime: {
-                                    type: 'STRING',
-                                    description:
-                                      'If outcome is callback, preferred callback time in Bangla/digits',
-                                  },
-                                },
-                                required: ['outcome'],
-                              },
-                            },
-                          ]
-                        : []),
-                    ],
-                  },
-                ],
-                inputAudioTranscription: {},
-                outputAudioTranscription: {},
-              },
-            }),
-          );
-        } else {
-          this.setupFallbackTimer = window.setTimeout(() => {
-            if (!this.setupComplete && this.ws && this.ws.readyState === WebSocket.OPEN) {
-              this.ws.send(JSON.stringify({ setup: { model: modelPath } }));
-            }
-          }, 1500);
-        }
+        // Constrained ephemeral token already locks systemInstruction, voice, tools & transcription.
+        // First message after open must contain ONLY setup.model.
+        ws.send(JSON.stringify({ setup: { model: modelPath } }));
       };
 
       ws.onmessage = async (event) => {
@@ -631,15 +552,20 @@ export class SipOutboundController {
         if (!settled) {
           settled = true;
           window.clearTimeout(timeout);
-          reject(new Error('AI ভয়েস সংযোগ ব্যর্থ হয়েছে'));
+          reject(new Error('AI ভয়েস সংযোগ ব্যর্থ হয়েছে (WS_CONNECT_ERROR)'));
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (closeEvent) => {
         window.clearTimeout(timeout);
+        const wsCode = closeEvent?.code || 0;
+        const wsReason = typeof closeEvent?.reason === 'string' ? closeEvent.reason.trim() : '';
+        const closeTag = wsCode
+          ? `WS_CLOSE_${wsCode}${wsReason ? ` · ${wsReason}` : ''}`
+          : wsReason || 'WS_CLOSED_EARLY';
         if (!settled) {
           settled = true;
-          reject(new Error('AI ভয়েস সংযোগ বিচ্ছিন্ন হয়েছে'));
+          reject(new Error(`AI ভয়েস সংযোগ বিচ্ছিন্ন হয়েছে (${closeTag})`));
         }
       };
     });
@@ -680,10 +606,6 @@ export class SipOutboundController {
       if (!this.setupComplete) {
         this.setupComplete = true;
         this.aiStartedAtMs = Date.now();
-        if (this.setupFallbackTimer !== null) {
-          window.clearTimeout(this.setupFallbackTimer);
-          this.setupFallbackTimer = null;
-        }
         this.callbacks.onPhaseChange('connected_ai');
         this.startLevelLoop();
         void this.startRemoteAudioCapture();
@@ -1333,10 +1255,6 @@ export class SipOutboundController {
   }
 
   private cleanupAll() {
-    if (this.setupFallbackTimer !== null) {
-      window.clearTimeout(this.setupFallbackTimer);
-      this.setupFallbackTimer = null;
-    }
     if (this.levelRafId !== null) {
       window.cancelAnimationFrame(this.levelRafId);
       this.levelRafId = null;

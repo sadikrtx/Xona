@@ -1006,7 +1006,36 @@ export function CallStage({
             void startHumanHandoff({ toolCall, manual: false });
           }
         },
-        onRemoteClose: () => {
+        onRemoteClose: (reasonBangla, closeInfo) => {
+          const isAbnormalWsClose =
+            Boolean(closeInfo?.code) &&
+            closeInfo!.code !== 1000 &&
+            closeInfo!.code !== 1001 &&
+            closeInfo!.code !== 1005;
+          if (
+            isAbnormalWsClose &&
+            (phaseRef.current === 'listening' || phaseRef.current === 'speaking') &&
+            (controllerRef.current?.getElapsedSeconds() ?? 0) <= 3 &&
+            !(controllerRef.current?.getFormattedTranscript() ?? '').trim()
+          ) {
+            const ctrlRef = controllerRef.current;
+            controllerRef.current = null;
+            if (ctrlRef) {
+              void ctrlRef.end();
+            }
+            const wsReason = closeInfo?.reason?.trim();
+            setErrorMessage(
+              reasonBangla ||
+                'AI ভয়েস সংযোগ শুরু হওয়ার পরপরই বিচ্ছিন্ন হয়েছে। আবার চেষ্টা করুন।',
+            );
+            setErrorCode(`WS_CLOSE_${closeInfo!.code}`);
+            setErrorMeta(
+              [wsReason, 'gemini-live-ws'].filter(Boolean).join(' · ') || null,
+            );
+            setIsMicError(false);
+            setPhase('error');
+            return;
+          }
           if (
             phaseRef.current === 'listening' ||
             phaseRef.current === 'speaking' ||
@@ -1030,6 +1059,7 @@ export function CallStage({
         setErrorMessage(err.message);
         setErrorCode(err.supportCode || err.code);
         const metaParts: string[] = [];
+        if (err.wsCloseReason) metaParts.push(err.wsCloseReason);
         if (err.endpoint) metaParts.push(err.endpoint);
         if (typeof err.httpStatus === 'number' && err.httpStatus > 0) {
           metaParts.push(`HTTP ${err.httpStatus}`);

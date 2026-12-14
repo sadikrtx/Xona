@@ -3,6 +3,7 @@ export interface WorkerSessionSuccess {
   token: string;
   tokenConstrained: boolean;
   model: string;
+  wsUrl?: string;
   systemInstruction: string | null;
   businessName: string;
   botName: string;
@@ -58,7 +59,10 @@ export interface GeminiLiveCallbacks {
   onTranscriptUpdate: (entries: TranscriptEntry[]) => void;
   onAudioLevels: (levels: AudioLevels) => void;
   onToolCall?: (toolCall: HandoffToolCallPayload) => void;
-  onRemoteClose: (reasonBangla?: string) => void;
+  onRemoteClose: (
+    reasonBangla?: string,
+    closeInfo?: { code: number; reason: string },
+  ) => void;
 }
 
 const GEMINI_LIVE_WS_BASE =
@@ -179,6 +183,8 @@ export interface CallStartErrorDetails {
   httpStatus?: number;
   endpoint?: string;
   workerCode?: string;
+  wsCloseCode?: number;
+  wsCloseReason?: string;
 }
 
 export class CallStartError extends Error {
@@ -187,6 +193,8 @@ export class CallStartError extends Error {
   readonly httpStatus?: number;
   readonly endpoint?: string;
   readonly workerCode?: string;
+  readonly wsCloseCode?: number;
+  readonly wsCloseReason?: string;
 
   constructor(
     code: CallStartErrorCategory,
@@ -199,6 +207,8 @@ export class CallStartError extends Error {
     this.httpStatus = details?.httpStatus;
     this.endpoint = details?.endpoint;
     this.workerCode = details?.workerCode;
+    this.wsCloseCode = details?.wsCloseCode;
+    this.wsCloseReason = details?.wsCloseReason;
   }
 }
 
@@ -276,7 +286,6 @@ export class GeminiLiveCallController {
 
   private session: WorkerSessionSuccess | null = null;
   private setupComplete = false;
-  private setupFallbackTimer: number | null = null;
   private isMuted = false;
   private handoffMicPaused = false;
   private detachedForStaff = false;
@@ -470,7 +479,12 @@ export class GeminiLiveCallController {
 
   private connectWebSocket(session: WorkerSessionSuccess): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      const wsUrl = `${GEMINI_LIVE_WS_BASE}?access_token=${encodeURIComponent(session.token)}`;
+      const baseWsUrl =
+        typeof session.wsUrl === 'string' && session.wsUrl.trim().startsWith('wss://')
+          ? session.wsUrl.trim()
+          : GEMINI_LIVE_WS_BASE;
+      const wsSeparator = baseWsUrl.includes('?') ? '&' : '?';
+      const wsUrl = `${baseWsUrl}${wsSeparator}access_token=${encodeURIComponent(session.token)}`;
       const ws = new WebSocket(wsUrl);
       ws.binaryType = 'arraybuffer';
       this.ws = ws;
@@ -499,73 +513,9 @@ export class GeminiLiveCallController {
           ws.close();
           return;
         }
-        if (!session.tokenConstrained) {
-          const setupPayload: Record<string, unknown> = {
-            setup: {
-              model: modelPath,
-              generationConfig: {
-                responseModalities: ['AUDIO'],
-                speechConfig: {
-                  voiceConfig: {
-                    prebuiltVoiceConfig: {
-                      voiceName: session.voice,
-                    },
-                  },
-                },
-              },
-              ...(session.systemInstruction
-                ? {
-                    systemInstruction: {
-                      parts: [{ text: session.systemInstruction }],
-                    },
-                  }
-                : {}),
-              inputAudioTranscription: {},
-              outputAudioTranscription: {},
-              tools: [
-                {
-                  functionDeclarations: [
-                    {
-                      name: 'request_human_handoff',
-                      description:
-                        'Transfer the customer to a human staff member when the customer asks for a human or needs staff help.',
-                      parameters: {
-                        type: 'OBJECT',
-                        properties: {
-                          summary: {
-                            type: 'STRING',
-                            description: 'Short Bangla summary of what the customer needs',
-                          },
-                          reason: {
-                            type: 'STRING',
-                            description: 'Short reason for transfer',
-                          },
-                          customerName: {
-                            type: 'STRING',
-                            description: 'Customer name if already provided',
-                          },
-                          customerPhone: {
-                            type: 'STRING',
-                            description: 'Customer mobile number if already provided',
-                          },
-                        },
-                        required: ['summary', 'reason'],
-                      },
-                    },
-                  ],
-                },
-              ],
-            },
-          };
-          ws.send(JSON.stringify(setupPayload));
-        } else {
-          // If constrained token expects a minimal model handshake on v1beta, fallback after 1.5s if setupComplete hasn't arrived
-          this.setupFallbackTimer = window.setTimeout(() => {
-            if (!this.setupComplete && this.ws && this.ws.readyState === WebSocket.OPEN) {
-              this.ws.send(JSON.stringify({ setup: { model: modelPath } }));
-            }
-          }, 1500);
-        }
+        // Constrained ephemeral token already locks systemInstruction, voice, tools & transcription.
+        // First message after open must contain ONLY setup.model.
+        ws.send(JSON.stringify({ setup: { model: modelPath } }));
       };
 
       ws.onmessage = async (event) => {
@@ -611,14 +561,12 @@ export class GeminiLiveCallController {
 
       ws.onclose = (closeEvent) => {
         window.clearTimeout(connectTimeout);
-        if (this.setupFallbackTimer !== null) {
-          window.clearTimeout(this.setupFallbackTimer);
-          this.setupFallbackTimer = null;
-        }
+        const wsCode = closeEvent?.code || 0;
+        const wsReason = typeof closeEvent?.reason === 'string' ? closeEvent.reason.trim() : '';
+
         if (!settled) {
           settled = true;
           this.cleanupMediaAndSocket();
-          const wsCode = closeEvent?.code || 0;
           const reasonHint =
             wsCode === 1008
               ? 'AI ভয়েস টোকেন বা মডেল অনুমোদিত হয়নি — সার্ভার কনফিগারেশন যাচাই করুন।'
@@ -627,12 +575,17 @@ export class GeminiLiveCallController {
             new CallStartError('WEBSOCKET', reasonHint, {
               supportCode: wsCode ? `WS_CLOSE_${wsCode}` : 'WS_CLOSED_EARLY',
               endpoint: 'gemini-live-ws',
+              wsCloseCode: wsCode || undefined,
+              wsCloseReason: wsReason || undefined,
             }),
           );
           return;
         }
         if (!this.isDisposed && !this.hasSentEnd) {
-          this.callbacks.onRemoteClose('সংযোগ বিচ্ছিন্ন হয়েছে');
+          const detail = wsCode
+            ? `সংযোগ বিচ্ছিন্ন হয়েছে (WS_CLOSE_${wsCode}${wsReason ? ` · ${wsReason}` : ''})`
+            : 'সংযোগ বিচ্ছিন্ন হয়েছে';
+          this.callbacks.onRemoteClose(detail, { code: wsCode, reason: wsReason });
         }
       };
     });
@@ -642,10 +595,6 @@ export class GeminiLiveCallController {
     if ('setupComplete' in msg) {
       if (!this.setupComplete) {
         this.setupComplete = true;
-        if (this.setupFallbackTimer !== null) {
-          window.clearTimeout(this.setupFallbackTimer);
-          this.setupFallbackTimer = null;
-        }
         this.connectedAtMs = Date.now();
         this.startMicStreaming().catch(() => undefined);
         this.startLevelLoop();
@@ -662,7 +611,7 @@ export class GeminiLiveCallController {
                       {
                         text:
                           this.greetingInstruction?.trim() ||
-                          'কল শুরু হয়েছে, সালাম দিয়ে শুরু করুন।',
+                          'কল শুরু হয়েছে, সালাম দিয়ে বাংলায় কথা শুরু করুন।',
                       },
                     ],
                   },
@@ -1063,10 +1012,6 @@ export class GeminiLiveCallController {
       this.transcriptEntries.map((entry) => ({ ...entry })),
     );
 
-    if (this.setupFallbackTimer !== null) {
-      window.clearTimeout(this.setupFallbackTimer);
-      this.setupFallbackTimer = null;
-    }
     if (this.levelRafId !== null) {
       window.cancelAnimationFrame(this.levelRafId);
       this.levelRafId = null;
@@ -1146,10 +1091,6 @@ export class GeminiLiveCallController {
   }
 
   private cleanupMediaAndSocket() {
-    if (this.setupFallbackTimer !== null) {
-      window.clearTimeout(this.setupFallbackTimer);
-      this.setupFallbackTimer = null;
-    }
     if (this.levelRafId !== null) {
       window.cancelAnimationFrame(this.levelRafId);
       this.levelRafId = null;

@@ -149,21 +149,13 @@ export function AdminPlansView() {
     return () => unsub();
   }, []);
 
-  // Guarded one-shot seed (when empty) OR auto-dedupe (when minutes+price duplicates exist in Firestore)
+  // Seed canonical 3 plans ONLY if the collection is completely empty (dedupe already completed — no auto-cleanup toast on load)
   useEffect(() => {
     if (loadingPlans || plansLoadError) return;
-    if (plans.length === 0) {
-      if (autoSeededRef.current) return;
+    if (plans.length === 0 && !autoSeededRef.current) {
       autoSeededRef.current = true;
       setSyncingCanonical(true);
       void executePlanDedupeAndCanonicalSync(db, [])
-        .then((res) => {
-          if (res.createdCount > 0) {
-            setDedupeNotice(
-              `মূল ${formatBnNumber(res.createdCount)}টি ক্যানোনিকাল প্যাকেজ (স্টার্টার, গ্রোথ, বিজনেস) স্বয়ংক্রিয়ভাবে যুক্ত হয়েছে।`,
-            );
-          }
-        })
         .catch((err) => {
           console.error('Auto-seed canonical plans failed:', err);
           setPlanError(translateFirestoreBillingError(err, 'plans_write'));
@@ -171,32 +163,8 @@ export function AdminPlansView() {
         .finally(() => {
           setSyncingCanonical(false);
         });
-      return;
     }
-
-    const dedupeCheck = computePlanDedupePlan(plans);
-    if (dedupeCheck.needsSync && !autoDedupedRef.current) {
-      autoDedupedRef.current = true;
-      setSyncingCanonical(true);
-      void executePlanDedupeAndCanonicalSync(db, plans)
-        .then((res) => {
-          if (res.removedCount > 0 || res.updatedCount > 0 || res.createdCount > 0) {
-            setDedupeNotice(
-              res.removedCount > 0
-                ? `${formatBnNumber(res.removedCount)}টি ডুপ্লিকেট প্যাকেজ স্বয়ংক্রিয়ভাবে মুছে মূল ৩টি সক্রিয় প্যাকেজ (স্টার্টার, গ্রোথ, বিজনেস) সংরক্ষণ করা হয়েছে।`
-                : 'মূল ৩টি ক্যানোনিকাল প্যাকেজ (স্টার্টার, গ্রোথ, বিজনেস) স্বয়ংক্রিয়ভাবে হালনাগাদ করা হয়েছে।',
-            );
-          }
-        })
-        .catch((err) => {
-          console.error('Auto-dedupe plans failed:', err);
-          setPlanError(translateFirestoreBillingError(err, 'plans_write'));
-        })
-        .finally(() => {
-          setSyncingCanonical(false);
-        });
-    }
-  }, [loadingPlans, plansLoadError, plans]);
+  }, [loadingPlans, plansLoadError, plans.length]);
 
   // Subscribe to settings/payment (never overwrite unsaved edits in Support WhatsApp or PayVerify URLs)
   useEffect(() => {

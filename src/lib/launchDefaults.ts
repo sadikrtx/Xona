@@ -1,5 +1,5 @@
 import { computePlanPerMinuteRate } from './billingUtils';
-import type { BillingPlanRecord, LaunchSettings } from '../types/xona';
+import type { BillingPlanRecord, DemoUsageSnapshot, LaunchSettings } from '../types/xona';
 
 export const BUSINESS_TYPE_OPTIONS: string[] = [
   'ই-কমার্স / এফ-কমার্স',
@@ -12,14 +12,21 @@ export const BUSINESS_TYPE_OPTIONS: string[] = [
   'অন্যান্য ব্যবসা',
 ];
 
+export const DEFAULT_DEMO_ALLOWED_ORIGINS = ['https://xonacall.web.app'];
+
 export const DEFAULT_LAUNCH_SETTINGS: LaunchSettings = {
   heroTitle: 'আপনার ব্যবসার AI কল সেন্টার',
   heroSubtitle:
     'ওয়েবসাইট ভিজিটর ও কাস্টমারদের কল বাংলায় ধরুন, অর্ডার কনফার্ম করুন এবং দরকারে সাথে সাথে স্টাফের কাছে কল পৌঁছে দিন।',
   heroCtaLabel: 'এখনই AI-র সাথে কথা বলুন',
+  demoEnabled: false,
   demoCapMinutes: 2,
   demoTenantId: '',
   demoWidgetKey: '',
+  demoBudgetMinutes: 100,
+  demoDailyCapMinutes: 30,
+  demoMaxCallsPerVisitorPerDay: 3,
+  demoAllowedOrigins: [...DEFAULT_DEMO_ALLOWED_ORIGINS],
   trialMinutes: 5,
   announcementActive: false,
   announcementText: '',
@@ -95,6 +102,23 @@ export function mergeLaunchSettings(raw?: Partial<LaunchSettings> | null): Launc
       : DEFAULT_LAUNCH_SETTINGS.faqs;
 
   const cap = Number(raw.demoCapMinutes);
+  const budget = Number(raw.demoBudgetMinutes);
+  const dailyCap = Number(raw.demoDailyCapMinutes);
+  const maxPerVisitor = Number(raw.demoMaxCallsPerVisitorPerDay);
+  const demoTenantId = typeof raw.demoTenantId === 'string' ? raw.demoTenantId.trim() : '';
+  const demoWidgetKey = typeof raw.demoWidgetKey === 'string' ? raw.demoWidgetKey.trim() : '';
+  const rawDemoEnabled =
+    typeof raw.demoEnabled === 'boolean'
+      ? raw.demoEnabled
+      : Boolean(demoTenantId && demoWidgetKey.length >= 5);
+  const demoAllowedOrigins =
+    Array.isArray(raw.demoAllowedOrigins) && raw.demoAllowedOrigins.length > 0
+      ? raw.demoAllowedOrigins
+          .filter((o): o is string => typeof o === 'string' && o.trim().length >= 8)
+          .map((o) => o.trim().replace(/\/+$/, ''))
+          .slice(0, 10)
+      : [...DEFAULT_DEMO_ALLOWED_ORIGINS];
+
   const hasRawTrial =
     raw.trialMinutes !== null &&
     raw.trialMinutes !== undefined &&
@@ -114,9 +138,23 @@ export function mergeLaunchSettings(raw?: Partial<LaunchSettings> | null): Launc
       typeof raw.heroCtaLabel === 'string' && raw.heroCtaLabel.trim()
         ? raw.heroCtaLabel.trim()
         : DEFAULT_LAUNCH_SETTINGS.heroCtaLabel,
+    demoEnabled: rawDemoEnabled,
     demoCapMinutes: Number.isFinite(cap) && cap >= 1 && cap <= 15 ? Math.round(cap) : 2,
-    demoTenantId: typeof raw.demoTenantId === 'string' ? raw.demoTenantId.trim() : '',
-    demoWidgetKey: typeof raw.demoWidgetKey === 'string' ? raw.demoWidgetKey.trim() : '',
+    demoTenantId,
+    demoWidgetKey,
+    demoBudgetMinutes:
+      Number.isFinite(budget) && budget >= 1 && budget <= 100000
+        ? Math.round(budget)
+        : DEFAULT_LAUNCH_SETTINGS.demoBudgetMinutes,
+    demoDailyCapMinutes:
+      Number.isFinite(dailyCap) && dailyCap >= 1 && dailyCap <= 10000
+        ? Math.round(dailyCap)
+        : DEFAULT_LAUNCH_SETTINGS.demoDailyCapMinutes,
+    demoMaxCallsPerVisitorPerDay:
+      Number.isFinite(maxPerVisitor) && maxPerVisitor >= 1 && maxPerVisitor <= 20
+        ? Math.round(maxPerVisitor)
+        : DEFAULT_LAUNCH_SETTINGS.demoMaxCallsPerVisitorPerDay,
+    demoAllowedOrigins,
     trialMinutes:
       Number.isFinite(trial) && trial >= 0 && trial <= 60
         ? Math.round(trial)
@@ -269,3 +307,149 @@ export function detectXonaWidgetInHtml(
     hasWidgetIframeLink,
   };
 }
+
+export function getDhakaDateKey(date: Date = new Date()): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Dhaka',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(date);
+    const y = parts.find((p) => p.type === 'year')?.value || '2026';
+    const m = parts.find((p) => p.type === 'month')?.value || '01';
+    const d = parts.find((p) => p.type === 'day')?.value || '01';
+    return `${y}-${m}-${d}`;
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
+
+export type PublicDemoUnavailableReason =
+  | 'ok'
+  | 'no_worker'
+  | 'disabled'
+  | 'unconfigured'
+  | 'budget_exhausted'
+  | 'daily_cap_reached';
+
+export interface PublicDemoAvailability {
+  available: boolean;
+  reason: PublicDemoUnavailableReason;
+  statusLabelBn: string;
+  helperTextBn: string;
+  budgetTotalMinutes: number;
+  budgetUsedMinutes: number;
+  budgetRemainingMinutes: number;
+  dailyCapMinutes: number;
+  dailyUsedMinutes: number;
+  dailyRemainingMinutes: number;
+}
+
+export function evaluatePublicDemoAvailability(params: {
+  launchSettings: LaunchSettings;
+  workerUrl: string;
+  demoUsage?: DemoUsageSnapshot | null;
+  todayDateKey?: string;
+}): PublicDemoAvailability {
+  const { launchSettings, workerUrl, demoUsage } = params;
+  const todayKey = params.todayDateKey || getDhakaDateKey();
+  const budgetTotalMinutes = Math.max(1, launchSettings.demoBudgetMinutes || 100);
+  const dailyCapMinutes = Math.max(1, launchSettings.demoDailyCapMinutes || 30);
+  const budgetUsedMinutes = Math.max(0, Number(demoUsage?.totalMinutesUsed || 0));
+  const dailyUsedMinutes =
+    demoUsage && demoUsage.todayDateKey === todayKey
+      ? Math.max(0, Number(demoUsage.todayMinutesUsed || 0))
+      : 0;
+  const budgetRemainingMinutes = Math.max(0, Number((budgetTotalMinutes - budgetUsedMinutes).toFixed(2)));
+  const dailyRemainingMinutes = Math.max(0, Number((dailyCapMinutes - dailyUsedMinutes).toFixed(2)));
+
+  if (!workerUrl || !workerUrl.trim()) {
+    return {
+      available: false,
+      reason: 'no_worker',
+      statusLabelBn: 'পাবলিক ডেমো শীঘ্রই চালু হচ্ছে',
+      helperTextBn: 'ভয়েস সার্ভার সংযোগ প্রস্তুত হচ্ছে — নিচে ফ্রি অ্যাকাউন্ট খুলে সরাসরি পরীক্ষা করুন।',
+      budgetTotalMinutes,
+      budgetUsedMinutes,
+      budgetRemainingMinutes,
+      dailyCapMinutes,
+      dailyUsedMinutes,
+      dailyRemainingMinutes,
+    };
+  }
+
+  if (!launchSettings.demoEnabled) {
+    return {
+      available: false,
+      reason: 'disabled',
+      statusLabelBn: 'পাবলিক ডেমো শীঘ্রই চালু হচ্ছে',
+      helperTextBn: 'এখনই ফ্রি অ্যাকাউন্ট খুলে নিজের ব্যবসার তথ্য দিয়ে AI কল টেস্ট করুন।',
+      budgetTotalMinutes,
+      budgetUsedMinutes,
+      budgetRemainingMinutes,
+      dailyCapMinutes,
+      dailyUsedMinutes,
+      dailyRemainingMinutes,
+    };
+  }
+
+  if (!launchSettings.demoTenantId.trim() || launchSettings.demoWidgetKey.trim().length < 5) {
+    return {
+      available: false,
+      reason: 'unconfigured',
+      statusLabelBn: 'পাবলিক ডেমো শীঘ্রই চালু হচ্ছে',
+      helperTextBn: 'পাবলিক ডেমো কনফিগার করা হচ্ছে — ফ্রি ট্রায়ালে নিজের অ্যাকাউন্টে এখনই চেষ্টা করুন।',
+      budgetTotalMinutes,
+      budgetUsedMinutes,
+      budgetRemainingMinutes,
+      dailyCapMinutes,
+      dailyUsedMinutes,
+      dailyRemainingMinutes,
+    };
+  }
+
+  if (budgetRemainingMinutes <= 0) {
+    return {
+      available: false,
+      reason: 'budget_exhausted',
+      statusLabelBn: 'পাবলিক ডেমো সাময়িকভাবে বন্ধ',
+      helperTextBn: 'পাবলিক ডেমোর মোট মিনিট বাজেট শেষ হয়েছে — ফ্রি অ্যাকাউন্ট খুলে এখনই টেস্ট কল করুন।',
+      budgetTotalMinutes,
+      budgetUsedMinutes,
+      budgetRemainingMinutes,
+      dailyCapMinutes,
+      dailyUsedMinutes,
+      dailyRemainingMinutes,
+    };
+  }
+
+  if (dailyRemainingMinutes <= 0) {
+    return {
+      available: false,
+      reason: 'daily_cap_reached',
+      statusLabelBn: 'আজকের পাবলিক ডেমো কোটা পূর্ণ',
+      helperTextBn: 'আজকের পাবলিক ডেমো মিনিট সীমা শেষ হয়েছে — আগামীকাল আবার চালু হবে অথবা এখনই ফ্রি অ্যাকাউন্ট খুলুন।',
+      budgetTotalMinutes,
+      budgetUsedMinutes,
+      budgetRemainingMinutes,
+      dailyCapMinutes,
+      dailyUsedMinutes,
+      dailyRemainingMinutes,
+    };
+  }
+
+  return {
+    available: true,
+    reason: 'ok',
+    statusLabelBn: 'লাইভ পাবলিক ডেমো চালু আছে',
+    helperTextBn: 'ট্যাপ করে এখনই বাংলায় সরাসরি AI এজেন্টের সাথে কথা বলে পরীক্ষা করুন।',
+    budgetTotalMinutes,
+    budgetUsedMinutes,
+    budgetRemainingMinutes,
+    dailyCapMinutes,
+    dailyUsedMinutes,
+    dailyRemainingMinutes,
+  };
+}
+

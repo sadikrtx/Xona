@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  AlertCircle,
   BookOpen,
   Building2,
   Check,
@@ -12,6 +13,7 @@ import {
   FileText,
   FolderOpen,
   HelpCircle,
+  History,
   LayoutGrid,
   Package,
   Pencil,
@@ -21,6 +23,7 @@ import {
   Smartphone,
   Trash2,
   Truck,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -29,6 +32,7 @@ import {
   doc,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -37,12 +41,15 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
+  formatBanglaDateTime,
   KNOWLEDGE_CATEGORIES,
   SUGGESTED_QUESTIONS,
   toBanglaNumber,
   type KnowledgeCategoryId,
   type KnowledgeItemRecord,
   type KnowledgeItemType,
+  type KnowledgeVersionRecord,
+  type TenantCallRecord,
   type TenantRecord,
 } from '../../types/xona';
 import { CountUpNumber } from '../CountUpNumber';
@@ -53,6 +60,7 @@ import {
   AnswerPreviewPhoneFrame,
   AnswerPreviewSheet,
 } from './AnswerPreviewPhone';
+import { KnowledgeImportModal } from './KnowledgeImportModal';
 import {
   DeleteKnowledgeDialog,
   KnowledgeItemModal,
@@ -125,6 +133,13 @@ export function KnowledgeTabView({
   const [deleting, setDeleting] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
 
+  // Import modal, Version History drawer, and Coverage Gaps from recent calls
+  const [importOpen, setImportOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [versions, setVersions] = useState<KnowledgeVersionRecord[]>([]);
+  const [restoringVersionId, setRestoringVersionId] = useState<string | null>(null);
+  const [recentCalls, setRecentCalls] = useState<TenantCallRecord[]>([]);
+
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
@@ -181,6 +196,62 @@ export function KnowledgeTabView({
     return () => unsubscribe();
   }, [tenantId]);
 
+  // Subscribe to knowledgeVersions for Version History + Restore
+  useEffect(() => {
+    if (!tenantId) {
+      setVersions([]);
+      return;
+    }
+    const q = query(
+      collection(db, 'tenants', tenantId, 'knowledgeVersions'),
+      orderBy('createdAt', 'desc'),
+      limit(30),
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setVersions(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<KnowledgeVersionRecord, 'id'>),
+          })),
+        );
+      },
+      () => {
+        setVersions([]);
+      },
+    );
+    return () => unsub();
+  }, [tenantId]);
+
+  // Subscribe to recent calls to surface unanswered customer questions in Coverage Gaps
+  useEffect(() => {
+    if (!tenantId) {
+      setRecentCalls([]);
+      return;
+    }
+    const q = query(
+      collection(db, 'tenants', tenantId, 'calls'),
+      orderBy('createdAt', 'desc'),
+      limit(40),
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setRecentCalls(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<TenantCallRecord, 'id'>),
+          })),
+        );
+      },
+      () => {
+        setRecentCalls([]);
+      },
+    );
+    return () => unsub();
+  }, [tenantId]);
+
   const syncKnowledgeAddedFlag = async (nextActiveCount: number) => {
     if (!tenantId) return;
     const shouldBeAdded = nextActiveCount >= 3;
@@ -234,6 +305,39 @@ export function KnowledgeTabView({
     return SUGGESTED_QUESTIONS.filter((chip) => !activeFaqTitles.has(chip.question.trim()));
   }, [activeItems]);
 
+  const missingCoreCategories = useMemo(
+    () =>
+      KNOWLEDGE_CATEGORIES.filter(
+        (cat) => cat.isCoreSix && activeCountByCategory[cat.id] === 0,
+      ),
+    [activeCountByCategory],
+  );
+
+  const unansweredGaps = useMemo(() => {
+    const activeTitlesLower = new Set(
+      activeItems.map((i) => i.title.trim().toLowerCase()),
+    );
+    const freq = new Map<string, { question: string; count: number }>();
+    for (const c of recentCalls) {
+      const list = Array.isArray(c.unanswered) ? c.unanswered : [];
+      for (const rawQ of list) {
+        const clean = String(rawQ || '').trim();
+        if (!clean) continue;
+        const key = clean.toLowerCase();
+        if (activeTitlesLower.has(key)) continue;
+        const prev = freq.get(key);
+        if (prev) {
+          prev.count += 1;
+        } else {
+          freq.set(key, { question: clean, count: 1 });
+        }
+      }
+    }
+    return Array.from(freq.values())
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 6);
+  }, [recentCalls, activeItems]);
+
   // Filtered list by category + search
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -269,6 +373,29 @@ export function KnowledgeTabView({
     setModalOpen(true);
   };
 
+  const recordKnowledgeVersion = async (
+    item: Pick<KnowledgeItemRecord, 'id' | 'type' | 'category' | 'title' | 'body'>,
+    action: 'updated' | 'deleted' | 'restored',
+  ) => {
+    if (!tenantId) return;
+    const verId = `ver_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      await setDoc(doc(db, 'tenants', tenantId, 'knowledgeVersions', verId), {
+        tenantId,
+        itemId: item.id.slice(0, 128),
+        action,
+        type: item.type,
+        category: item.category,
+        title: item.title.slice(0, 220),
+        body: item.body.slice(0, 4000),
+        actorName: (tenant?.ownerName || 'ব্যবসায়ী').slice(0, 100),
+        createdAt: serverTimestamp(),
+      });
+    } catch (err) {
+      console.warn('Version snapshot write skipped:', err);
+    }
+  };
+
   const handleSaveItem = async (draft: KnowledgeItemDraft, editingId?: string) => {
     if (!tenantId) return;
 
@@ -276,6 +403,9 @@ export function KnowledgeTabView({
       const existing = items.find((i) => i.id === editingId);
       const itemPath = `tenants/${tenantId}/knowledgeItems/${editingId}`;
       try {
+        if (existing) {
+          await recordKnowledgeVersion(existing, 'updated');
+        }
         await updateDoc(doc(db, 'tenants', tenantId, 'knowledgeItems', editingId), {
           type: draft.type,
           category: draft.category,
@@ -347,6 +477,7 @@ export function KnowledgeTabView({
     const target = deleteTarget;
     const itemPath = `tenants/${tenantId}/knowledgeItems/${target.id}`;
     try {
+      await recordKnowledgeVersion(target, 'deleted');
       await deleteDoc(doc(db, 'tenants', tenantId, 'knowledgeItems', target.id));
       const nextActiveCount = activeCount - (target.active ? 1 : 0);
       await syncKnowledgeAddedFlag(nextActiveCount);
@@ -354,11 +485,85 @@ export function KnowledgeTabView({
         setSelectedPreviewFaqId(null);
       }
       setDeleteTarget(null);
-      showToast('মুছে ফেলা হয়েছে');
+      showToast('মুছে ফেলা হয়েছে (ইতিহাসে সংরক্ষিত)');
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, itemPath);
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const handleBatchImport = async (drafts: KnowledgeItemDraft[]) => {
+    if (!tenantId || drafts.length === 0) return;
+    let nextSort =
+      items.length > 0 ? Math.max(...items.map((i) => i.sortOrder || 0)) + 1 : 1;
+    for (const draft of drafts) {
+      const newId = generateItemId();
+      await setDoc(doc(db, 'tenants', tenantId, 'knowledgeItems', newId), {
+        tenantId,
+        type: draft.type,
+        category: draft.category,
+        title: draft.title,
+        body: draft.body,
+        active: draft.active,
+        sortOrder: nextSort++,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await syncKnowledgeAddedFlag(activeCount + drafts.filter((d) => d.active).length);
+    showToast(`${toBanglaNumber(drafts.length)}টি তথ্য ইম্পোর্ট হয়েছে`);
+  };
+
+  const handleRestoreVersion = async (ver: KnowledgeVersionRecord) => {
+    if (!tenantId) return;
+    setRestoringVersionId(ver.id);
+    try {
+      const targetId = ver.itemId || generateItemId();
+      const exists = items.find((i) => i.id === targetId);
+      if (exists) {
+        await updateDoc(doc(db, 'tenants', tenantId, 'knowledgeItems', targetId), {
+          type: ver.type,
+          category: ver.category,
+          title: ver.title,
+          body: ver.body,
+          active: true,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const nextSort =
+          items.length > 0 ? Math.max(...items.map((i) => i.sortOrder || 0)) + 1 : 1;
+        await setDoc(doc(db, 'tenants', tenantId, 'knowledgeItems', targetId), {
+          tenantId,
+          type: ver.type,
+          category: ver.category,
+          title: ver.title,
+          body: ver.body,
+          active: true,
+          sortOrder: nextSort,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await recordKnowledgeVersion(
+        {
+          id: targetId,
+          type: ver.type,
+          category: ver.category,
+          title: ver.title,
+          body: ver.body,
+        },
+        'restored',
+      );
+      showToast('পূর্বের সংস্করণ পুনরুদ্ধার হয়েছে');
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.UPDATE,
+        `tenants/${tenantId}/knowledgeItems/${ver.itemId}`,
+      );
+    } finally {
+      setRestoringVersionId(null);
     }
   };
 
@@ -452,25 +657,53 @@ export function KnowledgeTabView({
               </div>
             </div>
 
-            {/* Mobile/Tablet Preview Trigger (< xl) */}
-            <button
-              type="button"
-              onClick={() => setMobilePreviewOpen(true)}
-              className="xl:hidden xona-btn-secondary px-3.5 py-2 text-xs cursor-pointer"
-            >
-              <Smartphone className="h-3.5 w-3.5" strokeWidth={1.9} />
-              <span>টেস্ট চ্যাট</span>
-            </button>
+            {/* Import & History Quick Buttons */}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setImportOpen(true)}
+                className="xona-btn-secondary px-3 py-2 text-xs cursor-pointer"
+                title="CSV, TXT, PDF বা ওয়েবসাইট URL ইম্পোর্ট"
+              >
+                <Upload className="h-3.5 w-3.5" strokeWidth={2} />
+                <span className="hidden sm:inline">ইম্পোর্ট</span>
+              </button>
 
-            {/* Desktop Prominent Add Button */}
-            <button
-              type="button"
-              onClick={() => openAddModal()}
-              className="hidden lg:inline-flex xona-btn-primary px-5 py-2.5 text-sm cursor-pointer"
-            >
-              <Plus className="h-4 w-4" strokeWidth={2.3} />
-              <span>নতুন তথ্য যোগ করুন</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(true)}
+                className="xona-btn-secondary px-3 py-2 text-xs cursor-pointer"
+                title="সংস্করণ ইতিহাস"
+              >
+                <History className="h-3.5 w-3.5" strokeWidth={2} />
+                <span className="hidden sm:inline">ইতিহাস</span>
+                {versions.length > 0 && (
+                  <span className="xona-digits text-[11px] opacity-80">
+                    ({toBanglaNumber(versions.length)})
+                  </span>
+                )}
+              </button>
+
+              {/* Mobile/Tablet Preview Trigger (< xl) */}
+              <button
+                type="button"
+                onClick={() => setMobilePreviewOpen(true)}
+                className="xl:hidden xona-btn-secondary px-3 py-2 text-xs cursor-pointer"
+              >
+                <Smartphone className="h-3.5 w-3.5" strokeWidth={1.9} />
+                <span>টেস্ট</span>
+              </button>
+
+              {/* Desktop Prominent Add Button */}
+              <button
+                type="button"
+                onClick={() => openAddModal()}
+                className="hidden lg:inline-flex xona-btn-primary px-5 py-2.5 text-sm cursor-pointer"
+              >
+                <Plus className="h-4 w-4" strokeWidth={2.3} />
+                <span>নতুন তথ্য যোগ করুন</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -564,6 +797,73 @@ export function KnowledgeTabView({
 
       {activeSubtab === 'library' && (
         <>
+
+      {/* COVERAGE GAPS PANEL: Missing Core-6 Categories + Top Unanswered Questions */}
+      {!loading && (missingCoreCategories.length > 0 || unansweredGaps.length > 0) && (
+        <section
+          aria-label="কভারেজ গ্যাপ বিশ্লেষণ"
+          className="xona-glass p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-2 gap-4"
+        >
+          {missingCoreCategories.length > 0 && (
+            <div className="space-y-2.5">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 text-[#E9A426] shrink-0" />
+                <h2 className="text-xs sm:text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  অপূর্ণ মূল বিভাগ ({toBanglaNumber(missingCoreCategories.length)}টি বাকি)
+                </h2>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {missingCoreCategories.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => openAddModal({ type: 'faq', category: cat.id })}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#E9A426]/35 bg-[#E9A426]/10 px-3 py-1.5 text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0] hover:border-[#E9A426] cursor-pointer transition-colors"
+                  >
+                    <Plus className="h-3 w-3 text-[#E9A426]" />
+                    <span>{cat.label} যোগ করুন</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {unansweredGaps.length > 0 && (
+            <div className="space-y-2.5">
+              <div className="flex items-center gap-2">
+                <HelpCircle className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426] shrink-0" />
+                <h2 className="text-xs sm:text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  সাম্প্রতিক কলে উত্তর না থাকা প্রশ্ন
+                </h2>
+              </div>
+              <div className="space-y-1.5">
+                {unansweredGaps.map((gap) => (
+                  <div
+                    key={gap.question}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 px-3 py-2 text-xs"
+                  >
+                    <span className="text-[#06231E] dark:text-[#FAF6F0] truncate">
+                      {gap.question}{' '}
+                      <span className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                        ({toBanglaNumber(gap.count)} বার)
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openAddModal({ type: 'faq', title: gap.question })
+                      }
+                      className="shrink-0 font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+                    >
+                      + উত্তর দিন
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* SUGGESTED QUESTIONS HORIZONTAL STRIP (only shows chips not yet added as active FAQs) */}
       {visibleSuggestedQuestions.length > 0 && (
@@ -1020,6 +1320,113 @@ export function KnowledgeTabView({
         selectedFaq={selectedPreviewFaq}
         onAddMissingQuestion={(q) => openAddModal({ type: 'faq', title: q })}
       />
+
+      <KnowledgeImportModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        onImportItems={handleBatchImport}
+      />
+
+      {/* VERSION HISTORY DRAWER */}
+      {historyOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="জ্ঞানভাণ্ডার সংস্করণ ইতিহাস"
+          className="fixed inset-0 z-50 flex justify-end bg-[#06231E]/65 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-md h-full flex flex-col bg-[#FAF6F0] dark:bg-[#0A2E27] border-l border-[#0E6B5C]/20 dark:border-[#FAF6F0]/12 shadow-2xl">
+            <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
+              <div>
+                <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  সংস্করণ ইতিহাস
+                </h2>
+                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                  যেকোনো এডিট বা মুছে ফেলা তথ্য এক ক্লিকে পুনরুদ্ধার করুন
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(false)}
+                aria-label="বন্ধ করুন"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl text-[#4C7169] hover:bg-[#0E6B5C]/10 dark:text-[#B9CFC9] dark:hover:bg-[#FAF6F0]/10 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto xona-scroll-clean p-4 space-y-3">
+              {versions.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-[#0E6B5C]/25 dark:border-[#FAF6F0]/18 p-6 text-center space-y-2">
+                  <History className="mx-auto h-7 w-7 text-[#0E6B5C]/50 dark:text-[#E9A426]/65" />
+                  <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    এখনো কোনো ইতিহাস জমা হয়নি
+                  </p>
+                  <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                    কোনো তথ্য এডিট বা ডিলিট করলে স্বয়ংক্রিয়ভাবে এখানে ব্যাকআপ সংরক্ষিত হবে।
+                  </p>
+                </div>
+              ) : (
+                versions.map((ver) => {
+                  const actionLabel =
+                    ver.action === 'deleted'
+                      ? 'মুছে ফেলা'
+                      : ver.action === 'restored'
+                        ? 'পুনরুদ্ধার'
+                        : 'পরিবর্তন';
+                  return (
+                    <div
+                      key={ver.id}
+                      className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-white/75 dark:bg-[#06231E]/60 p-3.5 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span
+                          className={`font-bold px-2 py-0.5 rounded ${
+                            ver.action === 'deleted'
+                              ? 'bg-[#E4572E]/15 text-[#B53714] dark:text-[#FFB09A]'
+                              : ver.action === 'restored'
+                                ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
+                                : 'bg-[#E9A426]/15 text-[#9A650B] dark:text-[#F6CB73]'
+                          }`}
+                        >
+                          {actionLabel}
+                        </span>
+                        <span className="text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                          {formatBanglaDateTime(ver.createdAt)}
+                        </span>
+                      </div>
+                      <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                        {ver.title}
+                      </p>
+                      <p className="text-xs text-[#355952] dark:text-[#B9CFC9] line-clamp-3 whitespace-pre-line">
+                        {ver.body}
+                      </p>
+                      <div className="pt-1 flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                          {ver.actorName}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={restoringVersionId === ver.id}
+                          onClick={() => void handleRestoreVersion(ver)}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          <span>
+                            {restoringVersionId === ver.id
+                              ? 'পুনরুদ্ধার হচ্ছে...'
+                              : 'পুনরুদ্ধার করুন'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Bangla Toast Notification */}
       <AnimatePresence>

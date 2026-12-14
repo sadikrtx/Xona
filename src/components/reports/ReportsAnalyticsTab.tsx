@@ -13,8 +13,10 @@ import {
   Flame,
   HelpCircle,
   Loader2,
+  Megaphone,
   Minus,
   PhoneCall,
+  PieChart,
   Printer,
   RefreshCw,
   RotateCcw,
@@ -390,6 +392,85 @@ export function ReportsAnalyticsTab({
     () => Math.max(1, ...report.callsByDay.map((b) => b.count)),
     [report.callsByDay],
   );
+
+  // Channel distribution & campaign breakdown for in-range worker calls
+  const { channelBreakdown, campaignBreakdown } = useMemo(() => {
+    const startMs = dateWindow.startMs;
+    const endMs = dateWindow.endMs;
+
+    const chCounts: Record<'widget' | '096' | 'sim' | 'campaign', number> = {
+      widget: 0,
+      '096': 0,
+      sim: 0,
+      campaign: 0,
+    };
+    const campMap = new Map<
+      string,
+      {
+        id: string;
+        name: string;
+        calls: number;
+        confirmed: number;
+        missed: number;
+        totalSeconds: number;
+        minutesUsed: number;
+      }
+    >();
+
+    for (const c of workerCalls) {
+      const ts =
+        typeof c.startedAt === 'string'
+          ? Date.parse(c.startedAt) || 0
+          : c.startedAt && typeof c.startedAt.toMillis === 'function'
+            ? c.startedAt.toMillis()
+            : 0;
+      if (ts < startMs || ts > endMs) continue;
+
+      const src = (c.source || 'widget').toLowerCase();
+      if (c.campaignId || src.includes('campaign')) chCounts.campaign += 1;
+      else if (src.includes('sim')) chCounts.sim += 1;
+      else if (src.includes('096') || src.includes('telco') || src.includes('sip')) chCounts['096'] += 1;
+      else chCounts.widget += 1;
+
+      if (c.campaignId || c.campaignName) {
+        const key = c.campaignId || c.campaignName || 'unknown';
+        const cur = campMap.get(key) ?? {
+          id: key,
+          name: c.campaignName || `ক্যাম্পেইন (${key.slice(0, 8)})`,
+          calls: 0,
+          confirmed: 0,
+          missed: 0,
+          totalSeconds: 0,
+          minutesUsed: 0,
+        };
+        cur.calls += 1;
+        cur.totalSeconds += c.durationSeconds || 0;
+        cur.minutesUsed += c.minutesUsed || 0;
+        if (c.outcome === 'confirmed' || c.outcome === 'order_confirmed') cur.confirmed += 1;
+        if (c.status === 'missed' || c.status === 'no_answer' || c.status === 'failed') cur.missed += 1;
+        campMap.set(key, cur);
+      }
+    }
+
+    const totalCh = Math.max(
+      1,
+      chCounts.widget + chCounts['096'] + chCounts.sim + chCounts.campaign,
+    );
+    const chRows = [
+      { key: 'widget', label: 'ওয়েব উইজেট', count: chCounts.widget, color: '#0E6B5C' },
+      { key: '096', label: '০৯৬ ফোন লাইন', count: chCounts['096'], color: '#E9A426' },
+      { key: 'sim', label: 'SIM গেটওয়ে', count: chCounts.sim, color: '#2FBF71' },
+      { key: 'campaign', label: 'ক্যাম্পেইন কল', count: chCounts.campaign, color: '#38BDF8' },
+    ].map((row) => ({
+      ...row,
+      pct: Math.round((row.count / totalCh) * 100),
+    }));
+
+    return {
+      channelBreakdown: chRows,
+      campaignBreakdown: Array.from(campMap.values()).sort((a, b) => b.calls - a.calls),
+    };
+  }, [workerCalls, dateWindow]);
 
   const isRangeEmpty =
     !loading &&
@@ -1226,6 +1307,156 @@ export function ReportsAnalyticsTab({
                       </div>
                     </div>
                   ))}
+                </div>
+              )}
+            </section>
+          </div>
+
+          {/* CHANNEL DISTRIBUTION DONUT + CAMPAIGN PERFORMANCE BREAKDOWN */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            {/* SVG Channel Distribution Donut */}
+            <section className="lg:col-span-5 xona-glass p-5 sm:p-6 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0] flex items-center gap-2">
+                  <PieChart className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" />
+                  <span>চ্যানেল বিভাজন</span>
+                </h2>
+                <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                  {formatBnNumber(report.totalCalls)} কল
+                </span>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-center gap-5">
+                {(() => {
+                  const r = 40;
+                  const circ = 2 * Math.PI * r;
+                  const total = channelBreakdown.reduce((s, x) => s + x.count, 0);
+                  let acc = 0;
+                  return (
+                    <div className="relative h-32 w-32 shrink-0 flex items-center justify-center">
+                      <svg viewBox="0 0 100 100" className="h-32 w-32 -rotate-90" aria-label="চ্যানেল বিভাজন চার্ট">
+                        <circle
+                          cx="50"
+                          cy="50"
+                          r={r}
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="12"
+                          className="text-[#0E6B5C]/12 dark:text-[#FAF6F0]/10"
+                        />
+                        {total > 0 &&
+                          channelBreakdown
+                            .filter((seg) => seg.count > 0)
+                            .map((seg) => {
+                              const frac = seg.count / total;
+                              const dash = frac * circ;
+                              const offset = -acc * circ;
+                              acc += frac;
+                              return (
+                                <circle
+                                  key={seg.key}
+                                  cx="50"
+                                  cy="50"
+                                  r={r}
+                                  fill="none"
+                                  stroke={seg.color}
+                                  strokeWidth="12"
+                                  strokeDasharray={`${dash} ${circ - dash}`}
+                                  strokeDashoffset={offset}
+                                />
+                              );
+                            })}
+                      </svg>
+                      <div className="absolute text-center">
+                        <p className="text-lg font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+                          {formatBnNumber(total)}
+                        </p>
+                        <p className="text-[10px] text-[#4C7169] dark:text-[#B9CFC9]">মোট কল</p>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                <div className="flex-1 w-full space-y-2.5">
+                  {channelBreakdown.map((ch) => (
+                    <div key={ch.key} className="flex items-center justify-between gap-2 text-xs sm:text-sm">
+                      <span className="inline-flex items-center gap-2 text-[#06231E] dark:text-[#FAF6F0] font-medium">
+                        <span
+                          className="h-2.5 w-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: ch.color }}
+                        />
+                        <span>{ch.label}</span>
+                      </span>
+                      <span className="font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits tabular-nums">
+                        {formatBnNumber(ch.count)}{' '}
+                        <span className="text-[11px] font-normal text-[#4C7169] dark:text-[#B9CFC9]">
+                          ({formatBnNumber(ch.pct)}%)
+                        </span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
+
+            {/* Campaign Breakdown */}
+            <section className="lg:col-span-7 xona-glass p-5 sm:p-6 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0] flex items-center gap-2">
+                  <Megaphone className="h-4 w-4 text-[#E9A426]" />
+                  <span>ক্যাম্পেইন পারফরম্যান্স ব্রেকডাউন</span>
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('campaigns')}
+                  className="no-print text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+                >
+                  ক্যাম্পেইনে যান →
+                </button>
+              </div>
+
+              {campaignBreakdown.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-[#0E6B5C]/20 dark:border-[#FAF6F0]/14 px-4 py-8 text-center text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+                  এই সময়কালে কোনো আউটবাউন্ড ক্যাম্পেইন কল চালানো হয়নি।
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs sm:text-sm">
+                    <thead>
+                      <tr className="border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                        <th className="py-2 pr-3 font-semibold">ক্যাম্পেইন</th>
+                        <th className="py-2 px-2 font-semibold text-right">কল</th>
+                        <th className="py-2 px-2 font-semibold text-right">কনফার্ম</th>
+                        <th className="py-2 px-2 font-semibold text-right">মিসড</th>
+                        <th className="py-2 pl-2 font-semibold text-right">মিনিট</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#0E6B5C]/10 dark:divide-[#FAF6F0]/8 xona-digits tabular-nums">
+                      {campaignBreakdown.map((camp) => {
+                        const convRate =
+                          camp.calls > 0 ? Math.round((camp.confirmed / camp.calls) * 100) : 0;
+                        return (
+                          <tr key={camp.id}>
+                            <td className="py-2.5 pr-3 font-semibold text-[#06231E] dark:text-[#FAF6F0] max-w-[200px] truncate">
+                              {camp.name}
+                            </td>
+                            <td className="py-2.5 px-2 text-right font-bold">
+                              {formatBnNumber(camp.calls)}
+                            </td>
+                            <td className="py-2.5 px-2 text-right text-[#1A7D48] dark:text-[#6EE7A8] font-bold">
+                              {formatBnNumber(camp.confirmed)} ({formatBnNumber(convRate)}%)
+                            </td>
+                            <td className="py-2.5 px-2 text-right text-[#E4572E]">
+                              {formatBnNumber(camp.missed)}
+                            </td>
+                            <td className="py-2.5 pl-2 text-right text-[#4C7169] dark:text-[#B9CFC9]">
+                              {formatBnNumber(camp.minutesUsed, camp.minutesUsed % 1 === 0 ? 0 : 1)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               )}
             </section>

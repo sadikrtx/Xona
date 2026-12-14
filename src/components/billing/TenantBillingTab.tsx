@@ -473,14 +473,25 @@ export function TenantBillingTab({
   );
 
   const minutesBalance = Math.max(0, Number(tenant?.minutesBalance) || 0);
-  const activeThreshold = Math.max(
-    LOW_BALANCE_THRESHOLD_MINUTES,
-    autoRechargeEnabled ? autoRechargeThreshold : LOW_BALANCE_THRESHOLD_MINUTES,
+  const hasPaidOrder = useMemo(
+    () => orders.some((o) => o.status === 'paid' || o.status === 'manual-approved'),
+    [orders],
   );
-  const isZeroBalance = minutesBalance <= 0;
-  const isLowBalance = minutesBalance > 0 && minutesBalance < activeThreshold;
+  const isTrialWallet =
+    (tenant?.plan === 'trial' && !hasPaidOrder) ||
+    (Boolean(tenant?.trialGranted) && !hasPaidOrder && tenant?.plan === 'trial');
 
-  // Balance ring capacity reference (last credited pack or trial/default 100)
+  const trialCapacity = Math.max(tenant?.trialMinutesCredited ?? trialMinutes ?? 5, 1);
+  const activeThreshold = isTrialWallet
+    ? Math.max(1, Math.floor(trialCapacity * 0.35))
+    : Math.max(
+        LOW_BALANCE_THRESHOLD_MINUTES,
+        autoRechargeEnabled ? autoRechargeThreshold : LOW_BALANCE_THRESHOLD_MINUTES,
+      );
+  const isZeroBalance = minutesBalance <= 0;
+  const isLowBalance = minutesBalance > 0 && minutesBalance <= activeThreshold;
+
+  // Balance ring capacity reference (last credited pack or trial cap)
   const ringCapacity = useMemo(() => {
     const lastCredited = orders.find(
       (o) => o.status === 'paid' || o.status === 'manual-approved',
@@ -489,12 +500,9 @@ export function TenantBillingTab({
       lastCredited && lastCredited.creditedMinutes > 0
         ? lastCredited.creditedMinutes
         : lastCredited?.planSnapshot?.totalMinutes || 0;
-    const baseline =
-      fromOrder > 0
-        ? fromOrder
-        : Math.max(tenant?.trialMinutesCredited ?? trialMinutes ?? 5, 5);
+    const baseline = fromOrder > 0 ? fromOrder : trialCapacity;
     return Math.max(baseline, minutesBalance, 1);
-  }, [orders, tenant?.trialMinutesCredited, trialMinutes, minutesBalance]);
+  }, [orders, trialCapacity, minutesBalance]);
 
   const ringPercent = Math.min(100, Math.max(0, Math.round((minutesBalance / ringCapacity) * 100)));
   const ringRadius = 46;
@@ -504,7 +512,9 @@ export function TenantBillingTab({
     ? '#E4572E'
     : isLowBalance
       ? '#E9A426'
-      : '#2FBF71';
+      : isTrialWallet
+        ? '#0E6B5C'
+        : '#2FBF71';
 
   const soonestExpiry = useMemo(() => computeSoonestActiveExpiry(orders), [orders]);
   const usageMetrics = useMemo(
@@ -806,14 +816,7 @@ export function TenantBillingTab({
     return buildWhatsAppSupportUrl(paymentSettings?.supportWhatsApp, msg);
   }, [paymentModal, paymentSettings?.supportWhatsApp]);
 
-  const scrollToSection = (elementId: string) => {
-    const el = document.getElementById(elementId);
-    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
-
   const hasActivePlans = plans.length > 0;
-  const isTrialWallet =
-    tenant?.plan === 'trial' || (Boolean(tenant?.trialGranted) && orders.length === 0);
 
   return (
     <div className="space-y-8">
@@ -865,7 +868,7 @@ export function TenantBillingTab({
                   {formatBnNumber(ringPercent)}%
                 </span>
                 <span className="mt-0.5 text-[10px] font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
-                  অবশিষ্ট
+                  {isTrialWallet ? 'ট্রায়াল' : 'অবশিষ্ট'}
                 </span>
               </div>
             </div>
@@ -972,33 +975,28 @@ export function TenantBillingTab({
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  if (quickActions.topupPlan) {
-                    openPlanPurchase(quickActions.topupPlan);
-                  } else {
-                    if (activeSubTab !== 'packages') setSubTab('packages');
-                    window.setTimeout(() => scrollToSection('xona-topup-packs'), 60);
-                  }
-                }}
-                className="inline-flex items-center justify-between gap-2 rounded-full border border-[#E9A426]/45 bg-[#E9A426]/12 px-4 py-2.5 text-xs sm:text-sm font-bold text-[#7A5105] dark:text-[#F6CB73] hover:bg-[#E9A426]/20 transition-colors cursor-pointer"
-              >
-                <span className="inline-flex items-center gap-1.5 truncate">
-                  <Zap className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} />
-                  <span className="truncate">
-                    {quickActions.topupPlan
-                      ? `ছোট টপ-আপ (${formatBnNumber(
-                          computeTotalPlanMinutes(
-                            quickActions.topupPlan.minutes,
-                            quickActions.topupPlan.bonusMinutes,
-                          ),
-                        )} মিনিট)`
-                      : 'ছোট টপ-আপ প্যাক'}
+              {quickActions.topupPlan && (
+                <button
+                  type="button"
+                  onClick={() => openPlanPurchase(quickActions.topupPlan!)}
+                  className="inline-flex items-center justify-between gap-2 rounded-full border border-[#E9A426]/45 bg-[#E9A426]/12 px-4 py-2.5 text-xs sm:text-sm font-bold text-[#7A5105] dark:text-[#F6CB73] hover:bg-[#E9A426]/20 transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5 truncate">
+                    <Zap className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} />
+                    <span className="truncate">
+                      ছোট টপ-আপ (
+                      {formatBnNumber(
+                        computeTotalPlanMinutes(
+                          quickActions.topupPlan.minutes,
+                          quickActions.topupPlan.bonusMinutes,
+                        ),
+                      )}{' '}
+                      মিনিট)
+                    </span>
                   </span>
-                </span>
-                <ArrowUpRight className="h-3.5 w-3.5 shrink-0" strokeWidth={2.1} />
-              </button>
+                  <ArrowUpRight className="h-3.5 w-3.5 shrink-0" strokeWidth={2.1} />
+                </button>
+              )}
             </div>
           ) : (
             !loadingPlans && (
@@ -1199,23 +1197,22 @@ export function TenantBillingTab({
         )}
       </section>
 
-      {/* 3. TOP-UP PACKS ROW + AUTO-RECHARGE TOGGLE */}
+      {/* 3. TOP-UP PACKS (ONLY WHEN ACTIVE) + AUTO-RECHARGE TOGGLE */}
       <section id="xona-topup-packs" className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Top-up packs row (7 cols when topups exist, or clean quick-topup strip) */}
-        <div className="lg:col-span-7 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                তাৎক্ষণিক অতিরিক্ত মিনিট
-              </p>
-              <h2 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                ছোট টপ-আপ প্যাক
-              </h2>
+        {topupPacks.length > 0 && (
+          <div className="lg:col-span-7 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                  তাৎক্ষণিক অতিরিক্ত মিনিট
+                </p>
+                <h2 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  ছোট টপ-আপ প্যাক
+                </h2>
+              </div>
+              <Zap className="h-5 w-5 text-[#E9A426] shrink-0" strokeWidth={2} />
             </div>
-            <Zap className="h-5 w-5 text-[#E9A426] shrink-0" strokeWidth={2} />
-          </div>
 
-          {topupPacks.length > 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {topupPacks.map((pack) => (
                 <PlanPricingCard
@@ -1227,33 +1224,15 @@ export function TenantBillingTab({
                 />
               ))}
             </div>
-          ) : (
-            <div className="xona-glass p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                  আলাদা টপ-আপ প্যাক এখনো যোগ করা হয়নি
-                </p>
-                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
-                  দ্রুত মিনিট বাড়াতে ওপরের যেকোনো মূল প্যাকেজ কিনলেই মিনিট সরাসরি আপনার ওয়ালেটে যোগ
-                  হবে।
-                </p>
-              </div>
-              {quickActions.rebuyPlan && (
-                <button
-                  type="button"
-                  onClick={() => openPlanPurchase(quickActions.rebuyPlan!)}
-                  className="xona-btn-secondary px-4 py-2 text-xs whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <span>{quickActions.rebuyPlan.name} কিনুন</span>
-                  <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
-                </button>
-              )}
-            </div>
-          )}
-        </div>
+          </div>
+        )}
 
-        {/* Auto-Recharge Preference Card (5 cols) */}
-        <div className="lg:col-span-5 xona-glass p-5 sm:p-6 space-y-4">
+        {/* Auto-Recharge Preference Card */}
+        <div
+          className={`${
+            topupPacks.length > 0 ? 'lg:col-span-5' : 'lg:col-span-12'
+          } xona-glass p-5 sm:p-6 space-y-4`}
+        >
           <div className="flex items-start justify-between gap-3">
             <div>
               <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">

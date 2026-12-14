@@ -118,9 +118,17 @@ export function evaluateOwnerAlerts(input: EvaluateOwnerAlertsInput): EvaluatedA
   }
 
   // 2) Low minute balance
+  // On untouched trial accounts (e.g. 5/5 trial minutes), do not spam low-balance warnings
+  // until the trial balance actually drops to <= 1 minute; paid plans follow cfg.lowBalanceThreshold.
   if (cfg.lowBalanceEnabled) {
     const bal = Math.max(0, Number(tenant.minutesBalance) || 0);
-    if (bal <= cfg.lowBalanceThreshold) {
+    const trialCap = Math.max(1, Number(tenant.trialMinutesCredited) || 5);
+    const effectiveThreshold =
+      tenant.plan === 'trial'
+        ? Math.min(cfg.lowBalanceThreshold, Math.max(1, Math.floor(trialCap * 0.35)))
+        : cfg.lowBalanceThreshold;
+
+    if (bal <= effectiveThreshold) {
       alerts.push({
         type: 'low_balance',
         dedupeKey: 'low_balance',
@@ -131,7 +139,7 @@ export function evaluateOwnerAlerts(input: EvaluateOwnerAlertsInput): EvaluatedA
         message:
           bal <= 0
             ? 'ব্যালান্স শূন্য হওয়ায় নতুন AI কল বন্ধ আছে। বিলিং ট্যাব থেকে রিচার্জ করুন।'
-            : `ব্যালান্স ${toBanglaNumber(cfg.lowBalanceThreshold)} মিনিটের নিচে নেমে এসেছে। কল চালু রাখতে রিচার্জ করুন।`,
+            : `ব্যালান্স ${toBanglaNumber(effectiveThreshold)} মিনিটের নিচে নেমে এসেছে। কল চালু রাখতে রিচার্জ করুন।`,
         severity: bal <= 0 ? 'critical' : 'warning',
         actionTab: 'billing',
         actionLabel: 'রিচার্জ করুন',

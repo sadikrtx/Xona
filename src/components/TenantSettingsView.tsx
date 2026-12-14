@@ -27,6 +27,11 @@ import {
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import {
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  updatePassword,
+} from 'firebase/auth';
+import {
   collection,
   doc,
   getDocs,
@@ -66,11 +71,7 @@ import {
   type WeekdayKey,
 } from '../types/xona';
 
-interface TenantSettingsViewProps {
-  tenant: TenantRecord | null;
-}
-
-type SettingsSectionId =
+export type SettingsSectionId =
   | 'business'
   | 'ai'
   | 'hours'
@@ -78,6 +79,29 @@ type SettingsSectionId =
   | 'security'
   | 'abuse'
   | 'privacy';
+
+const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionId>([
+  'business',
+  'ai',
+  'hours',
+  'alerts',
+  'security',
+  'abuse',
+  'privacy',
+]);
+
+const TIMEZONE_OPTIONS = [
+  { value: 'Asia/Dhaka', label: 'বাংলাদেশ (Asia/Dhaka · UTC+6)' },
+  { value: 'Asia/Kolkata', label: 'ভারত (Asia/Kolkata · UTC+5:30)' },
+  { value: 'Asia/Dubai', label: 'দুবাই (Asia/Dubai · UTC+4)' },
+  { value: 'UTC', label: 'আন্তর্জাতিক মান (UTC)' },
+];
+
+interface TenantSettingsViewProps {
+  tenant: TenantRecord | null;
+  urlSubtab?: string;
+  onSelectSubtab?: (section: SettingsSectionId) => void;
+}
 
 function translateSettingsError(error: unknown, actionLabel: string): string {
   const code =
@@ -110,19 +134,34 @@ function translateSettingsError(error: unknown, actionLabel: string): string {
   return `${actionLabel} সম্পন্ন করা যায়নি${suffix}। অনুগ্রহ করে আবার চেষ্টা করুন।`;
 }
 
-export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
+export function TenantSettingsView({
+  tenant,
+  urlSubtab,
+  onSelectSubtab,
+}: TenantSettingsViewProps) {
   const { user, userLink, totpEnabled, markTotpVerifiedForSession } = useAuth();
   const { siteName, siteSettingsDoc } = useSiteSettings();
   const defaultBotName = `${siteName} সহকারী`;
 
-  const [activeSection, setActiveSection] = useState<SettingsSectionId>('business');
+  const resolvedUrlSection: SettingsSectionId =
+    urlSubtab && VALID_SETTINGS_SECTIONS.has(urlSubtab as SettingsSectionId)
+      ? (urlSubtab as SettingsSectionId)
+      : 'business';
 
-  // Section 1: ব্যবসার তথ্য (locked by default with "এডিট" button)
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>(resolvedUrlSection);
+
+  useEffect(() => {
+    setActiveSection(resolvedUrlSection);
+  }, [resolvedUrlSection]);
+
+  // Section 1: ব্যবসার তথ্য (locked by default with "এডিট" button) + ভাষা ও টাইমজোন
   const [editingBusiness, setEditingBusiness] = useState(false);
   const [businessName, setBusinessName] = useState(tenant?.businessName ?? '');
   const [phone, setPhone] = useState(tenant?.phone ?? '');
   const [address, setAddress] = useState(tenant?.address ?? '');
   const [websiteUrl, setWebsiteUrl] = useState(tenant?.websiteUrl ?? '');
+  const [language, setLanguage] = useState<'bn' | 'bn-en'>(tenant?.language ?? 'bn');
+  const [timezone, setTimezone] = useState(tenant?.timezone ?? 'Asia/Dhaka');
   const [savingBusiness, setSavingBusiness] = useState(false);
 
   // Section 2: AI পরিচিতি
@@ -183,6 +222,13 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
   const [totpSetupError, setTotpSetupError] = useState<string | null>(null);
   const [revealedBackupCodes, setRevealedBackupCodes] = useState<string[] | null>(null);
 
+  // Password Change state
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+
   // Section 7: অপব্যবহার ও খরচ সুরক্ষা (Abuse & Cost Protection)
   const initialAbuse = normalizeAbuseSettings(tenant?.abuseSettings, {
     widgetRateLimitPerMinute:
@@ -231,6 +277,8 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
       setPhone(tenant.phone ?? '');
       setAddress(tenant.address ?? '');
       setWebsiteUrl(tenant.websiteUrl ?? '');
+      setLanguage(tenant.language === 'bn-en' ? 'bn-en' : 'bn');
+      setTimezone(tenant.timezone || 'Asia/Dhaka');
     }
   }, [tenant, editingBusiness]);
 
@@ -335,12 +383,13 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
     }, 3200);
   };
 
-  const scrollToSection = (id: SettingsSectionId) => {
+  const selectSection = (id: SettingsSectionId) => {
     setActiveSection(id);
-    const el = document.getElementById(`settings-section-${id}`);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setErrorBanner(null);
+    if (onSelectSubtab) {
+      onSelectSubtab(id);
     }
+    window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
   const isOwnerAccount =
@@ -381,11 +430,13 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
         phone: cleanPhone,
         address: cleanAddress,
         websiteUrl: cleanWebsite,
+        language: language === 'bn-en' ? 'bn-en' : 'bn',
+        timezone: (timezone || 'Asia/Dhaka').trim().slice(0, 60),
         updatedAt: serverTimestamp(),
       });
       void syncPublicWidgetIfPresent(tenant, { businessName: cleanName });
       setEditingBusiness(false);
-      showToast('ব্যবসার তথ্য সেভ হয়েছে');
+      showToast('ব্যবসার তথ্য ও অঞ্চল সেভ হয়েছে');
     } catch (error) {
       console.error('Business info save failed:', error);
       setErrorBanner(translateSettingsError(error, 'ব্যবসার তথ্য'));
@@ -399,6 +450,8 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
     setPhone(tenant?.phone ?? '');
     setAddress(tenant?.address ?? '');
     setWebsiteUrl(tenant?.websiteUrl ?? '');
+    setLanguage(tenant?.language === 'bn-en' ? 'bn-en' : 'bn');
+    setTimezone(tenant?.timezone || 'Asia/Dhaka');
     setErrorBanner(null);
     setEditingBusiness(false);
   };
@@ -658,6 +711,55 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
     }
   };
 
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !user.email) return;
+    setPasswordError(null);
+
+    if (!currentPassword.trim()) {
+      setPasswordError('আপনার বর্তমান পাসওয়ার্ড লিখুন।');
+      return;
+    }
+    if (newPassword.length < 6) {
+      setPasswordError('নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPasswordError('নতুন পাসওয়ার্ড ও নিশ্চিতকরণ পাসওয়ার্ড মেলেনি।');
+      return;
+    }
+    if (newPassword === currentPassword) {
+      setPasswordError('নতুন পাসওয়ার্ড বর্তমান পাসওয়ার্ড থেকে ভিন্ন হতে হবে।');
+      return;
+    }
+
+    setChangingPassword(true);
+    try {
+      const cred = EmailAuthProvider.credential(user.email, currentPassword);
+      await reauthenticateWithCredential(user, cred);
+      await updatePassword(user, newPassword);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      showToast('পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে');
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+        setPasswordError('বর্তমান পাসওয়ার্ড সঠিক নয়।');
+      } else if (code === 'auth/weak-password') {
+        setPasswordError('আরও শক্তিশালী পাসওয়ার্ড ব্যবহার করুন (কমপক্ষে ৬ অক্ষর)।');
+      } else if (code === 'auth/requires-recent-login') {
+        setPasswordError('নিরাপত্তার জন্য একবার লগআউট করে পুনরায় লগইন করার পর চেষ্টা করুন।');
+      } else if (code === 'auth/too-many-requests') {
+        setPasswordError('অনেকবার ভুল চেষ্টা হয়েছে — কিছুক্ষণ পর আবার চেষ্টা করুন।');
+      } else {
+        setPasswordError('পাসওয়ার্ড পরিবর্তন করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
+      }
+    } finally {
+      setChangingPassword(false);
+    }
+  };
+
   const handleSaveSessionSecurity = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!tenant?.tenantId || !isOwnerAccount) return;
@@ -898,8 +1000,8 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
         </h1>
       </div>
 
-      {/* Mobile horizontal section anchor strip */}
-      <div className="lg:hidden mb-6 flex items-center gap-2 overflow-x-auto pb-1">
+      {/* Mobile horizontal URL-synced section tabs */}
+      <div className="lg:hidden mb-6 flex items-center gap-2 overflow-x-auto pb-1.5 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
         {sections.map((sec) => {
           const Icon = sec.icon;
           const isCurrent = activeSection === sec.id;
@@ -907,10 +1009,10 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
             <button
               key={sec.id}
               type="button"
-              onClick={() => scrollToSection(sec.id)}
-              className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
+              onClick={() => selectSection(sec.id)}
+              className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
                 isCurrent
-                  ? 'border-[#E9A426] bg-[#E9A426]/15 text-[#06231E] dark:text-[#FAF6F0]'
+                  ? 'border-[#0E6B5C] bg-[#0E6B5C] text-[#FAF6F0] dark:border-[#E9A426] dark:bg-[#E9A426] dark:text-[#06231E]'
                   : 'border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9]'
               }`}
             >
@@ -941,7 +1043,7 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
       {/* Editorial 2-Column Layout: Sticky Section Index Left (4 cols) + Stacked Settings Right (8 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
         {/* Desktop Sticky Left Editorial Section List */}
-        <aside className="hidden lg:block lg:col-span-4 sticky top-24 space-y-5">
+        <aside className="hidden lg:block lg:col-span-4 xl:col-span-3 sticky top-24 space-y-5">
           <nav className="space-y-1.5" aria-label="সেটিংস বিভাগ">
             {sections.map((sec) => {
               const Icon = sec.icon;
@@ -950,7 +1052,7 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
                 <button
                   key={sec.id}
                   type="button"
-                  onClick={() => scrollToSection(sec.id)}
+                  onClick={() => selectSection(sec.id)}
                   className={`w-full flex items-start gap-3.5 rounded-2xl px-4 py-3.5 text-left transition-all cursor-pointer border ${
                     isCurrent
                       ? 'border-[#E9A426]/55 bg-[#E9A426]/10 dark:bg-[#0A2E27]/90 text-[#06231E] dark:text-[#FAF6F0]'
@@ -998,12 +1100,12 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
           </div>
         </aside>
 
-        {/* Right Column: Three Real Saved Sections */}
-        <div className="lg:col-span-8 space-y-7">
+        {/* Right Column: Active Settings Sub-Tab Panel (no giant vertical scroll wall) */}
+        <div className="lg:col-span-8 xl:col-span-9 space-y-7">
           {/* SECTION 1: ব্যবসার তথ্য (Locked view with "এডিট" button) */}
+          {activeSection === 'business' && (
           <section
             id="settings-section-business"
-            onMouseEnter={() => setActiveSection('business')}
             className="xona-glass p-6 sm:p-8 scroll-mt-24"
           >
             <div className="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
@@ -1074,6 +1176,17 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
                     </dt>
                     <dd className="font-medium text-[#0E6B5C] dark:text-[#E9A426] sm:text-right break-all">
                       {tenant?.websiteUrl ? tenant.websiteUrl : <span className="text-[#4C7169]/70 dark:text-[#B9CFC9]/55">যোগ করা হয়নি</span>}
+                    </dd>
+                  </div>
+
+                  <div className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+                    <dt className="flex items-center gap-2 text-[#4C7169] dark:text-[#B9CFC9]">
+                      <Globe className="h-4 w-4 opacity-70" strokeWidth={1.8} />
+                      <span>ভাষা ও টাইমজোন</span>
+                    </dt>
+                    <dd className="font-medium text-[#06231E] dark:text-[#FAF6F0] sm:text-right">
+                      {tenant?.language === 'bn-en' ? 'বাংলা + ইংরেজি' : 'সম্পূর্ণ বাংলা'} ·{' '}
+                      <span className="font-mono text-xs">{tenant?.timezone || 'Asia/Dhaka'}</span>
                     </dd>
                   </div>
                 </dl>
@@ -1160,6 +1273,47 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
                   />
                 </div>
 
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label
+                      htmlFor="settings-language"
+                      className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                    >
+                      প্যানেল ও কল রিপোর্ট ভাষা
+                    </label>
+                    <select
+                      id="settings-language"
+                      value={language}
+                      onChange={(e) => setLanguage(e.target.value === 'bn-en' ? 'bn-en' : 'bn')}
+                      className="xona-input text-sm"
+                    >
+                      <option value="bn">সম্পূর্ণ বাংলা</option>
+                      <option value="bn-en">বাংলা + ইংরেজি (মিশ্র)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="settings-timezone"
+                      className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                    >
+                      টাইমজোন (অফিস সময় ও শিডিউলের জন্য)
+                    </label>
+                    <select
+                      id="settings-timezone"
+                      value={timezone}
+                      onChange={(e) => setTimezone(e.target.value)}
+                      className="xona-input text-sm"
+                    >
+                      {TIMEZONE_OPTIONS.map((tz) => (
+                        <option key={tz.value} value={tz.value}>
+                          {tz.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
                 <div className="pt-2 flex flex-wrap items-center gap-3">
                   <button
                     type="submit"
@@ -1191,11 +1345,12 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
               </form>
             )}
           </section>
+          )}
 
           {/* SECTION 2: AI পরিচিতি */}
+          {activeSection === 'ai' && (
           <section
             id="settings-section-ai"
-            onMouseEnter={() => setActiveSection('ai')}
             className="xona-glass p-6 sm:p-8 scroll-mt-24"
           >
             <div className="pb-5 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
@@ -1337,11 +1492,12 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
               </div>
             </form>
           </section>
+          )}
 
           {/* SECTION 3: অফিস সময় */}
+          {activeSection === 'hours' && (
           <section
             id="settings-section-hours"
-            onMouseEnter={() => setActiveSection('hours')}
             className="xona-glass p-6 sm:p-8 scroll-mt-24"
           >
             <div className="pb-5 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
@@ -1448,11 +1604,12 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
               </div>
             </form>
           </section>
+          )}
 
           {/* SECTION 4: অ্যালার্ট ও সুপারভাইজার নীতি */}
+          {activeSection === 'alerts' && (
           <section
             id="settings-section-alerts"
-            onMouseEnter={() => setActiveSection('alerts')}
             className="xona-glass p-5 sm:p-7 space-y-6 scroll-mt-24"
           >
             <div className="flex flex-wrap items-start justify-between gap-3 pb-5 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
@@ -1650,11 +1807,12 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
               </div>
             </form>
           </section>
+          )}
 
-          {/* SECTION 5: অ্যাকাউন্ট নিরাপত্তা (TOTP 2FA & Session Timeout) */}
+          {/* SECTION 5: অ্যাকাউন্ট নিরাপত্তা (TOTP 2FA, Password Change & Session Timeout) */}
+          {activeSection === 'security' && (
           <section
             id="settings-section-security"
-            onMouseEnter={() => setActiveSection('security')}
             className="xona-glass p-5 sm:p-7 space-y-6 scroll-mt-24"
           >
             <div className="flex flex-wrap items-start justify-between gap-3 pb-5 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
@@ -1872,12 +2030,109 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
                 </button>
               </form>
             )}
+            {hasPasswordProvider && (
+              <form
+                onSubmit={(e) => void handleChangePassword(e)}
+                className="pt-5 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 space-y-4"
+              >
+                <div>
+                  <h3 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    পাসওয়ার্ড পরিবর্তন
+                  </h3>
+                  <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] mt-0.5">
+                    বর্তমান পাসওয়ার্ড যাচাই করে নতুন পাসওয়ার্ড সেট করুন।
+                  </p>
+                </div>
+
+                {passwordError && (
+                  <p
+                    role="alert"
+                    className="rounded-xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-3.5 py-2.5 text-xs font-semibold text-[#B53714] dark:text-[#FFB09A]"
+                  >
+                    {passwordError}
+                  </p>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <div>
+                    <label
+                      htmlFor="settings-cur-password"
+                      className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1"
+                    >
+                      বর্তমান পাসওয়ার্ড
+                    </label>
+                    <input
+                      id="settings-cur-password"
+                      type="password"
+                      autoComplete="current-password"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="xona-input text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="settings-new-password"
+                      className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1"
+                    >
+                      নতুন পাসওয়ার্ড
+                    </label>
+                    <input
+                      id="settings-new-password"
+                      type="password"
+                      autoComplete="new-password"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="কমপক্ষে ৬ অক্ষর"
+                      className="xona-input text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="settings-confirm-password"
+                      className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1"
+                    >
+                      নতুন পাসওয়ার্ড নিশ্চিত করুন
+                    </label>
+                    <input
+                      id="settings-confirm-password"
+                      type="password"
+                      autoComplete="new-password"
+                      value={confirmNewPassword}
+                      onChange={(e) => setConfirmNewPassword(e.target.value)}
+                      placeholder="পুনরায় লিখুন"
+                      className="xona-input text-sm"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={changingPassword}
+                  className="xona-btn-secondary px-5 py-2 text-xs sm:text-sm cursor-pointer disabled:opacity-55"
+                >
+                  {changingPassword ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                      <span>আপডেট হচ্ছে...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="h-4 w-4" strokeWidth={2} />
+                      <span>পাসওয়ার্ড পরিবর্তন করুন</span>
+                    </>
+                  )}
+                </button>
+              </form>
+            )}
           </section>
+          )}
 
           {/* SECTION 6: অপব্যবহার ও খরচ সুরক্ষা (Abuse & Cost Protection) */}
+          {activeSection === 'abuse' && (
           <section
             id="settings-section-abuse"
-            onMouseEnter={() => setActiveSection('abuse')}
             className="xona-glass p-5 sm:p-7 space-y-6 scroll-mt-24"
           >
             <div className="pb-5 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
@@ -2020,11 +2275,12 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
               )}
             </form>
           </section>
+          )}
 
           {/* SECTION 7: কাস্টমার CRM ও প্রাইভেসি */}
+          {activeSection === 'privacy' && (
           <section
             id="settings-section-privacy"
-            onMouseEnter={() => setActiveSection('privacy')}
             className="xona-glass p-5 sm:p-7 space-y-6 scroll-mt-24"
           >
             <div className="pb-5 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
@@ -2153,6 +2409,7 @@ export function TenantSettingsView({ tenant }: TenantSettingsViewProps) {
               </div>
             )}
           </section>
+          )}
         </div>
       </div>
 

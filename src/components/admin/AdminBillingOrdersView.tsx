@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Clock,
   CreditCard,
+  Download,
   History,
   Layers,
   Loader2,
@@ -32,6 +33,7 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { useSiteSettings } from '../../contexts/SiteSettingsContext';
 import { computeAdminRevenueSummary } from '../../lib/adminAuditUtils';
+import { downloadCsvFile, logAdminAudit } from '../../lib/adminOpsUtils';
 import {
   formatBnBdt,
   formatBnDateTime,
@@ -304,6 +306,80 @@ export function AdminBillingOrdersView({
 
   const revenueSummary = useMemo(() => computeAdminRevenueSummary(orders), [orders]);
 
+  const reconciliation = useMemo(() => {
+    let creditedExpectedMinutes = 0;
+    let creditedActualMinutes = 0;
+    let mismatchedCount = 0;
+    let stalePendingCount = 0;
+    const oneHourAgo = Date.now() - 3600_000;
+
+    for (const o of orders) {
+      if (o.status === 'paid' || o.status === 'manual-approved') {
+        const expected = o.planSnapshot?.totalMinutes || o.planSnapshot?.minutes || 0;
+        const actual = o.creditedMinutes || 0;
+        creditedExpectedMinutes += expected;
+        creditedActualMinutes += actual;
+        if (expected > 0 && actual !== expected) {
+          mismatchedCount += 1;
+        }
+      } else if (o.status === 'pending') {
+        const ts = getOrderTimestampMs(o);
+        if (ts > 0 && ts < oneHourAgo) {
+          stalePendingCount += 1;
+        }
+      }
+    }
+    return {
+      creditedExpectedMinutes,
+      creditedActualMinutes,
+      minuteDelta: creditedActualMinutes - creditedExpectedMinutes,
+      mismatchedCount,
+      stalePendingCount,
+    };
+  }, [orders]);
+
+  const handleExportBillingCsv = () => {
+    const esc = (v: unknown) => {
+      const s = String(v ?? '').replace(/\r?\n/g, ' ');
+      return /[",]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const headers = [
+      'Order ID',
+      'Tenant ID',
+      'Business Name',
+      'Plan',
+      'Amount BDT',
+      'Expected Minutes',
+      'Credited Minutes',
+      'Status',
+      'Payment Ref',
+      'Trx Note',
+      'Created At',
+    ];
+    const rows = filteredOrders.map((o) => {
+      const tenant = tenantMap.get(o.tenantId);
+      return [
+        o.orderId,
+        o.tenantId,
+        o.tenantName || tenant?.businessName || '',
+        o.planSnapshot.name,
+        o.amountBdt,
+        o.planSnapshot.totalMinutes,
+        o.creditedMinutes,
+        o.status,
+        o.paymentRef || '',
+        o.tenantTrxNote || '',
+        parseDateValue(o.createdAt)?.toISOString() || '',
+      ]
+        .map(esc)
+        .join(',');
+    });
+    downloadCsvFile(
+      `xona-billing-orders-${new Date().toISOString().slice(0, 10)}.csv`,
+      `\uFEFF${headers.join(',')}\n${rows.join('\n')}`,
+    );
+  };
+
   const filteredOrders = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return orders.filter((ord) => {
@@ -367,11 +443,31 @@ export function AdminBillingOrdersView({
           actorUid: user.uid,
           actorEmail: user.email,
         });
+        void logAdminAudit(db, {
+          action: 'billing_order_approve',
+          category: 'billing',
+          targetType: 'order',
+          targetId: reviewAction.order.orderId,
+          targetLabel: reviewAction.order.tenantName || reviewAction.order.tenantId,
+          details: `অর্ডার ${reviewAction.order.orderId} ম্যানুয়াল অনুমোদন (${formatBnBdt(reviewAction.order.amountBdt)} · নোট: ${cleanNote})`,
+          actorUid: user.uid,
+          actorEmail: user.email,
+        });
       } else {
         await manualRejectOrderTx(db, {
           tenantId: reviewAction.order.tenantId,
           orderId: reviewAction.order.orderId,
           manualNote: cleanNote,
+          actorUid: user.uid,
+          actorEmail: user.email,
+        });
+        void logAdminAudit(db, {
+          action: 'billing_order_reject',
+          category: 'billing',
+          targetType: 'order',
+          targetId: reviewAction.order.orderId,
+          targetLabel: reviewAction.order.tenantName || reviewAction.order.tenantId,
+          details: `অর্ডার ${reviewAction.order.orderId} প্রত্যাখ্যান (কারণ: ${cleanNote})`,
           actorUid: user.uid,
           actorEmail: user.email,
         });
@@ -413,6 +509,16 @@ export function AdminBillingOrdersView({
         orderId: refundOrder.orderId,
         reason: cleanReason,
         deductMinutes: refundDeductMinutes,
+        actorUid: user.uid,
+        actorEmail: user.email,
+      });
+      void logAdminAudit(db, {
+        action: 'billing_order_refund',
+        category: 'billing',
+        targetType: 'order',
+        targetId: refundOrder.orderId,
+        targetLabel: refundOrder.tenantName || refundOrder.tenantId,
+        details: `অর্ডার ${refundOrder.orderId} রিফান্ড (${formatBnBdt(refundOrder.amountBdt)} · মিনিট কর্তন: ${refundDeductMinutes ? 'হ্যাঁ' : 'না'} · কারণ: ${cleanReason})`,
         actorUid: user.uid,
         actorEmail: user.email,
       });
@@ -487,19 +593,58 @@ export function AdminBillingOrdersView({
           </h1>
         </div>
 
-        <div className="relative w-full sm:w-80">
-          <Search
-            className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#4C7169] dark:text-[#B9CFC9]"
-            strokeWidth={1.8}
-          />
-          <input
-            type="search"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="XN-xxxxxx, ব্যবসা বা TrxID খুঁজুন..."
-            className="xona-input pl-10 py-2.5 text-sm"
-          />
+        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+          <div className="relative flex-1 sm:w-72">
+            <Search
+              className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#4C7169] dark:text-[#B9CFC9]"
+              strokeWidth={1.8}
+            />
+            <input
+              type="search"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="XN-xxxxxx, ব্যবসা বা TrxID খুঁজুন..."
+              className="xona-input pl-10 py-2.5 text-sm"
+            />
+          </div>
+          <button
+            type="button"
+            disabled={filteredOrders.length === 0}
+            onClick={handleExportBillingCsv}
+            className="xona-btn-secondary px-4 py-2.5 text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>CSV রপ্তানি</span>
+          </button>
         </div>
+      </div>
+
+      {/* Payment Reconciliation Strip */}
+      <div className="xona-glass p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          {reconciliation.mismatchedCount === 0 && reconciliation.stalePendingCount === 0 ? (
+            <CheckCircle2 className="h-4 w-4 text-[#2FBF71] shrink-0" />
+          ) : (
+            <ShieldAlert className="h-4 w-4 text-[#E9A426] shrink-0" />
+          )}
+          <div>
+            <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              পেমেন্ট রিকনসিলিয়েশন স্ট্যাটাস
+            </p>
+            <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+              প্রত্যাশিত ক্রেডিট: {formatBnNumber(reconciliation.creditedExpectedMinutes)} মি. · প্রকৃত ক্রেডিট: {formatBnNumber(reconciliation.creditedActualMinutes)} মি. · অমিল: {formatBnNumber(reconciliation.mismatchedCount)}টি · ১ ঘণ্টার বেশি অপেক্ষমাণ: {formatBnNumber(reconciliation.stalePendingCount)}টি
+            </p>
+          </div>
+        </div>
+        <span
+          className={`text-xs font-semibold ${
+            reconciliation.mismatchedCount === 0 ? 'text-[#2FBF71]' : 'text-[#E4572E]'
+          }`}
+        >
+          {reconciliation.mismatchedCount === 0
+            ? 'সব অনুমোদিত অর্ডার মিল আছে'
+            : `${formatBnNumber(reconciliation.mismatchedCount)}টি অর্ডার যাচাই প্রয়োজন`}
+        </span>
       </div>
 
       {/* Revenue Summary Strip (A4) */}

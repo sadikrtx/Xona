@@ -16,14 +16,21 @@ import {
   PhoneOff,
   Play,
   RefreshCw,
+  Search,
   ShieldAlert,
   Smartphone,
   UserCheck,
+  Users,
   XCircle,
 } from 'lucide-react';
 import {
+  collection,
   doc,
   getDoc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -136,6 +143,11 @@ export function SoftphoneDialerStage({
   const [recognizedCustomer, setRecognizedCustomer] =
     useState<CustomerRecognitionInfo | null>(null);
   const [dncOverrideConfirmed, setDncOverrideConfirmed] = useState(false);
+  const [crmContacts, setCrmContacts] = useState<
+    { id: string; name: string; phone: string; totalCalls: number; doNotCall: boolean }[]
+  >([]);
+  const [contactSearch, setContactSearch] = useState('');
+  const [quickListTab, setQuickListTab] = useState<'recents' | 'contacts'>('recents');
 
   // Active 096 call state
   const [phase, setPhase] = useState<OutboundDialPhase>('idle');
@@ -182,6 +194,51 @@ export function SoftphoneDialerStage({
     const id = window.setInterval(() => setNowTick(Date.now()), 5000);
     return () => window.clearInterval(id);
   }, []);
+
+  // Subscribe to top 30 CRM contacts for quick dialer picker
+  useEffect(() => {
+    if (!tenantId) {
+      setCrmContacts([]);
+      return;
+    }
+    const q = query(
+      collection(db, 'tenants', tenantId, 'customers'),
+      orderBy('updatedAt', 'desc'),
+      limit(30),
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setCrmContacts(
+          snap.docs.map((d) => {
+            const data = d.data() as Record<string, unknown>;
+            return {
+              id: d.id,
+              name: typeof data.name === 'string' && data.name.trim() ? data.name.trim() : 'কাস্টমার',
+              phone:
+                typeof data.normalizedPhone === 'string' && data.normalizedPhone
+                  ? data.normalizedPhone
+                  : typeof data.phone === 'string'
+                    ? data.phone
+                    : '',
+              totalCalls: Number(data.totalCalls) || 0,
+              doNotCall: data.doNotCall === true,
+            };
+          }).filter((c) => c.phone.length >= 6),
+        );
+      },
+      () => setCrmContacts([]),
+    );
+    return () => unsub();
+  }, [tenantId]);
+
+  const filteredCrmContacts = useMemo(() => {
+    const q = contactSearch.trim().toLowerCase();
+    if (!q) return crmContacts.slice(0, 8);
+    return crmContacts
+      .filter((c) => c.name.toLowerCase().includes(q) || c.phone.toLowerCase().includes(q))
+      .slice(0, 8);
+  }, [crmContacts, contactSearch]);
 
   const sipReadyCheck = useMemo(() => isSipSoftphoneReady(sipSettings), [sipSettings]);
   const hasPairedSim = simGatewayLink?.status === 'active';
@@ -900,7 +957,7 @@ export function SoftphoneDialerStage({
       {/* Persistent audio element for SIP remote WebRTC audio */}
       <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
 
-      {/* Top Line Status Strip (096 + Paired SIM) */}
+      {/* Top Line & Caller-ID Status Strip (096 + Paired SIM + Active Caller ID) */}
       <div className="xona-glass px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 min-w-0">
           <div className="flex items-center gap-2 min-w-0">
@@ -912,13 +969,18 @@ export function SoftphoneDialerStage({
             <span className="font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
               {sipSettings?.sipNumber ? (
                 <>
-                  096:{' '}
+                  কলার আইডি (096):{' '}
                   <span className="font-mono text-[#0E6B5C] dark:text-[#E9A426]">
                     {sipSettings.sipNumber}
                   </span>
+                  {sipSettings.callerIdName && (
+                    <span className="ml-1.5 text-[11px] font-normal text-[#4C7169] dark:text-[#B9CFC9]">
+                      ({sipSettings.callerIdName})
+                    </span>
+                  )}
                 </>
               ) : (
-                '096 সংযুক্ত নয়'
+                '096 কলার আইডি সংযুক্ত নয়'
               )}
             </span>
           </div>
@@ -927,7 +989,7 @@ export function SoftphoneDialerStage({
             <div className="flex items-center gap-2 min-w-0">
               <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${simStatus.dotClass}`} />
               <span className="font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
-                SIM:{' '}
+                SIM কলার আইডি:{' '}
                 <span className="font-mono text-[#0E6B5C] dark:text-[#E9A426]">
                   {simGatewayLink?.simNumber || simGatewayLink?.deviceModel || 'যুক্ত'}
                 </span>
@@ -939,7 +1001,7 @@ export function SoftphoneDialerStage({
           )}
         </div>
 
-        <span className="text-[#4C7169] dark:text-[#B9CFC9] font-medium tabular-nums">
+        <span className="text-[#4C7169] dark:text-[#B9CFC9] font-medium tabular-nums xona-digits">
           সক্রিয় চ্যানেল: {toBanglaNumber(channelCapacity.activeCount)} /{' '}
           {toBanglaNumber(channelCapacity.maxChannels)}
         </span>
@@ -1191,27 +1253,101 @@ export function SoftphoneDialerStage({
                   </div>
                 )}
 
-                {/* Recent Numbers from real call records */}
-                {recentPhones.length > 0 && (
-                  <div className="pt-1">
-                    <p className="text-[11px] text-[#9ABAB2] text-center mb-2">
-                      সাম্প্রতিক নাম্বার থেকে বেছে নিন
-                    </p>
-                    <div className="flex flex-wrap justify-center gap-1.5">
-                      {recentPhones.slice(0, 6).map((num) => (
-                        <button
-                          key={num}
-                          type="button"
-                          onClick={() => {
-                            setPhoneInput(num);
-                            setPhoneError(null);
-                          }}
-                          className="rounded-xl border border-[#FAF6F0]/14 bg-[#0A2E27]/70 px-3 py-1.5 font-mono text-xs text-[#E8F3F0] hover:border-[#E9A426]/65 transition-colors cursor-pointer tabular-nums"
-                        >
-                          {num}
-                        </button>
-                      ))}
+                {/* Recents & CRM Contacts Quick Picker */}
+                {(recentPhones.length > 0 || crmContacts.length > 0) && (
+                  <div className="pt-2 space-y-2">
+                    <div className="flex items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setQuickListTab('recents')}
+                        className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                          quickListTab === 'recents'
+                            ? 'bg-[#E9A426]/22 text-[#FFE5A8]'
+                            : 'text-[#9ABAB2] hover:text-[#FAF6F0]'
+                        }`}
+                      >
+                        সাম্প্রতিক ({toBanglaNumber(recentPhones.length)})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setQuickListTab('contacts')}
+                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                          quickListTab === 'contacts'
+                            ? 'bg-[#E9A426]/22 text-[#FFE5A8]'
+                            : 'text-[#9ABAB2] hover:text-[#FAF6F0]'
+                        }`}
+                      >
+                        <Users className="h-3 w-3" />
+                        <span>কন্টাক্ট ({toBanglaNumber(crmContacts.length)})</span>
+                      </button>
                     </div>
+
+                    {quickListTab === 'recents' ? (
+                      recentPhones.length === 0 ? (
+                        <p className="text-[11px] text-[#9ABAB2] text-center">
+                          সাম্প্রতিক ডায়াল নাম্বার এখনো নেই
+                        </p>
+                      ) : (
+                        <div className="flex flex-wrap justify-center gap-1.5">
+                          {recentPhones.slice(0, 6).map((num) => (
+                            <button
+                              key={num}
+                              type="button"
+                              onClick={() => {
+                                setPhoneInput(num);
+                                setPhoneError(null);
+                              }}
+                              className="rounded-xl border border-[#FAF6F0]/14 bg-[#0A2E27]/70 px-3 py-1.5 font-mono text-xs text-[#E8F3F0] hover:border-[#E9A426]/65 transition-colors cursor-pointer tabular-nums"
+                            >
+                              {num}
+                            </button>
+                          ))}
+                        </div>
+                      )
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="relative">
+                          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#9ABAB2]" />
+                          <input
+                            type="search"
+                            value={contactSearch}
+                            onChange={(e) => setContactSearch(e.target.value)}
+                            placeholder="কন্টাক্টের নাম বা নাম্বার খুঁজুন..."
+                            className="w-full rounded-xl border border-[#FAF6F0]/14 bg-[#0A2E27]/75 pl-8 pr-3 py-1.5 text-xs text-[#FAF6F0] placeholder:text-[#7D928C] focus:border-[#E9A426] focus:outline-none"
+                          />
+                        </div>
+                        {filteredCrmContacts.length === 0 ? (
+                          <p className="text-[11px] text-[#9ABAB2] text-center">
+                            কোনো কন্টাক্ট পাওয়া যায়নি
+                          </p>
+                        ) : (
+                          <div className="max-h-36 overflow-y-auto xona-scroll-clean space-y-1 pr-0.5">
+                            {filteredCrmContacts.map((c) => (
+                              <button
+                                key={c.id}
+                                type="button"
+                                onClick={() => {
+                                  setPhoneInput(c.phone);
+                                  setCustomerName(c.name);
+                                  setPhoneError(null);
+                                }}
+                                className="w-full rounded-xl border border-[#FAF6F0]/12 bg-[#0A2E27]/70 px-3 py-1.5 flex items-center justify-between gap-2 text-left hover:border-[#E9A426]/65 transition-colors cursor-pointer"
+                              >
+                                <span className="text-xs font-semibold text-[#FAF6F0] truncate">
+                                  {c.name}
+                                  {c.doNotCall && (
+                                    <span className="ml-1.5 text-[10px] text-[#FFB09A]">(DNC)</span>
+                                  )}
+                                </span>
+                                <span className="font-mono text-[11px] text-[#E9A426] shrink-0">
+                                  {c.phone}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

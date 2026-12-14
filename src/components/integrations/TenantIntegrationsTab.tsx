@@ -8,8 +8,6 @@ import {
   ChevronUp,
   Clock,
   Copy,
-  CreditCard,
-  Globe,
   KeyRound,
   Loader2,
   Lock,
@@ -20,8 +18,6 @@ import {
   Send,
   ShieldAlert,
   ShieldCheck,
-  ShoppingBag,
-  Store,
   Trash2,
   Webhook,
   XCircle,
@@ -64,6 +60,7 @@ import {
   type TenantRecord,
   type TenantWebhookLogRecord,
 } from '../../types/xona';
+import { IntegrationBrandLogo } from './IntegrationBrandLogo';
 
 export type IntegrationsSubTab = 'connectors' | 'keys' | 'webhooks';
 
@@ -96,20 +93,8 @@ const API_SCOPE_OPTIONS = [
   { key: 'knowledge:read', label: 'নলেজ বেস যাচাই' },
 ];
 
-function getProviderIcon(providerId: IntegrationProviderId) {
-  switch (providerId) {
-    case 'kenax':
-      return ShoppingBag;
-    case 'payverify':
-      return CreditCard;
-    case 'wordpress':
-      return Globe;
-    case 'shopify':
-      return Store;
-    case 'webhook':
-    default:
-      return Webhook;
-  }
+function getScopeLabel(scopeKey: string): string {
+  return API_SCOPE_OPTIONS.find((s) => s.key === scopeKey)?.label ?? scopeKey;
 }
 
 function translateIntegrationFirestoreError(err: unknown, actionLabel: string): string {
@@ -192,6 +177,7 @@ export function TenantIntegrationsTab({
   const [logStatusFilter, setLogStatusFilter] = useState<'all' | 'ok' | 'fail'>('all');
   const [logProviderFilter, setLogProviderFilter] = useState<IntegrationProviderId | 'all'>('all');
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
+  const [retryingLogId, setRetryingLogId] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
   useEffect(() => {
@@ -755,6 +741,175 @@ export function TenantIntegrationsTab({
     }
   };
 
+  const handleRotateApiKey = async (keyRec: TenantApiKeyRecord) => {
+    if (!tenantId || !currentUid) return;
+    setBusyKeyId(keyRec.id);
+    setKeyFormError(null);
+    try {
+      const newKeyId = generateIntegrationDocId('key');
+      const gen = generateOneTimeApiKey('xona_live_');
+      const keyHash = await hashIntegrationSecret(gen.rawKey);
+
+      await setDoc(doc(db, 'tenants', tenantId, 'apiKeys', newKeyId), {
+        keyId: newKeyId,
+        label: keyRec.label,
+        provider: keyRec.provider,
+        keyPrefix: gen.keyPrefix,
+        last4: gen.last4,
+        keyHash,
+        scopes: keyRec.scopes?.length ? keyRec.scopes : ['calls:read'],
+        active: true,
+        createdByUid: currentUid,
+        createdAt: serverTimestamp(),
+        lastUsedAt: null,
+        revokedAt: null,
+      });
+
+      await updateDoc(doc(db, 'tenants', tenantId, 'apiKeys', keyRec.id), {
+        active: false,
+        revokedAt: serverTimestamp(),
+      });
+
+      setOneTimeReveal({
+        title: `API কী রোটেশন সম্পন্ন — ${keyRec.label}`,
+        subtitle:
+          'পুরনো কী বাতিল হয়েছে। এই নতুন কী কেবল একবারই দেখানো হচ্ছে — এখনই কপি করে আপনার সার্ভারে বসান।',
+        rawSecret: gen.rawKey,
+        maskedLabel: maskIntegrationSecret(gen.keyPrefix, gen.last4),
+      });
+      onSavedToast(`"${keyRec.label}" কী রোটেশন সম্পন্ন হয়েছে`);
+    } catch (err) {
+      console.error('Failed to rotate API key:', err);
+      setKeyFormError(translateIntegrationFirestoreError(err, 'API কী রোটেশন'));
+    } finally {
+      setBusyKeyId(null);
+    }
+  };
+
+  const handleRetryWebhookLog = async (log: TenantWebhookLogRecord) => {
+    if (!tenantId || !tenant) return;
+    if (!isSafeIntegrationHttpsUrl(log.targetUrl)) {
+      onSavedToast('এই লগের URL পুনরায় পাঠানোর জন্য বৈধ HTTPS নয়।');
+      return;
+    }
+    setRetryingLogId(log.id);
+    const { body: testPayload, preview } = buildWebhookTestPayload({
+      tenantId,
+      businessName: tenant.businessName || 'আপনার ব্যবসা',
+      providerId: log.providerId,
+    });
+    const retryPayload = { ...testPayload, event: log.event, retriedFromLogId: log.logId };
+
+    let ok = false;
+    let statusCode: number | null = null;
+    let latencyMs: number | null = null;
+    let via: 'worker' | 'direct' = cleanWorkerUrl ? 'worker' : 'direct';
+    let resultMessage = 'পুনরায় পাঠানোর সময় সার্ভার সাড়া দেয়নি';
+
+    const tryDirect = async (note?: string) => {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 10000);
+      const t0 = performance.now();
+      try {
+        const res = await fetch(log.targetUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(retryPayload),
+          signal: controller.signal,
+        });
+        latencyMs = Math.max(1, Math.round(performance.now() - t0));
+        statusCode = res.status;
+        ok = res.ok;
+        resultMessage = ok
+          ? `পুনরায় পাঠানো সফল (HTTP ${toBanglaNumber(res.status)})`
+          : `পুনরায় পাঠানো ব্যর্থ (HTTP ${toBanglaNumber(res.status)})`;
+        if (note) resultMessage = `${resultMessage} · ${note}`;
+      } catch (err) {
+        latencyMs = Math.max(1, Math.round(performance.now() - t0));
+        ok = false;
+        const isAbort = err instanceof DOMException && err.name === 'AbortError';
+        resultMessage = isAbort
+          ? 'সময়সীমা শেষ (১০ সেকেন্ডে সাড়া মেলেনি)'
+          : 'সরাসরি সংযোগ ব্যর্থ (CORS বা নেটওয়ার্ক ব্লক)';
+        if (note) resultMessage = `${resultMessage} · ${note}`;
+      } finally {
+        window.clearTimeout(timer);
+      }
+    };
+
+    if (cleanWorkerUrl) {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 12000);
+      const t0 = performance.now();
+      try {
+        const workerRes = await fetch(`${cleanWorkerUrl}/webhooks/test`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tenantId,
+            providerId: log.providerId,
+            targetUrl: log.targetUrl,
+            payload: retryPayload,
+          }),
+          signal: controller.signal,
+        });
+        const elapsed = Math.max(1, Math.round(performance.now() - t0));
+        if (workerRes.status === 404 || workerRes.status === 405) {
+          via = 'direct';
+          window.clearTimeout(timer);
+          await tryDirect('Worker রুট নেই — সরাসরি রিট্রাই');
+        } else {
+          via = 'worker';
+          latencyMs = elapsed;
+          const json = (await workerRes.json().catch(() => null)) as
+            | { ok?: boolean; status?: number; latencyMs?: number; error?: string; message?: string }
+            | null;
+          statusCode = typeof json?.status === 'number' ? json.status : workerRes.status;
+          if (typeof json?.latencyMs === 'number') {
+            latencyMs = Math.max(1, Math.round(json.latencyMs));
+          }
+          ok = workerRes.ok && (json?.ok ?? true);
+          resultMessage = ok
+            ? `পুনরায় ডেলিভারি সফল (HTTP ${toBanglaNumber(statusCode)})`
+            : json?.error ||
+              json?.message ||
+              `পুনরায় ডেলিভারি ব্যর্থ (HTTP ${toBanglaNumber(statusCode)})`;
+        }
+      } catch {
+        via = 'direct';
+        await tryDirect('Worker পৌঁছানো যায়নি — সরাসরি রিট্রাই');
+      } finally {
+        window.clearTimeout(timer);
+      }
+    } else {
+      via = 'direct';
+      await tryDirect('সরাসরি রিট্রাই');
+    }
+
+    try {
+      const newLogId = generateIntegrationDocId('whlog');
+      await setDoc(doc(db, 'tenants', tenantId, 'webhookLogs', newLogId), {
+        logId: newLogId,
+        providerId: log.providerId,
+        event: log.event,
+        targetUrl: log.targetUrl,
+        ok,
+        statusCode,
+        latencyMs,
+        via,
+        message: resultMessage.slice(0, 290),
+        payloadPreview: preview,
+        createdAt: serverTimestamp(),
+      });
+      onSavedToast(ok ? 'ওয়েববুক পুনরায় পাঠানো সফল হয়েছে' : 'পুনরায় পাঠানো ব্যর্থ — লগে ফলাফল দেখুন');
+    } catch (err) {
+      console.error('Failed to log webhook retry:', err);
+      onSavedToast(translateIntegrationFirestoreError(err, 'রিট্রাই লগ সংরক্ষণ'));
+    } finally {
+      setRetryingLogId(null);
+    }
+  };
+
   const handleDeleteApiKey = async (keyRec: TenantApiKeyRecord) => {
     if (!tenantId) return;
     setBusyKeyId(keyRec.id);
@@ -801,8 +956,8 @@ export function TenantIntegrationsTab({
               ইন্টিগ্রেশন ও ওয়েববুক হাব
             </h1>
             <p className="text-xs sm:text-sm text-[#D6EAE5] leading-relaxed">
-              KenaX, PayVerify, WordPress/WooCommerce, Shopify এবং কাস্টম Webhook সংযুক্ত করুন।
-              প্রতিটি API কী কেবল একবারই দেখানো হয় এবং নিরাপদ SHA-256 হ্যাশ হিসেবে সংরক্ষিত থাকে।
+              KenaX, PayVerify, WordPress/WooCommerce, Shopify, Pathao, Steadfast, WhatsApp, SMS,
+              Google Sheets এবং কাস্টম Webhook সংযুক্ত করুন। প্রতিটি API কী কেবল একবারই দেখানো হয়।
             </p>
           </div>
 
@@ -964,9 +1119,8 @@ export function TenantIntegrationsTab({
               <span>ইন্টিগ্রেশন তালিকা লোড হচ্ছে...</span>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-4">
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
               {INTEGRATION_PROVIDERS.map((meta) => {
-                const Icon = getProviderIcon(meta.id);
                 const saved = integrationsMap[meta.id];
                 const draft = drafts[meta.id];
                 const isExpanded = expandedProvider === meta.id;
@@ -981,6 +1135,8 @@ export function TenantIntegrationsTab({
                   <article
                     key={meta.id}
                     className={`xona-glass overflow-hidden transition-colors ${
+                      isExpanded ? 'xl:col-span-2' : ''
+                    } ${
                       isConnected
                         ? 'border-[#0E6B5C]/35 dark:border-[#2FBF71]/35'
                         : ''
@@ -994,15 +1150,7 @@ export function TenantIntegrationsTab({
                       className="w-full text-left p-4 sm:p-5 flex items-start sm:items-center justify-between gap-3 hover:bg-[#0E6B5C]/[0.04] dark:hover:bg-[#FAF6F0]/[0.03] transition-colors cursor-pointer"
                     >
                       <div className="flex items-start gap-3.5 min-w-0">
-                        <div
-                          className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${
-                            isConnected
-                              ? 'bg-[#0E6B5C] text-[#FAF6F0] dark:bg-[#E9A426] dark:text-[#06231E]'
-                              : 'bg-[#0E6B5C]/10 text-[#0E6B5C] dark:bg-[#FAF6F0]/10 dark:text-[#E9A426]'
-                          }`}
-                        >
-                          <Icon className="h-5 w-5" strokeWidth={1.9} />
-                        </div>
+                        <IntegrationBrandLogo providerId={meta.id} />
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
                             <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
@@ -1496,8 +1644,16 @@ export function TenantIntegrationsTab({
                           <p className="font-mono text-xs text-[#0E6B5C] dark:text-[#E9A426] break-all">
                             {maskIntegrationSecret(k.keyPrefix, k.last4)}
                           </p>
+                          {Array.isArray(k.scopes) && k.scopes.length > 0 && (
+                            <p className="text-[11px] text-[#355952] dark:text-[#C5DBD5]">
+                              অনুমতি: {k.scopes.map(getScopeLabel).join(' · ')}
+                            </p>
+                          )}
                           <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
                             তৈরি: {formatBanglaDateTime(k.createdAt)}
+                            {' · '}
+                            সর্বশেষ ব্যবহার:{' '}
+                            {k.lastUsedAt ? formatBanglaDateTime(k.lastUsedAt) : 'এখনো হয়নি'}
                             {k.revokedAt ? ` · বাতিল: ${formatBanglaDateTime(k.revokedAt)}` : ''}
                           </p>
                         </div>
@@ -1524,13 +1680,25 @@ export function TenantIntegrationsTab({
                                 </button>
                               </div>
                             ) : (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmRevokeId(k.id)}
-                                className="rounded-xl border border-[#E4572E]/35 text-[#B53714] dark:text-[#FFB09A] px-3 py-1.5 text-xs font-semibold hover:bg-[#E4572E]/10 cursor-pointer"
-                              >
-                                বাতিল করুন
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleRotateApiKey(k)}
+                                  className="inline-flex items-center gap-1 rounded-xl border border-[#0E6B5C]/25 dark:border-[#E9A426]/40 text-[#0E6B5C] dark:text-[#E9A426] px-2.5 py-1.5 text-xs font-semibold hover:bg-[#0E6B5C]/10 dark:hover:bg-[#E9A426]/12 cursor-pointer disabled:opacity-50"
+                                >
+                                  <RefreshCw className={`h-3 w-3 ${isBusy ? 'animate-spin' : ''}`} />
+                                  <span>রোটেশন</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => setConfirmRevokeId(k.id)}
+                                  className="rounded-xl border border-[#E4572E]/35 text-[#B53714] dark:text-[#FFB09A] px-3 py-1.5 text-xs font-semibold hover:bg-[#E4572E]/10 cursor-pointer"
+                                >
+                                  বাতিল করুন
+                                </button>
+                              </>
                             )
                           ) : (
                             <button
@@ -1698,10 +1866,25 @@ export function TenantIntegrationsTab({
                     </button>
 
                     {isOpen && (
-                      <div className="px-4 pb-4 pt-2 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 space-y-2 text-xs">
-                        <p className="font-semibold text-[#06231E] dark:text-[#FAF6F0]">
-                          ফলাফল: <span className="font-normal xona-digits">{log.message}</span>
-                        </p>
+                      <div className="px-4 pb-4 pt-2 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 space-y-2.5 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                            ফলাফল: <span className="font-normal xona-digits">{log.message}</span>
+                          </p>
+                          <button
+                            type="button"
+                            disabled={retryingLogId === log.id}
+                            onClick={() => void handleRetryWebhookLog(log)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#0E6B5C]/25 dark:border-[#E9A426]/40 bg-[#0E6B5C]/8 dark:bg-[#E9A426]/12 px-3 py-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/15 cursor-pointer disabled:opacity-50"
+                          >
+                            <RefreshCw
+                              className={`h-3.5 w-3.5 ${retryingLogId === log.id ? 'animate-spin' : ''}`}
+                            />
+                            <span>
+                              {retryingLogId === log.id ? 'পাঠানো হচ্ছে...' : 'পুনরায় চেষ্টা করুন'}
+                            </span>
+                          </button>
+                        </div>
                         {log.payloadPreview && (
                           <pre className="rounded-xl bg-[#06231E] text-[#E6F4F0] p-3 font-mono text-[11px] overflow-x-auto">
                             {log.payloadPreview}

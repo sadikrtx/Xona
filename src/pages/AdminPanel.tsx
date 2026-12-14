@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  Activity,
   AlertTriangle,
   ArrowUpRight,
   Ban,
@@ -11,17 +12,26 @@ import {
   Clock,
   Coins,
   CreditCard,
+  DatabaseBackup,
+  Download,
   Eye,
+  FileSearch,
   Globe,
+  KeyRound,
   Layers,
   LayoutDashboard,
+  LifeBuoy,
   Loader2,
   LogOut,
+  Menu,
   PhoneCall,
   Rocket,
   Search,
+  Server,
   Settings,
+  ShieldAlert,
   ShieldCheck,
+  Sparkles,
   TrendingUp,
   Users,
   Wallet,
@@ -41,11 +51,16 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
+import { AdminAbuseMonitorView } from '../components/admin/AdminAbuseMonitorView';
+import { AdminAuditLogView } from '../components/admin/AdminAuditLogView';
 import { AdminBillingOrdersView } from '../components/admin/AdminBillingOrdersView';
 import { AdminCallsView } from '../components/admin/AdminCallsView';
+import { AdminDemoAnalyticsView } from '../components/admin/AdminDemoAnalyticsView';
 import { AdminLaunchControlsView } from '../components/admin/AdminLaunchControlsView';
 import { AdminPlansView } from '../components/admin/AdminPlansView';
 import { AdminSettingsView } from '../components/admin/AdminSettingsView';
+import { AdminSupportTicketsView } from '../components/admin/AdminSupportTicketsView';
+import { AdminSystemHealthView } from '../components/admin/AdminSystemHealthView';
 import { AdminTenantReadOnlyView } from '../components/admin/AdminTenantReadOnlyView';
 import { BrandWordmark } from '../components/BrandWordmark';
 import { CountUpNumber } from '../components/CountUpNumber';
@@ -57,7 +72,12 @@ import {
   evaluateTenantHealthWarnings,
 } from '../lib/adminAuditUtils';
 import {
-  computePlanDedupePlan,
+  buildTenantsCsv,
+  computeChurnMetrics,
+  downloadCsvFile,
+  logAdminAudit,
+} from '../lib/adminOpsUtils';
+import {
   DEFAULT_PAYVERIFY_BASE_URL,
   DEFAULT_PAYVERIFY_WEB_URL,
   executePlanDedupeAndCanonicalSync,
@@ -66,8 +86,8 @@ import {
   formatBnNumber,
   getOrderStatusMeta,
   manualAdjustTenantMinutesTx,
-  normalizeBillingPlanDoc,
 } from '../lib/billingUtils';
+import { evaluatePublicDemoAvailability } from '../lib/launchDefaults';
 import { DEFAULT_TRIAL_MINUTES } from '../lib/securityUtils';
 import {
   formatDurationDigits,
@@ -103,8 +123,15 @@ const ADMIN_TABS: {
   { id: 'billing', label: 'মিনিট ও বিলিং', mobileLabel: 'বিলিং', icon: CreditCard },
   { id: 'plans', label: 'প্ল্যান', mobileLabel: 'প্ল্যান', icon: Layers },
   { id: 'launch', label: 'লঞ্চ কন্ট্রোল', mobileLabel: 'লঞ্চ', icon: Rocket },
+  { id: 'demo', label: 'ডেমো বিশ্লেষণ', mobileLabel: 'ডেমো', icon: Sparkles },
+  { id: 'tickets', label: 'সাপোর্ট টিকিট', mobileLabel: 'টিকিট', icon: LifeBuoy },
+  { id: 'abuse', label: 'ঝুঁকি ও অপব্যবহার', mobileLabel: 'নিরাপত্তা', icon: ShieldAlert },
+  { id: 'health', label: 'সিস্টেম স্বাস্থ্য', mobileLabel: 'স্বাস্থ্য', icon: Activity },
+  { id: 'audit', label: 'অডিট লগ', mobileLabel: 'অডিট', icon: FileSearch },
   { id: 'settings', label: 'সেটিংস', mobileLabel: 'সেটিংস', icon: Settings },
 ];
+
+const MOBILE_PRIMARY_TAB_IDS: AdminTabId[] = ['dashboard', 'customers', 'calls', 'billing'];
 
 function getDhakaDayKey(date: Date): string {
   try {
@@ -187,11 +214,20 @@ export function AdminPanel() {
     adminAuthReady: authReady,
     adminUser: user,
     isSuperAdmin,
+    adminTotpEnabled,
     wrongPortalNotice,
     clearWrongPortalNotice,
     logOutAdmin: logOut,
   } = useAuth();
-  const { siteName, workerUrl, activePlans, plansLoaded } = useSiteSettings();
+  const {
+    siteName,
+    workerUrl,
+    activePlans,
+    plansLoaded,
+    launchSettings,
+    demoUsage,
+    lastBackupAt,
+  } = useSiteSettings();
 
   const [tenants, setTenants] = useState<TenantRecord[]>([]);
   const [loadingTenants, setLoadingTenants] = useState(true);
@@ -199,8 +235,15 @@ export function AdminPanel() {
   const [customerFilter, setCustomerFilter] = useState<CustomerFilterMode>('all');
   const [customerSort, setCustomerSort] = useState<CustomerSortMode>('newest');
   const [adminToast, setAdminToast] = useState<string | null>(null);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
 
-  // Read-only PayVerify status for Setup Alerts (A1) & Launch Checklist (A6) — never modifies saved settings
+  // Lightweight live Worker /health probe for Dashboard System Health card
+  const [workerHealthState, setWorkerHealthState] = useState<{
+    status: 'checking' | 'ok' | 'degraded' | 'missing';
+    latencyMs: number | null;
+  }>({ status: 'checking', latencyMs: null });
+
+  // Read-only PayVerify status for Setup Alerts (A1) — never modifies saved settings
   const [payVerifyEnabled, setPayVerifyEnabled] = useState(false);
   const [payVerifyLoaded, setPayVerifyLoaded] = useState(false);
 
@@ -213,6 +256,7 @@ export function AdminPanel() {
   const [callsCountByTenant, setCallsCountByTenant] = useState<Record<string, number>>({});
   const [minutesUsedByTenant, setMinutesUsedByTenant] = useState<Record<string, number>>({});
   const [recentCalls, setRecentCalls] = useState<TenantCallRecord[]>([]);
+  const [allRecentCalls, setAllRecentCalls] = useState<TenantCallRecord[]>([]);
 
   const [loadingOrderStats, setLoadingOrderStats] = useState(true);
   const [allOrders, setAllOrders] = useState<BillingOrderRecord[]>([]);
@@ -308,25 +352,47 @@ export function AdminPanel() {
           });
         }
 
-        // 3. Seed exact 3 canonical active plans if empty, or clean up minutes+price duplicates automatically
-        const plansSnap = await getDocs(query(collection(db, 'plans'), limit(100)));
-        const existingPlans = plansSnap.docs.map((d) =>
-          normalizeBillingPlanDoc(d.id, d.data() as Record<string, unknown>),
-        );
-        const dedupeCheck = computePlanDedupePlan(existingPlans);
-        if (plansSnap.empty || dedupeCheck.duplicateCount > 0) {
-          const res = await executePlanDedupeAndCanonicalSync(db, existingPlans);
-          if (res.removedCount > 0) {
-            showToast(
-              `${formatBnNumber(res.removedCount)}টি ডুপ্লিকেট প্যাকেজ মুছে মূল ৩টি প্যাকেজ রাখা হয়েছে`,
-            );
-          }
+        // 3. Silently seed the 3 canonical active plans ONLY if the collection is completely empty
+        const plansSnap = await getDocs(query(collection(db, 'plans'), limit(1)));
+        if (plansSnap.empty) {
+          await executePlanDedupeAndCanonicalSync(db, []);
         }
       } catch (err) {
         console.warn('Initial xonacall admin bootstrap skipped/partial:', err);
       }
     })();
   }, [authReady, user, isSuperAdmin]);
+
+  // Lightweight live Worker /health check for Dashboard health indicator
+  useEffect(() => {
+    if (!authReady || !user || !isSuperAdmin) return;
+    const cleanUrl = workerUrl.trim().replace(/\/+$/, '');
+    if (!cleanUrl) {
+      setWorkerHealthState({ status: 'missing', latencyMs: null });
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 4500);
+    const started = performance.now();
+    setWorkerHealthState({ status: 'checking', latencyMs: null });
+    void fetch(`${cleanUrl}/health`, { method: 'GET', signal: controller.signal })
+      .then((res) => {
+        if (cancelled) return;
+        const ms = Math.max(1, Math.round(performance.now() - started));
+        setWorkerHealthState({ status: res.ok ? 'ok' : 'degraded', latencyMs: ms });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setWorkerHealthState({ status: 'degraded', latencyMs: null });
+      })
+      .finally(() => window.clearTimeout(timer));
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [authReady, user, isSuperAdmin, workerUrl]);
 
   // Read-only listener for settings/payment (never writes or resets PayVerify ON state)
   useEffect(() => {
@@ -440,6 +506,7 @@ export function AdminPanel() {
         countMap,
         minsMap,
         latest: parsed.slice(0, 5),
+        allParsed: parsed.slice(0, 150),
       };
     };
 
@@ -463,6 +530,7 @@ export function AdminPanel() {
         setCallsCountByTenant(metrics.countMap);
         setMinutesUsedByTenant(metrics.minsMap);
         setRecentCalls(metrics.latest);
+        setAllRecentCalls(metrics.allParsed);
         setLoadingCallStats(false);
       },
       async () => {
@@ -477,6 +545,7 @@ export function AdminPanel() {
             setCallsCountByTenant({});
             setMinutesUsedByTenant({});
             setRecentCalls([]);
+            setAllRecentCalls([]);
             setLoadingCallStats(false);
             return;
           }
@@ -499,6 +568,7 @@ export function AdminPanel() {
           setCallsCountByTenant(metrics.countMap);
           setMinutesUsedByTenant(metrics.minsMap);
           setRecentCalls(metrics.latest);
+          setAllRecentCalls(metrics.allParsed);
           setLoadingCallStats(false);
         } catch {
           if (!active) return;
@@ -509,6 +579,7 @@ export function AdminPanel() {
           setCallsCountByTenant({});
           setMinutesUsedByTenant({});
           setRecentCalls([]);
+          setAllRecentCalls([]);
           setLoadingCallStats(false);
         }
       },
@@ -601,6 +672,24 @@ export function AdminPanel() {
     [tenants, lastCallByTenant],
   );
 
+  const churnMetrics = useMemo(() => {
+    const msMap: Record<string, number> = {};
+    for (const [tid, dt] of Object.entries(lastCallByTenant)) {
+      if (dt instanceof Date) msMap[tid] = dt.getTime();
+    }
+    return computeChurnMetrics(tenants, msMap);
+  }, [tenants, lastCallByTenant]);
+
+  const demoAvailability = useMemo(
+    () =>
+      evaluatePublicDemoAvailability({
+        launchSettings,
+        demoUsage,
+        workerUrl,
+      }),
+    [launchSettings, demoUsage, workerUrl],
+  );
+
   const setupAlerts = useMemo(() => {
     const items: {
       id: string;
@@ -648,6 +737,7 @@ export function AdminPanel() {
   }, [workerUrl, plansLoaded, activePlans.length, payVerifyLoaded, payVerifyEnabled]);
 
   const selectTab = (next: AdminTabId, nextSubtab?: string) => {
+    setMobileMoreOpen(false);
     if (next === 'dashboard') {
       navigate('/admin');
       return;
@@ -659,6 +749,20 @@ export function AdminPanel() {
     if (activeTab !== 'customers' || !subtab) return null;
     return tenants.find((t) => t.tenantId === subtab) ?? null;
   }, [activeTab, subtab, tenants]);
+
+  const handleOpenReadOnlyPreview = (targetTenant: TenantRecord) => {
+    setReadOnlyPreviewTenant(targetTenant);
+    void logAdminAudit(db, {
+      action: 'impersonate_read_only',
+      category: 'impersonation',
+      targetType: 'tenant',
+      targetId: targetTenant.tenantId,
+      targetLabel: targetTenant.businessName,
+      details: `সুপার অ্যাডমিন "${targetTenant.businessName}"-এর রিড-অনলি কাস্টমার প্রিভিউ খুলেছেন (কোনো পরিবর্তন অনুমোদিত নয়)।`,
+      actorUid: user?.uid,
+      actorEmail: user?.email,
+    });
+  };
 
   const handleSignOut = async () => {
     await logOut();
@@ -683,6 +787,19 @@ export function AdminPanel() {
         status: nextStatus,
         statusReason: nextStatus === 'suspended' ? cleanReason : null,
       });
+      void logAdminAudit(db, {
+        action: nextStatus === 'suspended' ? 'suspend_tenant' : 'activate_tenant',
+        category: 'tenant',
+        targetType: 'tenant',
+        targetId: statusModalTenant.tenantId,
+        targetLabel: statusModalTenant.businessName,
+        details:
+          nextStatus === 'suspended'
+            ? `অ্যাকাউন্ট স্থগিত করা হয়েছে। কারণ: ${cleanReason}`
+            : 'অ্যাকাউন্ট পুনরায় সচল করা হয়েছে।',
+        actorUid: user?.uid,
+        actorEmail: user?.email,
+      });
       setStatusModalTenant(null);
       setStatusReasonInput('');
       showToast(
@@ -703,13 +820,24 @@ export function AdminPanel() {
 
     setSavingMinutesAdjust(true);
     try {
+      const numericMins = Number(minuteAmountInput) || 0;
       const result = await manualAdjustTenantMinutesTx(db, {
         tenantId: minuteModalTenant.tenantId,
         mode: minuteMode,
-        minutes: Number(minuteAmountInput) || 0,
+        minutes: numericMins,
         reason: minuteReasonInput,
         actorUid: user.uid,
         actorEmail: user.email || '',
+      });
+      void logAdminAudit(db, {
+        action: minuteMode === 'grant' ? 'grant_minutes' : 'deduct_minutes',
+        category: 'billing',
+        targetType: 'tenant',
+        targetId: minuteModalTenant.tenantId,
+        targetLabel: minuteModalTenant.businessName,
+        details: `${minuteMode === 'grant' ? '+' : '-'}${formatBnNumber(numericMins)} মিনিট সমন্বয় → নতুন ব্যালান্স ${formatBnNumber(result.balanceAfter)} মিনিট। কারণ: ${minuteReasonInput.trim()}`,
+        actorUid: user.uid,
+        actorEmail: user.email,
       });
       setMinuteModalTenant(null);
       setMinuteReasonInput('');
@@ -778,6 +906,24 @@ export function AdminPanel() {
 
   const activeTabObj = ADMIN_TABS.find((t) => t.id === activeTab) ?? ADMIN_TABS[0];
 
+  const handleExportCustomersCsv = () => {
+    const statsByTenant: Record<
+      string,
+      { callCount: number; minutesUsed: number; lastCallIso: string }
+    > = {};
+    for (const t of filteredTenants) {
+      const lastDt = lastCallByTenant[t.tenantId];
+      statsByTenant[t.tenantId] = {
+        callCount: callsCountByTenant[t.tenantId] || 0,
+        minutesUsed: Math.round(minutesUsedByTenant[t.tenantId] || 0),
+        lastCallIso: lastDt ? lastDt.toISOString() : '',
+      };
+    }
+    const csv = buildTenantsCsv(filteredTenants, statsByTenant);
+    downloadCsvFile(`xona-customers-${getDhakaDayKey(new Date())}.csv`, csv);
+    showToast(`${formatBnNumber(filteredTenants.length)}টি ব্যবসার CSV ডাউনলোড হয়েছে।`);
+  };
+
   return (
     <div className="min-h-screen bg-[#FAF6F0] text-[#06231E] dark:bg-[#06231E] dark:text-[#FAF6F0] flex">
       {/* DESIGNED DESKTOP SIDEBAR */}
@@ -809,7 +955,7 @@ export function AdminPanel() {
         </div>
 
         <nav
-          className="flex-1 overflow-y-auto px-3 py-3 space-y-1"
+          className="flex-1 overflow-y-auto xona-scroll-clean px-3 py-3 space-y-1"
           aria-label="সুপার অ্যাডমিন নেভিগেশন"
         >
           {ADMIN_TABS.map((item) => {
@@ -899,15 +1045,8 @@ export function AdminPanel() {
           </div>
         </header>
 
-        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 sm:py-8 pb-24 lg:pb-12 max-w-6xl w-full mx-auto">
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={activeTab}
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            >
+        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 sm:py-8 pb-24 lg:pb-12 max-w-[1440px] w-full mx-auto">
+          <div key={activeTab}>
               {/* SUPER ADMIN CONTROL CENTER DASHBOARD (A1) */}
               {activeTab === 'dashboard' && (
                 <div className="space-y-6">
@@ -939,6 +1078,47 @@ export function AdminPanel() {
                       </button>
                     </div>
                   </div>
+
+                  {/* Owner Priority Action Banner: 2FA + First Platform Backup */}
+                  {(!adminTotpEnabled || !lastBackupAt) && (
+                    <section
+                      aria-label="মালিকের নিরাপত্তা করণীয়"
+                      className="rounded-2xl border border-[#E9A426]/45 bg-[#E9A426]/10 p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                    >
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E9A426]/20 text-[#9B6607] dark:text-[#E9A426]">
+                          <ShieldCheck className="h-5 w-5" strokeWidth={2} />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                            প্ল্যাটফর্ম মালিকের জরুরি নিরাপত্তা পদক্ষেপ
+                          </p>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#355952] dark:text-[#B9CFC9]">
+                            {!adminTotpEnabled && (
+                              <span className="inline-flex items-center gap-1.5 font-semibold text-[#C23E1A] dark:text-[#FFB09A]">
+                                <KeyRound className="h-3.5 w-3.5 shrink-0" />
+                                <span>সুপার অ্যাডমিন 2FA (TOTP) এখনো চালু হয়নি</span>
+                              </span>
+                            )}
+                            {!lastBackupAt && (
+                              <span className="inline-flex items-center gap-1.5 font-semibold text-[#9B6607] dark:text-[#E9A426]">
+                                <DatabaseBackup className="h-3.5 w-3.5 shrink-0" />
+                                <span>প্রথম প্ল্যাটফর্ম ব্যাকআপ এখনো নেওয়া হয়নি</span>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => selectTab('settings')}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-full bg-[#06231E] dark:bg-[#E9A426] text-[#FAF6F0] dark:text-[#06231E] px-4 py-2 text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
+                      >
+                        <span>সেটিংস থেকে সম্পন্ন করুন</span>
+                        <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2.2} />
+                      </button>
+                    </section>
+                  )}
 
                   {/* Setup Alerts Strip (only when workerUrl empty / no active plans / PayVerify OFF) */}
                   {setupAlerts.length > 0 && (
@@ -1219,6 +1399,131 @@ export function AdminPanel() {
                         }`}
                       >
                         <Clock className="h-5 w-5" strokeWidth={1.8} />
+                      </div>
+                    </section>
+                  </div>
+
+                  {/* Row 2B: Churn, Live System Health (Worker/Firestore) & Public Demo Pulse */}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                    {/* Churn & Retention Card */}
+                    <section className="xona-glass p-5 flex flex-col justify-between gap-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+                          চ্যার্ন ও রিটেনশন
+                        </span>
+                        <TrendingUp className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" />
+                      </div>
+                      <div className="xona-digits tabular-nums">
+                        <p className="font-serif-bn text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                          {toBanglaNumber(churnMetrics.churnRatePercent)}%
+                        </p>
+                        <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                          স্থগিত/বিরতি: {formatBnNumber(churnMetrics.suspendedCount + churnMetrics.pausedCount)} · ০ ব্যালান্স: {formatBnNumber(churnMetrics.zeroBalanceCount)} · ৩০ দিনে নিষ্ক্রিয়: {formatBnNumber(churnMetrics.inactive30dCount)}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => selectTab('customers')}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer self-start"
+                      >
+                        <span>কাস্টমার বিশ্লেষণ</span>
+                        <ArrowUpRight className="h-3.5 w-3.5" />
+                      </button>
+                    </section>
+
+                    {/* Live System Health Card */}
+                    <section className="xona-glass p-5 flex flex-col justify-between gap-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+                          সিস্টেম স্বাস্থ্য (Worker ও Firestore)
+                        </span>
+                        <Server className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" />
+                      </div>
+                      <div className="space-y-1.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[#4C7169] dark:text-[#B9CFC9]">Cloudflare Worker</span>
+                          <span
+                            className={`font-bold xona-digits ${
+                              workerHealthState.status === 'ok'
+                                ? 'text-[#2FBF71]'
+                                : workerHealthState.status === 'checking'
+                                  ? 'text-[#E9A426]'
+                                  : 'text-[#E4572E]'
+                            }`}
+                          >
+                            {workerHealthState.status === 'ok'
+                              ? `সচল (${formatBnNumber(workerHealthState.latencyMs ?? 0)} ms)`
+                              : workerHealthState.status === 'checking'
+                                ? 'পরীক্ষা হচ্ছে...'
+                                : workerHealthState.status === 'missing'
+                                  ? 'URL নেই'
+                                  : 'সমস্যা / টাইমআউট'}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[#4C7169] dark:text-[#B9CFC9]">Firestore (xonacall)</span>
+                          <span className="font-bold text-[#2FBF71]">সংযুক্ত</span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => selectTab('health')}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer self-start"
+                      >
+                        <span>বিস্তারিত স্বাস্থ্য ও ঘটনা</span>
+                        <ArrowUpRight className="h-3.5 w-3.5" />
+                      </button>
+                    </section>
+
+                    {/* Public Live Demo Status Card */}
+                    <section className="xona-glass p-5 flex flex-col justify-between gap-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+                          পাবলিক লাইভ ডেমো
+                        </span>
+                        <Sparkles className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" />
+                      </div>
+                      <div>
+                        <p
+                          className={`font-serif-bn text-xl font-bold ${
+                            demoAvailability.available
+                              ? 'text-[#2FBF71]'
+                              : demoAvailability.reason === 'budget_exhausted' ||
+                                  demoAvailability.reason === 'daily_cap_reached'
+                                ? 'text-[#E4572E]'
+                                : 'text-[#E9A426]'
+                          }`}
+                        >
+                          {demoAvailability.available
+                            ? 'চালু আছে (লাইভ)'
+                            : demoAvailability.reason === 'daily_cap_reached'
+                              ? 'দৈনিক সীমা পূর্ণ'
+                              : demoAvailability.reason === 'budget_exhausted'
+                                ? 'বাজেট শেষ'
+                                : 'বর্তমানে বন্ধ'}
+                        </p>
+                        <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits tabular-nums">
+                          আজ: {formatBnNumber(Math.round(demoAvailability.dailyUsedMinutes * 10) / 10)} /{' '}
+                          {formatBnNumber(demoAvailability.dailyCapMinutes)} মি. · বাজেট বাকি:{' '}
+                          {formatBnNumber(Math.round(demoAvailability.budgetRemainingMinutes))} মি.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => selectTab('launch')}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+                        >
+                          <span>লঞ্চ কন্ট্রোল</span>
+                          <ArrowUpRight className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => selectTab('demo')}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9] hover:text-[#0E6B5C] dark:hover:text-[#E9A426] cursor-pointer"
+                        >
+                          <span>ডেমো বিশ্লেষণ</span>
+                        </button>
                       </div>
                     </section>
                   </div>
@@ -1560,6 +1865,15 @@ export function AdminPanel() {
                         <option value="balance_asc">কম ব্যালান্স আগে</option>
                         <option value="name">নাম অনুসারে</option>
                       </select>
+                      <button
+                        type="button"
+                        onClick={handleExportCustomersCsv}
+                        disabled={filteredTenants.length === 0}
+                        className="xona-btn-secondary py-2.5 px-3.5 text-xs whitespace-nowrap cursor-pointer disabled:opacity-50"
+                      >
+                        <Download className="h-4 w-4" strokeWidth={1.9} />
+                        <span>CSV এক্সপোর্ট</span>
+                      </button>
                     </div>
                   </div>
 
@@ -1911,25 +2225,40 @@ export function AdminPanel() {
               {activeTab === 'launch' && (
                 <AdminLaunchControlsView
                   tenants={tenants}
-                  payVerifyEnabled={payVerifyEnabled}
-                  payVerifyLoaded={payVerifyLoaded}
-                  totalCallsCount={totalCallsCount}
                   onNavigateTab={(nextTab) => selectTab(nextTab)}
                 />
               )}
-              {activeTab === 'settings' && <AdminSettingsView tenants={tenants} />}
-            </motion.div>
-          </AnimatePresence>
+              {activeTab === 'demo' && (
+                <AdminDemoAnalyticsView onNavigateTab={(nextTab) => selectTab(nextTab)} />
+              )}
+              {activeTab === 'tickets' && <AdminSupportTicketsView tenants={tenants} />}
+              {activeTab === 'abuse' && (
+                <AdminAbuseMonitorView
+                  tenants={tenants}
+                  recentCalls={allRecentCalls}
+                  onInspectTenant={(t) => handleOpenReadOnlyPreview(t)}
+                />
+              )}
+              {activeTab === 'health' && <AdminSystemHealthView />}
+              {activeTab === 'audit' && <AdminAuditLogView />}
+              {activeTab === 'settings' && (
+                <AdminSettingsView
+                  tenants={tenants}
+                  onNavigateTab={(nextTab) => selectTab(nextTab)}
+                />
+              )}
+          </div>
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation Bar with Marigold Active Icon + Dot */}
+      {/* Mobile Bottom Navigation Bar (4 primary + More drawer for 360px clarity) */}
       <nav
         aria-label="অ্যাডমিন মোবাইল নেভিগেশন"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/96 dark:bg-[#0A2E27]/96 backdrop-blur-xl px-1 pt-1.5 pb-2"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/96 dark:bg-[#0A2E27]/96 backdrop-blur-xl px-1.5 pt-1.5 pb-2"
       >
-        <div className="grid grid-cols-7 gap-0.5">
-          {ADMIN_TABS.map((item) => {
+        <div className="grid grid-cols-5 gap-1">
+          {MOBILE_PRIMARY_TAB_IDS.map((tabId) => {
+            const item = ADMIN_TABS.find((t) => t.id === tabId)!;
             const Icon = item.icon;
             const isActive = item.id === activeTab;
             return (
@@ -1959,8 +2288,88 @@ export function AdminPanel() {
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={() => setMobileMoreOpen((v) => !v)}
+            className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 px-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
+              mobileMoreOpen || !MOBILE_PRIMARY_TAB_IDS.includes(activeTab)
+                ? 'text-[#0E6B5C] dark:text-[#E9A426] font-semibold'
+                : 'text-[#4C7169] dark:text-[#B9CFC9]'
+            }`}
+          >
+            <Menu className="h-5 w-5 shrink-0" strokeWidth={1.9} />
+            <span className="truncate max-w-full leading-tight">আরও</span>
+            <span
+              aria-hidden="true"
+              className={`h-1 w-1 rounded-full transition-opacity ${
+                !MOBILE_PRIMARY_TAB_IDS.includes(activeTab)
+                  ? 'bg-[#E9A426] opacity-100'
+                  : 'opacity-0'
+              }`}
+            />
+          </button>
         </div>
       </nav>
+
+      {/* Mobile "More" Drawer Sheet for remaining 8 Super Admin tabs */}
+      <AnimatePresence>
+        {mobileMoreOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setMobileMoreOpen(false)}
+            className="lg:hidden fixed inset-0 z-40 bg-[#06231E]/72 backdrop-blur-sm flex items-end"
+          >
+            <motion.div
+              initial={{ y: 40, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: 40, opacity: 0 }}
+              transition={{ duration: 0.18 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-h-[75vh] overflow-y-auto xona-scroll-clean rounded-t-[26px] border-t border-[#0E6B5C]/20 dark:border-[#FAF6F0]/14 bg-[#FAF6F0] dark:bg-[#0A2E27] p-5 pb-8 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/12">
+                <p className="font-serif-bn text-base font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  সুপার অ্যাডমিন মডিউলসমূহ
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setMobileMoreOpen(false)}
+                  className="h-8 w-8 inline-flex items-center justify-center rounded-full border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/16 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                {ADMIN_TABS.filter((t) => !MOBILE_PRIMARY_TAB_IDS.includes(t.id)).map((item) => {
+                  const Icon = item.icon;
+                  const isActive = item.id === activeTab;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => selectTab(item.id)}
+                      className={`flex items-center gap-2.5 rounded-2xl border p-3 text-left text-xs font-semibold transition-colors cursor-pointer ${
+                        isActive
+                          ? 'border-[#E9A426] bg-[#E9A426]/14 text-[#06231E] dark:text-[#FAF6F0]'
+                          : 'border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 text-[#2C4E47] dark:text-[#B9CFC9]'
+                      }`}
+                    >
+                      <Icon
+                        className={`h-4 w-4 shrink-0 ${
+                          isActive ? 'text-[#0E6B5C] dark:text-[#E9A426]' : ''
+                        }`}
+                      />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* BLOCK / UNBLOCK TENANT MODAL */}
       <AnimatePresence>
@@ -2162,7 +2571,7 @@ export function AdminPanel() {
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.96, opacity: 0 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-[24px] border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 bg-[#FAF6F0] dark:bg-[#0A2E27] p-5 sm:p-6 space-y-5 shadow-2xl"
+              className="w-full max-w-lg max-h-[90vh] overflow-y-auto xona-scroll-clean rounded-[24px] border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 bg-[#FAF6F0] dark:bg-[#0A2E27] p-5 sm:p-6 space-y-5 shadow-2xl"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
@@ -2271,7 +2680,7 @@ export function AdminPanel() {
               <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setReadOnlyPreviewTenant(selectedCustomerTenant)}
+                  onClick={() => handleOpenReadOnlyPreview(selectedCustomerTenant)}
                   className="xona-btn-primary flex-1 py-2.5 text-xs sm:text-sm cursor-pointer"
                 >
                   <Eye className="h-4 w-4" strokeWidth={2} />

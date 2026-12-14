@@ -67,15 +67,17 @@ import {
 import {
   formatBanglaDateTime,
   toBanglaNumber,
+  type AdminTabId,
   type TenantRecord,
 } from '../../types/xona';
 import { BrainWorkerCard } from './BrainWorkerCard';
 
 interface AdminSettingsViewProps {
   tenants: TenantRecord[];
+  onNavigateTab?: (tab: AdminTabId) => void;
 }
 
-export function AdminSettingsView({ tenants }: AdminSettingsViewProps) {
+export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewProps) {
   const {
     adminUser: user,
     adminTotpEnabled: totpEnabled,
@@ -707,43 +709,8 @@ export function AdminSettingsView({ tenants }: AdminSettingsViewProps) {
     return Math.max(0, Math.floor(diffMs / 86_400_000));
   }, [lastBackupAt]);
 
-  const checklistItems = [
-    {
-      label: 'Brain Worker URL সেট করা আছে',
-      ok: Boolean(workerUrl),
-      detail: workerUrl ? workerUrl : 'এখনো সেট করা হয়নি',
-    },
-    {
-      label: 'সক্রিয় বিলিং প্ল্যান যুক্ত আছে',
-      ok: activePlans.length > 0,
-      detail:
-        activePlans.length > 0
-          ? `${toBanglaNumber(activePlans.length)}টি প্ল্যান সক্রিয়`
-          : 'কোনো প্ল্যান সক্রিয় নেই',
-    },
-    {
-      label: 'নতুন সাইনআপে ট্রায়াল মিনিট চালু',
-      ok: trialMinutes > 0,
-      detail: `${toBanglaNumber(trialMinutes)} মিনিট ফ্রি ট্রায়াল`,
-    },
-    {
-      label: 'সুপার অ্যাডমিন ২-ধাপের যাচাই (2FA)',
-      ok: totpEnabled || Boolean(platformSecurity.adminTotpEnabled),
-      detail: totpEnabled ? 'সক্রিয় আছে' : 'সক্রিয় করার পরামর্শ দেওয়া হচ্ছে',
-    },
-    {
-      label: 'ল্যান্ডিং যোগাযোগ ও ডেমো তথ্য পূর্ণ',
-      ok: Boolean(launchSettings.contact?.phone || launchSettings.contact?.email),
-      detail: launchSettings.contact?.email || launchSettings.contact?.phone || 'যোগাযোগ যোগ করুন',
-    },
-    {
-      label: 'সাম্প্রতিক প্ল্যাটফর্ম ব্যাকআপ (৭ দিনের মধ্যে)',
-      ok: backupAgeDays !== null && backupAgeDays <= 7,
-      detail: lastBackupAt
-        ? `সর্বশেষ ব্যাকআপ: ${formatBanglaDateTime(lastBackupAt)}`
-        : 'এখনো কোনো ব্যাকআপ নেওয়া হয়নি',
-    },
-  ];
+  const ownerNeeds2fa = !(totpEnabled || Boolean(platformSecurity.adminTotpEnabled));
+  const ownerNeedsFirstBackup = !lastBackupAt;
 
   return (
     <div className="space-y-6">
@@ -1416,16 +1383,16 @@ export function AdminSettingsView({ tenants }: AdminSettingsViewProps) {
           </div>
         </section>
 
-        {/* Live Launch Readiness Checklist */}
+        {/* Owner Security & Operations Shortcut (single-source Launch Checklist lives in Launch Control) */}
         <section className="lg:col-span-5 xona-glass p-6 sm:p-7 space-y-5">
           <div className="flex items-start justify-between gap-2 pb-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
             <div>
               <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                <Rocket className="h-4 w-4" strokeWidth={1.8} />
-                <span>রিয়েল-টাইম যাচাই</span>
+                <ShieldCheck className="h-4 w-4" strokeWidth={1.8} />
+                <span>ওনার নিরাপত্তা করণীয়</span>
               </p>
               <h2 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                লঞ্চ চেকলিস্ট
+                অ্যাকাউন্ট ও অপারেশন সুরক্ষা
               </h2>
             </div>
 
@@ -1435,7 +1402,7 @@ export function AdminSettingsView({ tenants }: AdminSettingsViewProps) {
               onClick={() => void runLiveWorkerChecklistProbe()}
               className="xona-btn-secondary px-3 py-1.5 text-[11px] font-bold cursor-pointer"
             >
-              {checkingHealth ? 'যাচাই হচ্ছে...' : 'লাইভ হেলথ চেক'}
+              {checkingHealth ? 'যাচাই হচ্ছে...' : 'Worker চেক'}
             </button>
           </div>
 
@@ -1460,28 +1427,94 @@ export function AdminSettingsView({ tenants }: AdminSettingsViewProps) {
             </div>
           )}
 
-          <ul className="space-y-3">
-            {checklistItems.map((item) => (
-              <li
-                key={item.label}
-                className="flex items-start gap-3 rounded-2xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 px-3.5 py-3"
-              >
-                {item.ok ? (
-                  <CheckCircle2 className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" strokeWidth={2.2} />
+          <div className="space-y-3">
+            <div
+              className={`rounded-2xl border p-4 ${
+                ownerNeeds2fa
+                  ? 'border-[#E9A426]/45 bg-[#E9A426]/10'
+                  : 'border-[#2FBF71]/35 bg-[#2FBF71]/8'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                {ownerNeeds2fa ? (
+                  <AlertTriangle className="h-4 w-4 text-[#E9A426] shrink-0 mt-0.5" />
                 ) : (
-                  <AlertTriangle className="h-4 w-4 text-[#E9A426] shrink-0 mt-0.5" strokeWidth={2.2} />
+                  <CheckCircle2 className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" />
                 )}
-                <div className="min-w-0">
+                <div>
                   <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                    {item.label}
+                    {ownerNeeds2fa
+                      ? 'সুপার অ্যাডমিন ২-ধাপের যাচাই (2FA) এখনো চালু নেই'
+                      : 'সুপার অ্যাডমিন 2FA সক্রিয় আছে'}
                   </p>
-                  <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] break-all mt-0.5">
-                    {item.detail}
+                  <p className="mt-1 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                    {ownerNeeds2fa
+                      ? 'প্রোডাকশন প্ল্যাটফর্ম সুরক্ষায় এই পেজের উপরে 2FA সেটআপ করে ব্যাকআপ কোড সংরক্ষণ করুন।'
+                      : 'Google Authenticator / Authy দিয়ে লগইন সুরক্ষিত আছে।'}
                   </p>
                 </div>
-              </li>
-            ))}
-          </ul>
+              </div>
+            </div>
+
+            <div
+              className={`rounded-2xl border p-4 ${
+                ownerNeedsFirstBackup
+                  ? 'border-[#E9A426]/45 bg-[#E9A426]/10'
+                  : 'border-[#2FBF71]/35 bg-[#2FBF71]/8'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                {ownerNeedsFirstBackup ? (
+                  <AlertTriangle className="h-4 w-4 text-[#E9A426] shrink-0 mt-0.5" />
+                ) : (
+                  <CheckCircle2 className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" />
+                )}
+                <div>
+                  <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    {ownerNeedsFirstBackup
+                      ? 'প্রথম প্ল্যাটফর্ম ব্যাকআপ এখনো নেওয়া হয়নি'
+                      : 'প্ল্যাটফর্ম ব্যাকআপ নেওয়া আছে'}
+                  </p>
+                  <p className="mt-1 text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                    {lastBackupAt
+                      ? `সর্বশেষ ব্যাকআপ: ${formatBanglaDateTime(lastBackupAt)}${backupAgeDays !== null ? ` (${toBanglaNumber(backupAgeDays)} দিন আগে)` : ''}`
+                      : 'বাম পাশের "ব্যাকআপ প্রিভিউ ও ডাউনলোড" বাটনে ক্লিক করে প্রথম স্যানিটাইজড JSON ব্যাকআপ সংরক্ষণ করুন।'}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 p-4 space-y-2.5">
+              <p className="text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                পূর্ণাঙ্গ লঞ্চ চেকলিস্ট ও সিস্টেম স্ট্যাটাস
+              </p>
+              <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                ডুপ্লিকেট এড়াতে একক লঞ্চ চেকলিস্ট লঞ্চ কন্ট্রোল ট্যাবে এবং লাইভ হেলথ ও ইনসিডেন্ট লগ সিস্টেম হেলথ ট্যাবে রাখা হয়েছে।
+              </p>
+              <div className="flex flex-wrap gap-2 pt-1">
+                {onNavigateTab && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab('launch')}
+                      className="xona-btn-secondary px-3 py-1.5 text-xs cursor-pointer"
+                    >
+                      <Rocket className="h-3.5 w-3.5" />
+                      <span>লঞ্চ কন্ট্রোল</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab('health')}
+                      className="xona-btn-secondary px-3 py-1.5 text-xs cursor-pointer"
+                    >
+                      <Activity className="h-3.5 w-3.5" />
+                      <span>সিস্টেম হেলথ</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
         </section>
       </div>
 

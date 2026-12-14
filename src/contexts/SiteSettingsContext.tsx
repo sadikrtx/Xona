@@ -25,8 +25,11 @@ import {
   DEFAULT_TRIAL_MINUTES,
   validateSessionIdleMinutes,
 } from '../lib/securityUtils';
+import { logLaunchHistory } from '../lib/adminOpsUtils';
 import type {
   BillingPlanRecord,
+  DemoUsageSnapshot,
+  LaunchSectionKey,
   LaunchSettings,
   PlanSettings,
   PlatformSecuritySettings,
@@ -48,6 +51,7 @@ interface SiteSettingsContextValue {
   plansLoaded: boolean;
   plansError: string | null;
   launchSettings: LaunchSettings;
+  demoUsage: DemoUsageSnapshot | null;
   launchLoaded: boolean;
   settingsLoaded: boolean;
   ensureSiteSettingsExists: () => Promise<void>;
@@ -63,6 +67,13 @@ interface SiteSettingsContextValue {
   updatePlatformSecuritySettings: (next: Partial<PlatformSecuritySettings>) => Promise<void>;
   markBackupCompleted: (actorEmail?: string | null) => Promise<void>;
   updateLaunchSettings: (next: LaunchSettings) => Promise<void>;
+  updateLaunchSection: (
+    section: LaunchSectionKey,
+    patch: Partial<LaunchSettings>,
+    summary: string,
+    actorUid?: string | null,
+    actorEmail?: string | null,
+  ) => Promise<void>;
 }
 
 const SiteSettingsContext = createContext<SiteSettingsContextValue | undefined>(undefined);
@@ -83,10 +94,37 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
   const [plansLoaded, setPlansLoaded] = useState(false);
   const [rawPlansError, setRawPlansError] = useState<string | null>(null);
   const [launchSettings, setLaunchSettings] = useState<LaunchSettings>(DEFAULT_LAUNCH_SETTINGS);
+  const [demoUsage, setDemoUsage] = useState<DemoUsageSnapshot | null>(null);
   const [launchLoaded, setLaunchLoaded] = useState(false);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
 
   const trialMinutes = siteTrialMinutes ?? launchTrialMinutes ?? DEFAULT_TRIAL_MINUTES;
+
+  useEffect(() => {
+    const usageRef = doc(db, 'settings', 'demoUsage');
+    const unsub = onSnapshot(
+      usageRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Partial<DemoUsageSnapshot>;
+          setDemoUsage({
+            totalCalls: Math.max(0, Number(data.totalCalls || 0)),
+            totalMinutesUsed: Math.max(0, Number(data.totalMinutesUsed || 0)),
+            todayCalls: Math.max(0, Number(data.todayCalls || 0)),
+            todayMinutesUsed: Math.max(0, Number(data.todayMinutesUsed || 0)),
+            todayDateKey: typeof data.todayDateKey === 'string' ? data.todayDateKey : '',
+            updatedAt: data.updatedAt ?? null,
+          });
+        } else {
+          setDemoUsage(null);
+        }
+      },
+      () => {
+        setDemoUsage(null);
+      },
+    );
+    return () => unsub();
+  }, []);
 
   useEffect(() => {
     const siteRef = doc(db, 'settings', 'site');
@@ -472,9 +510,17 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
       heroTitle: clean.heroTitle.slice(0, 200),
       heroSubtitle: clean.heroSubtitle.slice(0, 600),
       heroCtaLabel: clean.heroCtaLabel.slice(0, 100),
+      demoEnabled: Boolean(clean.demoEnabled),
       demoCapMinutes: Math.max(1, Math.min(15, Math.round(clean.demoCapMinutes))),
       demoTenantId: clean.demoTenantId.slice(0, 128),
       demoWidgetKey: clean.demoWidgetKey.slice(0, 128),
+      demoBudgetMinutes: Math.max(1, Math.min(100000, Math.round(clean.demoBudgetMinutes))),
+      demoDailyCapMinutes: Math.max(1, Math.min(10000, Math.round(clean.demoDailyCapMinutes))),
+      demoMaxCallsPerVisitorPerDay: Math.max(
+        1,
+        Math.min(20, Math.round(clean.demoMaxCallsPerVisitorPerDay)),
+      ),
+      demoAllowedOrigins: clean.demoAllowedOrigins.slice(0, 10),
       trialMinutes: cleanTrial,
       announcementActive: Boolean(clean.announcementActive),
       announcementText: clean.announcementText.slice(0, 300),
@@ -511,6 +557,91 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
       handleAdminFirestoreError(error, OperationType.WRITE, 'settings/launch');
     }
   }, []);
+
+  const updateLaunchSection = useCallback(
+    async (
+      section: LaunchSectionKey,
+      patch: Partial<LaunchSettings>,
+      summary: string,
+      actorUid?: string | null,
+      actorEmail?: string | null,
+    ) => {
+      const merged = mergeLaunchSettings({ ...launchSettings, ...patch });
+      const payload: Record<string, unknown> = {
+        updatedAt: serverTimestamp(),
+      };
+
+      if (section === 'demo_hero') {
+        const cleanTrial = Math.max(0, Math.min(60, Math.round(merged.trialMinutes)));
+        payload.heroTitle = merged.heroTitle.slice(0, 200);
+        payload.heroSubtitle = merged.heroSubtitle.slice(0, 600);
+        payload.heroCtaLabel = merged.heroCtaLabel.slice(0, 100);
+        payload.demoEnabled = Boolean(merged.demoEnabled);
+        payload.demoCapMinutes = Math.max(1, Math.min(15, Math.round(merged.demoCapMinutes)));
+        payload.demoTenantId = merged.demoTenantId.slice(0, 128);
+        payload.demoWidgetKey = merged.demoWidgetKey.slice(0, 128);
+        payload.demoBudgetMinutes = Math.max(
+          1,
+          Math.min(100000, Math.round(merged.demoBudgetMinutes)),
+        );
+        payload.demoDailyCapMinutes = Math.max(
+          1,
+          Math.min(10000, Math.round(merged.demoDailyCapMinutes)),
+        );
+        payload.demoMaxCallsPerVisitorPerDay = Math.max(
+          1,
+          Math.min(20, Math.round(merged.demoMaxCallsPerVisitorPerDay)),
+        );
+        payload.demoAllowedOrigins = merged.demoAllowedOrigins.slice(0, 10);
+        payload.trialMinutes = cleanTrial;
+      } else if (section === 'announcement_maintenance') {
+        payload.announcementActive = Boolean(merged.announcementActive);
+        payload.announcementText = merged.announcementText.slice(0, 300);
+        payload.maintenanceMode = Boolean(merged.maintenanceMode);
+        payload.maintenanceText = merged.maintenanceText.slice(0, 400);
+      } else if (section === 'faqs') {
+        payload.faqs = merged.faqs.slice(0, 30).map((item, idx) => ({
+          id: item.id || `faq-${idx + 1}`,
+          question: item.question.slice(0, 240),
+          answer: item.answer.slice(0, 1500),
+        }));
+      } else if (section === 'contact') {
+        payload.contact = {
+          phone: merged.contact.phone.slice(0, 40),
+          whatsapp: merged.contact.whatsapp.slice(0, 40),
+          email: merged.contact.email.slice(0, 150),
+          address: merged.contact.address.slice(0, 250),
+          hours: merged.contact.hours.slice(0, 120),
+        };
+      } else if (section === 'policies') {
+        payload.policies = {
+          privacy: merged.policies.privacy.slice(0, 12000),
+          terms: merged.policies.terms.slice(0, 12000),
+          refund: merged.policies.refund.slice(0, 12000),
+        };
+      }
+
+      try {
+        await setDoc(doc(adminDb, 'settings', 'launch'), payload, { merge: true });
+        if (section === 'demo_hero' && typeof payload.trialMinutes === 'number') {
+          await setDoc(
+            doc(adminDb, 'settings', 'site'),
+            { trialMinutes: payload.trialMinutes, updatedAt: serverTimestamp() },
+            { merge: true },
+          );
+        }
+        await logLaunchHistory(adminDb, {
+          section,
+          summary,
+          actorUid,
+          actorEmail,
+        });
+      } catch (error) {
+        handleAdminFirestoreError(error, OperationType.WRITE, 'settings/launch');
+      }
+    },
+    [launchSettings],
+  );
 
   const fallbackCatalogFromSettings = useMemo<BillingPlanRecord[]>(() => {
     const raw = plans?.publicCatalog;
@@ -554,6 +685,7 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
         plansLoaded,
         plansError,
         launchSettings: { ...launchSettings, trialMinutes },
+        demoUsage,
         launchLoaded,
         settingsLoaded,
         ensureSiteSettingsExists,
@@ -564,6 +696,7 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
         updatePlatformSecuritySettings,
         markBackupCompleted,
         updateLaunchSettings,
+        updateLaunchSection,
       }}
     >
       {children}

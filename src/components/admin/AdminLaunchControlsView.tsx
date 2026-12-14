@@ -1,402 +1,742 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
-  Activity,
   AlertTriangle,
-  ArrowUpRight,
-  Check,
+  BarChart3,
   CheckCircle2,
+  Clock,
+  ExternalLink,
   FileText,
+  HelpCircle,
+  History,
   Loader2,
   Megaphone,
   PhoneCall,
   Plus,
+  Power,
+  PowerOff,
   Rocket,
   Save,
+  ShieldCheck,
+  Sparkles,
   Trash2,
   Wrench,
 } from 'lucide-react';
+import {
+  collection,
+  doc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+} from 'firebase/firestore';
+import { useAuth } from '../../contexts/AuthContext';
 import { useSiteSettings } from '../../contexts/SiteSettingsContext';
+import {
+  DEMO_TENANT_ID,
+  DEMO_WIDGET_KEY,
+  logAdminAudit,
+  seedAndEnablePublicDemoTx,
+} from '../../lib/adminOpsUtils';
 import { formatBnNumber } from '../../lib/billingUtils';
-import type {
-  AdminTabId,
-  LaunchFaqItem,
-  LaunchSettings,
-  TenantRecord,
+import { adminDb as db } from '../../lib/firebase';
+import {
+  DEFAULT_DEMO_ALLOWED_ORIGINS,
+  DEFAULT_LAUNCH_SETTINGS,
+  evaluatePublicDemoAvailability,
+  getDhakaDateKey,
+  mergeLaunchSettings,
+} from '../../lib/launchDefaults';
+import {
+  formatBanglaDateTime,
+  type AdminTabId,
+  type LaunchFaqItem,
+  type LaunchHistoryRecord,
+  type LaunchSectionKey,
+  type LaunchSettings,
+  type TenantRecord,
 } from '../../types/xona';
 
 interface AdminLaunchControlsViewProps {
   tenants: TenantRecord[];
-  payVerifyEnabled?: boolean;
-  payVerifyLoaded?: boolean;
-  totalCallsCount?: number;
   onNavigateTab?: (tab: AdminTabId) => void;
 }
 
 export function AdminLaunchControlsView({
   tenants,
-  payVerifyEnabled = false,
-  payVerifyLoaded = false,
-  totalCallsCount = 0,
   onNavigateTab,
 }: AdminLaunchControlsViewProps) {
+  const { adminUser, adminTotpEnabled } = useAuth();
   const {
+    siteName,
     workerUrl,
     activePlans,
-    plansLoaded,
     launchSettings,
-    updateLaunchSettings,
+    demoUsage,
+    lastBackupAt,
+    platformSecurity,
+    updateLaunchSection,
   } = useSiteSettings();
+
   const [draft, setDraft] = useState<LaunchSettings>(launchSettings);
+  const [originsText, setOriginsText] = useState<string>(
+    (launchSettings.demoAllowedOrigins || DEFAULT_DEMO_ALLOWED_ORIGINS).join('\n'),
+  );
+  const [savingSection, setSavingSection] = useState<LaunchSectionKey | null>(null);
+  const [seedingDemo, setSeedingDemo] = useState(false);
+  const [resettingTodayCap, setResettingTodayCap] = useState(false);
+  const [sectionFeedback, setSectionFeedback] = useState<{
+    section: LaunchSectionKey | 'demo_seed';
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
   const [activePolicyTab, setActivePolicyTab] = useState<'privacy' | 'terms' | 'refund'>('privacy');
-  const [saving, setSaving] = useState(false);
-  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [workerProbeState, setWorkerProbeState] = useState<{
-    status: 'idle' | 'checking' | 'ok' | 'error';
-    message: string;
-  }>({ status: 'idle', message: '' });
+  const [historyList, setHistoryList] = useState<LaunchHistoryRecord[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(true);
 
   useEffect(() => {
-    setDraft(launchSettings);
+    setDraft(mergeLaunchSettings(launchSettings));
+    setOriginsText(
+      (launchSettings.demoAllowedOrigins || DEFAULT_DEMO_ALLOWED_ORIGINS).join('\n'),
+    );
   }, [launchSettings]);
 
-  const demoCapableTenants = tenants.filter((t) => Boolean(t.widgetKey && t.widgetKey.trim()));
+  // Real-time Launch Control change history
+  useEffect(() => {
+    const q = query(collection(db, 'launchHistory'), orderBy('createdAt', 'desc'), limit(25));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const rows: LaunchHistoryRecord[] = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<LaunchHistoryRecord, 'id'>),
+        }));
+        setHistoryList(rows);
+        setLoadingHistory(false);
+      },
+      () => {
+        setHistoryList([]);
+        setLoadingHistory(false);
+      },
+    );
+    return () => unsub();
+  }, []);
 
-  const handleProbeWorkerHealth = async () => {
-    const clean = workerUrl.trim().replace(/\/+$/, '');
-    if (!clean) {
-      setWorkerProbeState({
-        status: 'error',
-        message: 'Worker URL এখনো সেট করা হয়নি। সেটিংস থেকে URL যুক্ত করুন।',
-      });
-      return;
-    }
-    setWorkerProbeState({ status: 'checking', message: 'Worker /health যাচাই হচ্ছে...' });
+  const demoTenantRecord = useMemo(
+    () => tenants.find((t) => t.tenantId === DEMO_TENANT_ID) ?? null,
+    [tenants],
+  );
+
+  const demoAvailability = useMemo(
+    () =>
+      evaluatePublicDemoAvailability({
+        launchSettings: draft,
+        workerUrl,
+        demoUsage,
+      }),
+    [draft, workerUrl, demoUsage],
+  );
+
+  const budgetPercent = Math.min(
+    100,
+    Math.round(
+      (demoAvailability.budgetUsedMinutes / Math.max(1, demoAvailability.budgetTotalMinutes)) * 100,
+    ),
+  );
+  const dailyPercent = Math.min(
+    100,
+    Math.round(
+      (demoAvailability.dailyUsedMinutes / Math.max(1, demoAvailability.dailyCapMinutes)) * 100,
+    ),
+  );
+
+  const parseOrigins = (): string[] => {
+    const cleaned = originsText
+      .split(/[\n,]/)
+      .map((s) => s.trim().replace(/\/+$/, ''))
+      .filter((s) => s.startsWith('https://'))
+      .slice(0, 10);
+    return cleaned.length > 0 ? cleaned : [...DEFAULT_DEMO_ALLOWED_ORIGINS];
+  };
+
+  // One-click Public Live Demo Seeder & Activator
+  const handleEnableAndSeedPublicDemo = async () => {
+    if (!adminUser?.uid || !adminUser?.email) return;
+    setSeedingDemo(true);
+    setSectionFeedback(null);
     try {
-      const res = await fetch(`${clean}/health`, { method: 'GET' });
-      const data = (await res.json().catch(() => null)) as { ok?: boolean; status?: string } | null;
-      if (res.ok && data?.ok === true) {
-        setWorkerProbeState({
-          status: 'ok',
-          message: `HTTP ${formatBnNumber(res.status)} — Worker সচল (ok: true)`,
-        });
-      } else {
-        setWorkerProbeState({
-          status: 'error',
-          message: `HTTP ${formatBnNumber(res.status)} — Worker অপ্রত্যাশিত উত্তর দিয়েছে`,
-        });
-      }
-    } catch {
-      setWorkerProbeState({
-        status: 'error',
-        message: 'Worker /health এ সংযোগ স্থাপন করা যায়নি (নেটওয়ার্ক বা CORS ত্রুটি)।',
+      const allowedOrigins = parseOrigins();
+      const res = await seedAndEnablePublicDemoTx(db, {
+        activePlans,
+        existingLaunch: draft,
+        actorUid: adminUser.uid,
+        actorEmail: adminUser.email,
+        demoCapMinutes: draft.demoCapMinutes,
+        demoBudgetMinutes: draft.demoBudgetMinutes,
+        demoDailyCapMinutes: draft.demoDailyCapMinutes,
+        demoMaxCallsPerVisitorPerDay: draft.demoMaxCallsPerVisitorPerDay,
+        demoAllowedOrigins: allowedOrigins,
       });
+      setDraft((prev) => ({
+        ...prev,
+        demoEnabled: true,
+        demoTenantId: res.demoTenantId,
+        demoWidgetKey: res.demoWidgetKey,
+        demoAllowedOrigins: allowedOrigins,
+      }));
+      setSectionFeedback({
+        section: 'demo_seed',
+        type: 'ok',
+        text: `পাবলিক লাইভ ডেমো চালু হয়েছে — আলাদা "${res.demoTenantId}" টেন্যান্ট, ${formatBnNumber(res.knowledgeCount)}টি বাংলা জ্ঞানভাণ্ডার আইটেম এবং "${res.demoWidgetKey}" উইজেট কী সিঙ্ক করা হয়েছে।`,
+      });
+    } catch (err) {
+      setSectionFeedback({
+        section: 'demo_seed',
+        type: 'err',
+        text:
+          err instanceof Error
+            ? `ডেমো চালু করা যায়নি: ${err.message}`
+            : 'পাবলিক ডেমো চালু করা যায়নি। Firestore rules প্রকাশিত আছে কি না যাচাই করুন।',
+      });
+    } finally {
+      setSeedingDemo(false);
     }
   };
 
-  const hasWorkerUrl = Boolean(workerUrl.trim());
-  const hasActivePlans = plansLoaded && activePlans.length > 0;
-  const hasPayVerifyOn = payVerifyLoaded && payVerifyEnabled;
-  const hasDemoTenant = Boolean(draft.demoTenantId && draft.demoWidgetKey.trim());
-  const hasSupportContact = Boolean(
-    draft.contact.phone.trim() || draft.contact.whatsapp.trim() || draft.contact.email.trim(),
-  );
-  const hasRealTestCall = totalCallsCount > 0;
-
-  const launchChecklistItems: Array<{
-    id: string;
-    label: string;
-    ok: boolean;
-    detail: string;
-    actionLabel?: string;
-    targetTab?: AdminTabId;
-  }> = [
-    {
-      id: 'worker',
-      label: 'Brain Worker URL সংযুক্ত ও সচল',
-      ok: hasWorkerUrl && workerProbeState.status !== 'error',
-      detail: hasWorkerUrl
-        ? workerProbeState.status === 'ok'
-          ? workerProbeState.message
-          : workerUrl
-        : 'এখনো কোনো Worker URL সেট করা হয়নি',
-      actionLabel: hasWorkerUrl ? undefined : 'সেটিংসে যান',
-      targetTab: 'settings',
-    },
-    {
-      id: 'plans',
-      label: 'সক্রিয় মিনিট প্যাকেজ তৈরি আছে',
-      ok: hasActivePlans,
-      detail: hasActivePlans
-        ? `${formatBnNumber(activePlans.length)}টি সক্রিয় প্যাকেজ ল্যান্ডিং ও বিলিংয়ে দেখাচ্ছে`
-        : 'কোনো সক্রিয় প্যাকেজ নেই — কাস্টমার রিচার্জ করতে পারবে না',
-      actionLabel: hasActivePlans ? undefined : 'প্ল্যান তৈরি করুন',
-      targetTab: 'plans',
-    },
-    {
-      id: 'payverify',
-      label: 'PayVerify স্বয়ংক্রিয় পেমেন্ট চালু',
-      ok: hasPayVerifyOn,
-      detail: !payVerifyLoaded
-        ? 'পেমেন্ট সেটিংস লোড হচ্ছে...'
-        : hasPayVerifyOn
-          ? 'PayVerify চালু আছে — পেমেন্ট ভেরিফিকেশন সক্রিয়'
-          : 'PayVerify বন্ধ আছে — চালু করতে প্ল্যান ও পেমেন্ট ট্যাবে যান',
-      actionLabel: hasPayVerifyOn ? undefined : 'পেমেন্ট চালু করুন',
-      targetTab: 'plans',
-    },
-    {
-      id: 'demo',
-      label: 'পাবলিক ডেমো টেন্যান্ট ও উইজেট Key',
-      ok: hasDemoTenant,
-      detail: hasDemoTenant
-        ? `নির্বাচিত ডেমো টেন্যান্ট কনফিগার করা আছে (সীমা ${formatBnNumber(draft.demoCapMinutes)} মিনিট)`
-        : 'নিচের ডেমো সেকশন থেকে উইজেটযুক্ত একটি ব্যবসা নির্বাচন করুন',
-    },
-    {
-      id: 'contact',
-      label: 'পাবলিক সাপোর্ট যোগাযোগ তথ্য পূর্ণ',
-      ok: hasSupportContact,
-      detail: hasSupportContact
-        ? [draft.contact.phone, draft.contact.whatsapp, draft.contact.email].filter(Boolean).join(' · ')
-        : 'সাপোর্ট ফোন, WhatsApp বা ইমেইল নিচে যুক্ত করুন',
-    },
-    {
-      id: 'call',
-      label: 'অন্তত একটি বাস্তব টেস্ট কল সম্পন্ন',
-      ok: hasRealTestCall,
-      detail: hasRealTestCall
-        ? `মোট ${formatBnNumber(totalCallsCount)}টি কল রেকর্ড হয়েছে`
-        : 'এখনো কোনো কল রেকর্ড হয়নি — কল লগ যাচাই করুন',
-      actionLabel: hasRealTestCall ? undefined : 'কল লগ দেখুন',
-      targetTab: 'calls',
-    },
-  ];
-
-  const completedChecklistCount = launchChecklistItems.filter((item) => item.ok).length;
-  const checklistPercent = Math.round((completedChecklistCount / launchChecklistItems.length) * 100);
-
-  const handleSelectDemoTenant = (tenantId: string) => {
-    if (!tenantId) {
-      setDraft((prev) => ({ ...prev, demoTenantId: '', demoWidgetKey: '' }));
-      return;
+  const handleToggleDemoEnabled = async (nextEnabled: boolean) => {
+    setSavingSection('demo_hero');
+    setSectionFeedback(null);
+    try {
+      const allowedOrigins = parseOrigins();
+      await updateLaunchSection(
+        'demo_hero',
+        {
+          ...draft,
+          demoEnabled: nextEnabled,
+          demoAllowedOrigins: allowedOrigins,
+        },
+        nextEnabled ? 'পাবলিক লাইভ ডেমো চালু করা হয়েছে' : 'পাবলিক লাইভ ডেমো সাময়িকভাবে বন্ধ করা হয়েছে',
+        adminUser?.uid,
+        adminUser?.email,
+      );
+      setDraft((prev) => ({ ...prev, demoEnabled: nextEnabled }));
+      void logAdminAudit(db, {
+        action: nextEnabled ? 'public_demo_on' : 'public_demo_off',
+        category: 'demo',
+        targetType: 'settings',
+        targetId: 'launch',
+        targetLabel: 'পাবলিক লাইভ ডেমো',
+        details: nextEnabled ? 'পাবলিক লাইভ ডেমো চালু করা হয়েছে।' : 'পাবলিক লাইভ ডেমো বন্ধ করা হয়েছে।',
+        actorUid: adminUser?.uid,
+        actorEmail: adminUser?.email,
+      });
+      setSectionFeedback({
+        section: 'demo_hero',
+        type: 'ok',
+        text: nextEnabled
+          ? 'পাবলিক লাইভ ডেমো চালু হয়েছে — ল্যান্ডিং পেজে এখন লাইভ কল বাটন দেখাবে।'
+          : 'পাবলিক লাইভ ডেমো বন্ধ করা হয়েছে — ল্যান্ডিং পেজে "শীঘ্রই চালু হচ্ছে" দেখাবে।',
+      });
+    } catch (err) {
+      setSectionFeedback({
+        section: 'demo_hero',
+        type: 'err',
+        text: err instanceof Error ? err.message : 'ডেমো স্ট্যাটাস পরিবর্তন করা যায়নি।',
+      });
+    } finally {
+      setSavingSection(null);
     }
-    const found = tenants.find((t) => t.tenantId === tenantId);
-    setDraft((prev) => ({
-      ...prev,
-      demoTenantId: tenantId,
-      demoWidgetKey: found?.widgetKey?.trim() || prev.demoWidgetKey,
-    }));
+  };
+
+  const handleResetTodayDemoQuota = async () => {
+    setResettingTodayCap(true);
+    setSectionFeedback(null);
+    try {
+      await setDoc(
+        doc(db, 'settings', 'demoUsage'),
+        {
+          totalCalls: Math.max(0, Number(demoUsage?.totalCalls || 0)),
+          totalMinutesUsed: Math.max(0, Number(demoUsage?.totalMinutesUsed || 0)),
+          todayCalls: 0,
+          todayMinutesUsed: 0,
+          todayDateKey: getDhakaDateKey(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      void logAdminAudit(db, {
+        action: 'reset_demo_daily_quota',
+        category: 'demo',
+        targetType: 'settings',
+        targetId: 'demoUsage',
+        targetLabel: 'পাবলিক ডেমো দৈনিক কোটা',
+        details: 'আজকের পাবলিক ডেমো ব্যবহৃত মিনিট কাউন্টার রিসেট করা হয়েছে।',
+        actorUid: adminUser?.uid,
+        actorEmail: adminUser?.email,
+      });
+      setSectionFeedback({
+        section: 'demo_seed',
+        type: 'ok',
+        text: 'আজকের পাবলিক ডেমো মিনিট কাউন্টার রিসেট করা হয়েছে।',
+      });
+    } catch (err) {
+      setSectionFeedback({
+        section: 'demo_seed',
+        type: 'err',
+        text: err instanceof Error ? err.message : 'কোটা রিসেট করা যায়নি।',
+      });
+    } finally {
+      setResettingTodayCap(false);
+    }
+  };
+
+  // Independent per-section Save handler
+  const handleSaveSection = async (section: LaunchSectionKey) => {
+    setSavingSection(section);
+    setSectionFeedback(null);
+    try {
+      if (section === 'demo_hero') {
+        const allowedOrigins = parseOrigins();
+        await updateLaunchSection(
+          'demo_hero',
+          {
+            heroTitle: draft.heroTitle,
+            heroSubtitle: draft.heroSubtitle,
+            heroCtaLabel: draft.heroCtaLabel,
+            demoEnabled: draft.demoEnabled,
+            demoCapMinutes: draft.demoCapMinutes,
+            demoTenantId: draft.demoTenantId,
+            demoWidgetKey: draft.demoWidgetKey,
+            demoBudgetMinutes: draft.demoBudgetMinutes,
+            demoDailyCapMinutes: draft.demoDailyCapMinutes,
+            demoMaxCallsPerVisitorPerDay: draft.demoMaxCallsPerVisitorPerDay,
+            demoAllowedOrigins: allowedOrigins,
+            trialMinutes: draft.trialMinutes,
+          },
+          `হিরো ও ডেমো সেকশন সংরক্ষণ (ট্রায়াল ${formatBnNumber(draft.trialMinutes)} মি., ডেমো সীমা ${formatBnNumber(draft.demoCapMinutes)} মি., বাজেট ${formatBnNumber(draft.demoBudgetMinutes)} মি.)`,
+          adminUser?.uid,
+          adminUser?.email,
+        );
+        void logAdminAudit(db, {
+          action: 'launch_save_demo_hero',
+          category: 'launch',
+          targetType: 'settings',
+          targetId: 'launch',
+          targetLabel: 'হিরো ও ডেমো সেটিংস',
+          details: `ট্রায়াল ${formatBnNumber(draft.trialMinutes)} মি., ডেমো বাজেট ${formatBnNumber(draft.demoBudgetMinutes)} মি., দৈনিক সীমা ${formatBnNumber(draft.demoDailyCapMinutes)} মি.`,
+          actorUid: adminUser?.uid,
+          actorEmail: adminUser?.email,
+        });
+      } else if (section === 'announcement_maintenance') {
+        await updateLaunchSection(
+          'announcement_maintenance',
+          {
+            announcementActive: draft.announcementActive,
+            announcementText: draft.announcementText,
+            maintenanceMode: draft.maintenanceMode,
+            maintenanceText: draft.maintenanceText,
+          },
+          `ঘোষণা (${draft.announcementActive ? 'চালু' : 'বন্ধ'}) ও মেইনটেন্যান্স (${draft.maintenanceMode ? 'চালু' : 'বন্ধ'}) আপডেট`,
+          adminUser?.uid,
+          adminUser?.email,
+        );
+      } else if (section === 'faqs') {
+        await updateLaunchSection(
+          'faqs',
+          { faqs: draft.faqs },
+          `FAQ তালিকা আপডেট (${formatBnNumber(draft.faqs.length)}টি প্রশ্ন)`,
+          adminUser?.uid,
+          adminUser?.email,
+        );
+      } else if (section === 'contact') {
+        await updateLaunchSection(
+          'contact',
+          { contact: draft.contact },
+          'যোগাযোগের তথ্য (ফোন/হোয়াটসঅ্যাপ/ইমেইল/ঠিকানা) আপডেট',
+          adminUser?.uid,
+          adminUser?.email,
+        );
+      } else if (section === 'policies') {
+        await updateLaunchSection(
+          'policies',
+          { policies: draft.policies },
+          'নীতিমালা (Privacy / Terms / Refund) আপডেট',
+          adminUser?.uid,
+          adminUser?.email,
+        );
+      }
+      setSectionFeedback({
+        section,
+        type: 'ok',
+        text: 'এই সেকশনের পরিবর্তন সফলভাবে সংরক্ষিত হয়েছে এবং ইতিহাসে লগ করা হয়েছে।',
+      });
+    } catch (err) {
+      setSectionFeedback({
+        section,
+        type: 'err',
+        text: err instanceof Error ? err.message : 'সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।',
+      });
+    } finally {
+      setSavingSection(null);
+    }
+  };
+
+  const handleFaqChange = (idx: number, field: 'question' | 'answer', value: string) => {
+    setDraft((prev) => {
+      const nextFaqs = prev.faqs.map((item, i) => (i === idx ? { ...item, [field]: value } : item));
+      return { ...prev, faqs: nextFaqs };
+    });
   };
 
   const handleAddFaq = () => {
     const newItem: LaunchFaqItem = {
-      id: `faq_${Date.now().toString(36)}`,
+      id: `faq-${Date.now()}`,
       question: '',
       answer: '',
     };
     setDraft((prev) => ({ ...prev, faqs: [...prev.faqs, newItem] }));
   };
 
-  const handleUpdateFaq = (index: number, field: 'question' | 'answer', value: string) => {
-    setDraft((prev) => ({
-      ...prev,
-      faqs: prev.faqs.map((item, idx) => (idx === index ? { ...item, [field]: value } : item)),
-    }));
+  const handleRemoveFaq = (idx: number) => {
+    setDraft((prev) => ({ ...prev, faqs: prev.faqs.filter((_, i) => i !== idx) }));
   };
 
-  const handleDeleteFaq = (index: number) => {
-    setDraft((prev) => ({
-      ...prev,
-      faqs: prev.faqs.filter((_, idx) => idx !== index),
-    }));
-  };
+  // Single Canonical Platform Launch Readiness Checklist (ONLY here — not duplicated in Settings)
+  const readinessChecks = useMemo(() => {
+    const has2fa = adminTotpEnabled || Boolean(platformSecurity.adminTotpEnabled);
+    const items = [
+      {
+        id: 'worker',
+        label: 'Brain Worker URL কনফিগার করা আছে',
+        ok: Boolean(workerUrl.trim()),
+        hint: workerUrl.trim() || 'সেটিংস ট্যাবে Worker URL যুক্ত করুন',
+        actionTab: 'settings' as AdminTabId,
+      },
+      {
+        id: 'plans',
+        label: '৩টি সক্রিয় মিনিট প্যাকেজ প্রস্তুত',
+        ok: activePlans.length >= 3,
+        hint:
+          activePlans.length > 0
+            ? `${formatBnNumber(activePlans.length)}টি সক্রিয় প্যাকেজ (স্টার্টার/গ্রোথ/বিজনেস)`
+            : 'প্যাকেজ ট্যাবে মিনিট প্যাক যুক্ত করুন',
+        actionTab: 'plans' as AdminTabId,
+      },
+      {
+        id: 'demo',
+        label: 'পাবলিক লাইভ ডেমো (Xona Demo) চালু',
+        ok: demoAvailability.available && draft.demoTenantId === DEMO_TENANT_ID,
+        hint: demoAvailability.available
+          ? `${draft.demoTenantId} · বাকি ${formatBnNumber(Math.round(demoAvailability.budgetRemainingMinutes))} মি.`
+          : 'উপরের "পাবলিক ডেমো চালু ও সিড করুন" বাটনে ক্লিক করুন',
+        actionTab: 'demo' as AdminTabId,
+      },
+      {
+        id: 'trial',
+        label: 'নতুন সাইনআপে ফ্রি ট্রায়াল মিনিট সেট',
+        ok: draft.trialMinutes > 0,
+        hint: `${formatBnNumber(draft.trialMinutes)} মিনিট ফ্রি ট্রায়াল`,
+        actionTab: 'launch' as AdminTabId,
+      },
+      {
+        id: 'security',
+        label: 'সুপার অ্যাডমিন ২-ধাপের যাচাই (2FA)',
+        ok: has2fa,
+        hint: has2fa ? 'সক্রিয় আছে' : 'সেটিংস ট্যাবে 2FA চালু করুন',
+        actionTab: 'settings' as AdminTabId,
+      },
+      {
+        id: 'backup',
+        label: 'প্রথম স্যানিটাইজড প্ল্যাটফর্ম ব্যাকআপ',
+        ok: Boolean(lastBackupAt),
+        hint: lastBackupAt
+          ? `সর্বশেষ: ${formatBanglaDateTime(lastBackupAt)}`
+          : 'সেটিংস ট্যাব থেকে প্রথম ব্যাকআপ ডাউনলোড করুন',
+        actionTab: 'settings' as AdminTabId,
+      },
+    ];
+    const done = items.filter((i) => i.ok).length;
+    return { items, done, total: items.length };
+  }, [
+    workerUrl,
+    activePlans.length,
+    demoAvailability,
+    draft.demoTenantId,
+    draft.trialMinutes,
+    adminTotpEnabled,
+    platformSecurity.adminTotpEnabled,
+    lastBackupAt,
+  ]);
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setFeedback(null);
-    setSaving(true);
-    try {
-      await updateLaunchSettings(draft);
-      setFeedback({ type: 'ok', text: 'লঞ্চ সেটিংস সফলভাবে সংরক্ষণ হয়েছে।' });
-    } catch (err) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'লঞ্চ সেটিংস সংরক্ষণ করা যায়নি।',
-      });
-    } finally {
-      setSaving(false);
-    }
+  const renderSectionFeedback = (section: LaunchSectionKey | 'demo_seed') => {
+    if (!sectionFeedback || sectionFeedback.section !== section) return null;
+    return (
+      <div
+        className={`rounded-xl border px-3.5 py-2.5 text-xs font-medium flex items-center gap-2 ${
+          sectionFeedback.type === 'ok'
+            ? 'border-[#2FBF71]/40 bg-[#2FBF71]/10 text-[#177442] dark:text-[#7CE8AB]'
+            : 'border-[#E4572E]/40 bg-[#E4572E]/10 text-[#B53714] dark:text-[#FFB09A]'
+        }`}
+      >
+        {sectionFeedback.type === 'ok' ? (
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
+        ) : (
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+        )}
+        <span>{sectionFeedback.text}</span>
+      </div>
+    );
   };
 
   return (
-    <form onSubmit={handleSave} className="space-y-6">
+    <div className="space-y-6">
+      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] flex items-center gap-1.5">
-            <Rocket className="h-3.5 w-3.5" strokeWidth={2} />
-            <span>পাবলিক সেলস পেজ ও ট্রায়াল নিয়ন্ত্রণ</span>
+          <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+            {siteName} পাবলিক লঞ্চ ও লাইভ ডেমো স্টুডিও
           </p>
           <h1 className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            লঞ্চ কন্ট্রোল স্টুডিও
+            লঞ্চ কন্ট্রোল ও পাবলিক ডেমো
           </h1>
+          <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+            প্রতিটি সেকশন আলাদাভাবে সংরক্ষণ হয় এবং পরিবর্তনের পূর্ণ ইতিহাস নিচে স্বয়ংক্রিয়ভাবে সংরক্ষিত থাকে।
+          </p>
         </div>
 
-        <button
-          type="submit"
-          disabled={saving}
-          className="xona-btn-primary px-6 py-3 text-sm cursor-pointer shrink-0"
-        >
-          {saving ? (
-            <>
-              <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
-              <span>সংরক্ষণ হচ্ছে...</span>
-            </>
-          ) : (
-            <>
-              <Save className="h-4 w-4" strokeWidth={2} />
-              <span>সব পরিবর্তন সেভ করুন</span>
-            </>
-          )}
-        </button>
-      </div>
-
-      {feedback && (
-        <div
-          role="status"
-          className={`rounded-2xl border px-4 py-3 text-sm font-medium flex items-center gap-2 ${
-            feedback.type === 'ok'
-              ? 'border-[#2FBF71]/40 bg-[#2FBF71]/12 text-[#177442] dark:text-[#7CE8AB]'
-              : 'border-[#E4572E]/40 bg-[#E4572E]/10 text-[#B53714] dark:text-[#FFB09A]'
-          }`}
-        >
-          {feedback.type === 'ok' && <Check className="h-4 w-4 shrink-0" strokeWidth={2.4} />}
-          <span>{feedback.text}</span>
-        </div>
-      )}
-
-      {/* 0. REAL-STATE LAUNCH READINESS CHECKLIST */}
-      <section className="xona-glass p-5 sm:p-6 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-              <Activity className="h-3.5 w-3.5" strokeWidth={2} />
-              <span>বাস্তব স্টেট ভিত্তিক যাচাই</span>
-            </p>
-            <h2 className="mt-0.5 font-serif-bn text-lg sm:text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              প্ল্যাটফর্ম লঞ্চ প্রস্তুতি চেকলিস্ট
-            </h2>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="rounded-full border border-[#0E6B5C]/25 dark:border-[#E9A426]/30 bg-[#0E6B5C]/8 dark:bg-[#E9A426]/12 px-3 py-1 text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426] xona-digits tabular-nums">
-              {formatBnNumber(completedChecklistCount)}/{formatBnNumber(launchChecklistItems.length)} প্রস্তুত ({formatBnNumber(checklistPercent)}%)
-            </span>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {onNavigateTab && (
             <button
               type="button"
-              disabled={workerProbeState.status === 'checking'}
-              onClick={() => void handleProbeWorkerHealth()}
-              className="xona-btn-secondary px-3.5 py-1.5 text-xs font-bold cursor-pointer disabled:opacity-55"
+              onClick={() => onNavigateTab('demo')}
+              className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
             >
-              {workerProbeState.status === 'checking' ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Activity className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
-              )}
-              <span>Worker /health পরীক্ষা করুন</span>
+              <BarChart3 className="h-3.5 w-3.5" />
+              <span>ডেমো অ্যানালিটিক্স</span>
             </button>
-          </div>
+          )}
+          <Link to="/" className="xona-btn-secondary px-4 py-2 text-xs">
+            <ExternalLink className="h-3.5 w-3.5" />
+            <span>পাবলিক হোমপেজ দেখুন</span>
+          </Link>
         </div>
+      </div>
 
-        {/* Progress Bar */}
-        <div className="h-2 w-full rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10 overflow-hidden">
-          <div
-            className="h-full rounded-full bg-gradient-to-r from-[#0E6B5C] to-[#E9A426] transition-all duration-300"
-            style={{ width: `${checklistPercent}%` }}
-          />
-        </div>
-
-        {workerProbeState.status !== 'idle' && (
-          <div
-            role="status"
-            className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold flex items-center gap-2 ${
-              workerProbeState.status === 'ok'
-                ? 'border-[#2FBF71]/40 bg-[#2FBF71]/10 text-[#177442] dark:text-[#7CE8AB]'
-                : workerProbeState.status === 'error'
-                  ? 'border-[#E4572E]/40 bg-[#E4572E]/10 text-[#B53714] dark:text-[#FFB09A]'
-                  : 'border-[#0E6B5C]/25 bg-[#0E6B5C]/6 text-[#274640] dark:text-[#B9CFC9]'
-            }`}
-          >
-            {workerProbeState.status === 'ok' ? (
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-            ) : workerProbeState.status === 'error' ? (
-              <AlertTriangle className="h-4 w-4 shrink-0" />
-            ) : (
-              <Loader2 className="h-4 w-4 animate-spin shrink-0" />
-            )}
-            <span>{workerProbeState.message}</span>
+      {/* PUBLIC LIVE DEMO ONE-CLICK CONTROL STUDIO */}
+      <section className="rounded-3xl border border-[#0E6B5C]/25 dark:border-[#E9A426]/30 bg-gradient-to-br from-[#0E6B5C]/10 via-transparent to-[#E9A426]/8 dark:from-[#0A2E27] dark:to-[#06231E] p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="inline-flex items-center gap-2 text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+              <Sparkles className="h-4 w-4" />
+              <span>পাবলিক লাইভ ডেমো ইঞ্জিন (আলাদা Xona Demo টেন্যান্ট)</span>
+            </div>
+            <h2 className="font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              {demoAvailability.available
+                ? 'পাবলিক লাইভ ডেমো সক্রিয় আছে'
+                : demoAvailability.statusLabelBn}
+            </h2>
+            <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] max-w-2xl">
+              এটি সম্পূর্ণ আলাদা <span className="font-mono font-semibold">{DEMO_TENANT_ID}</span> টেন্যান্টে চলে (কখনো কোনো মার্চেন্ট বা Xona Test Shop ব্যালান্স স্পর্শ করে না)। স্টাফ হ্যান্ডঅফ বন্ধ থাকে, প্রতি কল সর্বোচ্চ {formatBnNumber(draft.demoCapMinutes)} মিনিট, গোপনীয়তা সম্মতি বাধ্যতামূলক এবং বাজেট/দৈনিক সীমা শেষ হলে অটো-বন্ধ হয়।
+            </p>
           </div>
-        )}
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          {launchChecklistItems.map((item) => (
-            <div
-              key={item.id}
-              className={`rounded-2xl border p-3.5 flex flex-col justify-between gap-2.5 ${
-                item.ok
-                  ? 'border-[#2FBF71]/30 bg-[#2FBF71]/[0.06] dark:bg-[#2FBF71]/10'
-                  : 'border-[#E9A426]/35 bg-[#E9A426]/[0.06] dark:bg-[#E9A426]/10'
-              }`}
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              disabled={seedingDemo}
+              onClick={() => void handleEnableAndSeedPublicDemo()}
+              className="xona-btn-primary px-5 py-2.5 text-xs sm:text-sm cursor-pointer disabled:opacity-50"
             >
-              <div className="flex items-start gap-2.5">
-                {item.ok ? (
-                  <CheckCircle2 className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" strokeWidth={2.2} />
-                ) : (
-                  <AlertTriangle className="h-4 w-4 text-[#C68112] dark:text-[#E9A426] shrink-0 mt-0.5" strokeWidth={2.2} />
-                )}
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                    {item.label}
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-[#355952] dark:text-[#B9CFC9] break-words">
-                    {item.detail}
-                  </p>
-                </div>
-              </div>
+              {seedingDemo ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Power className="h-4 w-4" />
+              )}
+              <span>
+                {demoTenantRecord ? 'পাবলিক ডেমো চালু ও রি-সিঙ্ক করুন' : '১-ক্লিকে পাবলিক ডেমো চালু করুন'}
+              </span>
+            </button>
 
-              {item.actionLabel && item.targetTab && onNavigateTab && (
+            {draft.demoEnabled ? (
+              <button
+                type="button"
+                disabled={savingSection === 'demo_hero'}
+                onClick={() => void handleToggleDemoEnabled(false)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#E4572E]/40 bg-[#E4572E]/10 px-4 py-2.5 text-xs font-semibold text-[#B53714] dark:text-[#FFB09A] hover:bg-[#E4572E]/20 cursor-pointer"
+              >
+                <PowerOff className="h-3.5 w-3.5" />
+                <span>ডেমো বন্ধ করুন</span>
+              </button>
+            ) : (
+              draft.demoWidgetKey && (
                 <button
                   type="button"
-                  onClick={() => onNavigateTab(item.targetTab!)}
-                  className="self-start inline-flex items-center gap-1 rounded-lg border border-[#0E6B5C]/25 dark:border-[#E9A426]/35 px-2.5 py-1 text-[11px] font-bold text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/10 cursor-pointer"
+                  disabled={savingSection === 'demo_hero'}
+                  onClick={() => void handleToggleDemoEnabled(true)}
+                  className="xona-btn-secondary px-4 py-2.5 text-xs cursor-pointer"
                 >
-                  <span>{item.actionLabel}</span>
-                  <ArrowUpRight className="h-3 w-3" />
+                  <Power className="h-3.5 w-3.5 text-[#2FBF71]" />
+                  <span>আবার চালু করুন</span>
                 </button>
-              )}
+              )
+            )}
+          </div>
+        </div>
+
+        {renderSectionFeedback('demo_seed')}
+
+        {/* Live Budget & Daily Cap Meters */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/70 dark:bg-[#06231E]/70 p-4 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-[#355952] dark:text-[#B9CFC9]">মোট ডেমো বাজেট</span>
+              <span className="font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+                {formatBnNumber(Number(demoAvailability.budgetUsedMinutes.toFixed(1)))} / {formatBnNumber(demoAvailability.budgetTotalMinutes)} মি.
+              </span>
             </div>
+            <div className="h-2 rounded-full bg-[#0E6B5C]/15 dark:bg-[#FAF6F0]/10 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  budgetPercent >= 90 ? 'bg-[#E4572E]' : 'bg-[#0E6B5C] dark:bg-[#2FBF71]'
+                }`}
+                style={{ width: `${budgetPercent}%` }}
+              />
+            </div>
+            <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+              বাকি আছে: {formatBnNumber(Number(demoAvailability.budgetRemainingMinutes.toFixed(1)))} মিনিট
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/70 dark:bg-[#06231E]/70 p-4 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-[#355952] dark:text-[#B9CFC9]">আজকের দৈনিক সীমা</span>
+              <span className="font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+                {formatBnNumber(Number(demoAvailability.dailyUsedMinutes.toFixed(1)))} / {formatBnNumber(demoAvailability.dailyCapMinutes)} মি.
+              </span>
+            </div>
+            <div className="h-2 rounded-full bg-[#0E6B5C]/15 dark:bg-[#FAF6F0]/10 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  dailyPercent >= 90 ? 'bg-[#E4572E]' : 'bg-[#E9A426]'
+                }`}
+                style={{ width: `${dailyPercent}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+              <span className="xona-digits">আজ কল: {formatBnNumber(demoUsage?.todayDateKey === getDhakaDateKey() ? demoUsage?.todayCalls || 0 : 0)}টি</span>
+              <button
+                type="button"
+                disabled={resettingTodayCap}
+                onClick={() => void handleResetTodayDemoQuota()}
+                className="font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+              >
+                {resettingTodayCap ? 'রিসেট হচ্ছে...' : 'দৈনিক কাউন্টার রিসেট'}
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/70 dark:bg-[#06231E]/70 p-4 space-y-1.5">
+            <p className="text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
+              ডেমো টেন্যান্ট ও উইজেট কী
+            </p>
+            <p className="font-mono text-xs font-bold text-[#06231E] dark:text-[#FAF6F0] break-all">
+              {draft.demoTenantId || DEMO_TENANT_ID} · {draft.demoWidgetKey || DEMO_WIDGET_KEY}
+            </p>
+            <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+              প্রতি ভিজিটর: {formatBnNumber(draft.demoMaxCallsPerVisitorPerDay)} কল/দিন · প্রতি কল: {formatBnNumber(draft.demoCapMinutes)} মি.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* SINGLE CANONICAL PLATFORM LAUNCH READINESS CHECKLIST */}
+      <section className="xona-glass p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Rocket className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={1.8} />
+            <div>
+              <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                প্ল্যাটফর্ম লঞ্চ চেকলিস্ট (একক উৎস)
+              </h2>
+              <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                প্রস্তুতি: {formatBnNumber(readinessChecks.done)}/{formatBnNumber(readinessChecks.total)} সম্পন্ন
+              </p>
+            </div>
+          </div>
+          <span
+            className={`text-xs font-semibold ${
+              readinessChecks.done === readinessChecks.total
+                ? 'text-[#2FBF71]'
+                : 'text-[#E9A426]'
+            }`}
+          >
+            {readinessChecks.done === readinessChecks.total
+              ? 'সম্পূর্ণ প্রস্তুত'
+              : 'কয়েকটি ধাপ বাকি'}
+          </span>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          {readinessChecks.items.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onNavigateTab?.(item.actionTab)}
+              className={`text-left rounded-2xl border px-3.5 py-3 flex items-start gap-2.5 transition-colors cursor-pointer ${
+                item.ok
+                  ? 'border-[#2FBF71]/30 bg-[#2FBF71]/8'
+                  : 'border-[#E9A426]/35 bg-[#E9A426]/8 hover:border-[#E9A426]'
+              }`}
+            >
+              {item.ok ? (
+                <CheckCircle2 className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" strokeWidth={2} />
+              ) : (
+                <AlertTriangle className="h-4 w-4 text-[#E9A426] shrink-0 mt-0.5" strokeWidth={2} />
+              )}
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  {item.label}
+                </p>
+                <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] truncate mt-0.5">
+                  {item.hint}
+                </p>
+              </div>
+            </button>
           ))}
         </div>
       </section>
 
-      {/* 1. HERO COPY + LIVE DEMO AGENT + SIGNUP TRIAL MINUTES */}
-      <section className="xona-glass p-6 space-y-5">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#0E6B5C]/35 dark:text-[#E9A426]">
-            <PhoneCall className="h-5 w-5" strokeWidth={1.8} />
-          </div>
-          <div>
+      {/* SECTION 1: HERO COPY, DEMO CAPS & TRIAL MINUTES (INDEPENDENT SAVE) */}
+      <section className="xona-glass p-5 sm:p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 pb-3">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={1.8} />
             <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              হিরো বার্তা, লাইভ ডেমো ও ফ্রি ট্রায়াল
+              ১. হিরো লেখা, ডেমো বাজেট ও ট্রায়াল মিনিট
             </h2>
-            <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-              ল্যান্ডিং পেজের হিরো লেখা, পাবলিক ডেমো এজেন্টের উইজেট Key ও সাইনআপ ট্রায়াল মিনিট নির্ধারণ করুন।
-            </p>
           </div>
+          <button
+            type="button"
+            disabled={savingSection === 'demo_hero'}
+            onClick={() => void handleSaveSection('demo_hero')}
+            className="xona-btn-primary px-4 py-2 text-xs cursor-pointer disabled:opacity-50"
+          >
+            {savingSection === 'demo_hero' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Save className="h-3.5 w-3.5" />
+            )}
+            <span>এই সেকশন সংরক্ষণ করুন</span>
+          </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {renderSectionFeedback('demo_hero')}
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5">
+            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
               হিরো শিরোনাম
             </label>
             <input
@@ -409,8 +749,8 @@ export function AdminLaunchControlsView({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5">
-              প্রধান বাটনের লেখা (CTA)
+            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+              লাইভ ডেমো বাটনের লেখা (ডেমো চালু থাকলে)
             </label>
             <input
               type="text"
@@ -421,9 +761,9 @@ export function AdminLaunchControlsView({
             />
           </div>
 
-          <div className="md:col-span-2">
-            <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5">
-              হিরো সাবটাইটেল
+          <div className="lg:col-span-2">
+            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+              হিরো সাব-টাইটেল
             </label>
             <textarea
               rows={2}
@@ -435,109 +775,200 @@ export function AdminLaunchControlsView({
           </div>
         </div>
 
-        <div className="pt-4 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5 pt-2 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/8">
           <div>
-            <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5">
-              ডেমো টেন্যান্ট নির্বাচন করুন
+            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+              ট্রায়াল মিনিট (০–৬০)
             </label>
-            <select
-              value={draft.demoTenantId}
-              onChange={(e) => handleSelectDemoTenant(e.target.value)}
-              className="xona-input text-sm"
-            >
-              <option value="">ডেমো এজেন্ট বন্ধ (শীঘ্রই দেখাবে)</option>
-              {demoCapableTenants.map((t) => (
-                <option key={t.tenantId} value={t.tenantId}>
-                  {t.businessName} ({formatBnNumber(t.minutesBalance)} মিনিট)
-                </option>
-              ))}
-            </select>
+            <input
+              type="number"
+              min={0}
+              max={60}
+              value={draft.trialMinutes}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  trialMinutes: Math.max(0, Math.min(60, Math.round(Number(e.target.value) || 0))),
+                }))
+              }
+              className="xona-input text-sm xona-digits"
+            />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5">
-              ডেমো উইজেট Key
+            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+              ডেমো কল সীমা (মিনিট)
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={15}
+              value={draft.demoCapMinutes}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  demoCapMinutes: Math.max(1, Math.min(15, Math.round(Number(e.target.value) || 2))),
+                }))
+              }
+              className="xona-input text-sm xona-digits"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+              মোট ডেমো বাজেট (মি.)
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={100000}
+              value={draft.demoBudgetMinutes}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  demoBudgetMinutes: Math.max(
+                    1,
+                    Math.min(100000, Math.round(Number(e.target.value) || 100)),
+                  ),
+                }))
+              }
+              className="xona-input text-sm xona-digits"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+              দৈনিক ডেমো সীমা (মি.)
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={10000}
+              value={draft.demoDailyCapMinutes}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  demoDailyCapMinutes: Math.max(
+                    1,
+                    Math.min(10000, Math.round(Number(e.target.value) || 30)),
+                  ),
+                }))
+              }
+              className="xona-input text-sm xona-digits"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+              ভিজিটর/দিন কল সীমা
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={20}
+              value={draft.demoMaxCallsPerVisitorPerDay}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  demoMaxCallsPerVisitorPerDay: Math.max(
+                    1,
+                    Math.min(20, Math.round(Number(e.target.value) || 3)),
+                  ),
+                }))
+              }
+              className="xona-input text-sm xona-digits"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div>
+            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+              ডেমো টেন্যান্ট আইডি (পৃথক ডেমো টেন্যান্ট)
+            </label>
+            <input
+              type="text"
+              value={draft.demoTenantId}
+              onChange={(e) => setDraft((prev) => ({ ...prev, demoTenantId: e.target.value.trim() }))}
+              placeholder={DEMO_TENANT_ID}
+              className="xona-input text-sm font-mono"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+              ডেমো উইজেট কী
             </label>
             <input
               type="text"
               value={draft.demoWidgetKey}
-              onChange={(e) => setDraft((prev) => ({ ...prev, demoWidgetKey: e.target.value }))}
-              placeholder="উইজেট Key"
-              className="xona-input font-mono text-sm"
+              onChange={(e) =>
+                setDraft((prev) => ({ ...prev, demoWidgetKey: e.target.value.trim() }))
+              }
+              placeholder={DEMO_WIDGET_KEY}
+              className="xona-input text-sm font-mono"
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5">
-                ডেমো সীমা (মিনিট)
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={15}
-                value={draft.demoCapMinutes}
-                onChange={(e) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    demoCapMinutes: Math.max(1, Math.min(15, Number(e.target.value) || 2)),
-                  }))
-                }
-                className="xona-input xona-digits text-sm"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5">
-                সাইনআপ ট্রায়াল (মিনিট)
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={60}
-                value={draft.trialMinutes}
-                onChange={(e) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    trialMinutes: Math.max(0, Math.min(60, Number(e.target.value) || 0)),
-                  }))
-                }
-                className="xona-input xona-digits text-sm"
-              />
-            </div>
+          <div>
+            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+              অনুমোদিত ডেমো অরিজিন (প্রতি লাইনে ১টি HTTPS URL)
+            </label>
+            <textarea
+              rows={2}
+              value={originsText}
+              onChange={(e) => setOriginsText(e.target.value)}
+              placeholder="https://xonacall.web.app"
+              className="xona-input text-xs font-mono"
+            />
           </div>
         </div>
       </section>
 
-      {/* 2. ANNOUNCEMENT BANNER & MAINTENANCE MODE WITH LIVE PREVIEW */}
-      <section className="xona-glass p-6 space-y-5">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#E9A426]/16 text-[#9B660A] dark:text-[#E9A426]">
-            <Megaphone className="h-5 w-5" strokeWidth={1.8} />
-          </div>
-          <div>
+      {/* SECTION 2: ANNOUNCEMENT & MAINTENANCE MODE (INDEPENDENT SAVE) */}
+      <section className="xona-glass p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 pb-3">
+          <div className="flex items-center gap-2">
+            <Megaphone className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={1.8} />
             <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              ঘোষণা ব্যানার ও রক্ষণাবেক্ষণ মোড
+              ২. ঘোষণা ব্যানার ও রক্ষণাবেক্ষণ মোড
             </h2>
-            <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-              পাবলিক ওয়েবসাইটে প্রদর্শিত ব্যানার ও রক্ষণাবেক্ষণ বিজ্ঞপ্তি লাইভ প্রিভিউ দেখে নিয়ন্ত্রণ করুন।
-            </p>
           </div>
+          <button
+            type="button"
+            disabled={savingSection === 'announcement_maintenance'}
+            onClick={() => void handleSaveSection('announcement_maintenance')}
+            className="xona-btn-primary px-4 py-2 text-xs cursor-pointer disabled:opacity-50"
+          >
+            {savingSection === 'announcement_maintenance' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Save className="h-3.5 w-3.5" />
+            )}
+            <span>এই সেকশন সংরক্ষণ করুন</span>
+          </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-4 space-y-3">
+        {renderSectionFeedback('announcement_maintenance')}
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 p-4 space-y-3">
             <label className="flex items-center justify-between gap-3 cursor-pointer">
-              <span className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                হোমপেজে ঘোষণা ব্যানার দেখান
-              </span>
+              <div>
+                <p className="text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                  পাবলিক ঘোষণা ব্যানার
+                </p>
+                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                  হোমপেজের একদম উপরে জরুরি বার্তা বা অফার দেখান
+                </p>
+              </div>
               <input
                 type="checkbox"
                 checked={draft.announcementActive}
                 onChange={(e) =>
                   setDraft((prev) => ({ ...prev, announcementActive: e.target.checked }))
                 }
-                className="h-4 w-4 accent-[#0E6B5C] cursor-pointer"
+                className="h-5 w-5 accent-[#0E6B5C] cursor-pointer"
               />
             </label>
             <input
@@ -547,33 +978,29 @@ export function AdminLaunchControlsView({
               onChange={(e) =>
                 setDraft((prev) => ({ ...prev, announcementText: e.target.value }))
               }
-              placeholder="যেমন: নতুন ব্যবসার জন্য শুরুতেই ফ্রি টেস্ট কল চালু হয়েছে"
+              placeholder="যেমন: নতুন ব্যবসায়ীদের জন্য ৫ মিনিট ফ্রি ট্রায়াল চালু আছে!"
               className="xona-input text-sm"
             />
-
-            <div className="rounded-xl border border-[#0E6B5C]/15 bg-[#06231E] px-3.5 py-2.5 text-xs text-[#FAF6F0]">
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-[#E9A426] mb-1">
-                লাইভ প্রিভিউ ({draft.announcementActive ? 'সক্রিয়' : 'বন্ধ'})
-              </p>
-              <p className={draft.announcementActive ? 'font-medium' : 'opacity-50 italic'}>
-                {draft.announcementText.trim() || 'কোনো ঘোষণা লেখা হয়নি'}
-              </p>
-            </div>
           </div>
 
-          <div className="rounded-2xl border border-[#E4572E]/25 p-4 space-y-3">
+          <div className="rounded-2xl border border-[#E9A426]/30 bg-[#E9A426]/6 p-4 space-y-3">
             <label className="flex items-center justify-between gap-3 cursor-pointer">
-              <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                <Wrench className="h-4 w-4 text-[#E4572E]" strokeWidth={1.9} />
-                <span>মেইনটেন্যান্স মোড চালু করুন</span>
-              </span>
+              <div>
+                <p className="text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0] inline-flex items-center gap-1.5">
+                  <Wrench className="h-4 w-4 text-[#E9A426]" strokeWidth={1.8} />
+                  <span>রক্ষণাবেক্ষণ মোড (Maintenance)</span>
+                </p>
+                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                  চালু করলে পাবলিক হোমপেজে রক্ষণাবেক্ষণ বার্তা দেখাবে (অ্যাডমিন খোলা থাকবে)
+                </p>
+              </div>
               <input
                 type="checkbox"
                 checked={draft.maintenanceMode}
                 onChange={(e) =>
                   setDraft((prev) => ({ ...prev, maintenanceMode: e.target.checked }))
                 }
-                className="h-4 w-4 accent-[#E4572E] cursor-pointer"
+                className="h-5 w-5 accent-[#E9A426] cursor-pointer"
               />
             </label>
             <input
@@ -583,82 +1010,81 @@ export function AdminLaunchControlsView({
               onChange={(e) =>
                 setDraft((prev) => ({ ...prev, maintenanceText: e.target.value }))
               }
-              placeholder="রক্ষণাবেক্ষণ বার্তা..."
               className="xona-input text-sm"
             />
-
-            <div
-              className={`rounded-xl border px-3.5 py-2.5 text-xs ${
-                draft.maintenanceMode
-                  ? 'border-[#E4572E]/45 bg-[#E4572E]/12 text-[#B53714] dark:text-[#FFB09A]'
-                  : 'border-[#0E6B5C]/15 bg-[#0E6B5C]/5 text-[#4C7169] dark:text-[#B9CFC9]'
-              }`}
-            >
-              <p className="text-[10px] font-bold mb-1">
-                রক্ষণাবেক্ষণ বার্তা প্রিভিউ ({draft.maintenanceMode ? 'চালু — পাবলিক সাইটে দেখাবে' : 'নিষ্ক্রিয়'})
-              </p>
-              <p className={draft.maintenanceMode ? 'font-medium' : 'opacity-65 italic'}>
-                {draft.maintenanceText.trim() || 'সিস্টেম রক্ষণাবেক্ষণের কাজ চলছে। অল্প সময়ের মধ্যেই ফিরে আসছি।'}
-              </p>
-            </div>
           </div>
         </div>
       </section>
 
-      {/* 3. FAQ EDITOR */}
-      <section className="xona-glass p-6 space-y-4">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              সাধারণ জিজ্ঞাসা (FAQ)
+      {/* SECTION 3: FAQ MANAGER (INDEPENDENT SAVE) */}
+      <section className="xona-glass p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 pb-3">
+          <div className="flex items-center gap-2">
+            <HelpCircle className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={1.8} />
+            <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+              ৩. সাধারণ জিজ্ঞাসা — FAQ ({formatBnNumber(draft.faqs.length)}টি)
             </h2>
-            <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-              ল্যান্ডিং পেজে প্রদর্শিত প্রশ্ন ও উত্তর এখান থেকে সম্পাদনা করুন।
-            </p>
           </div>
-          <button
-            type="button"
-            onClick={handleAddFaq}
-            className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
-          >
-            <Plus className="h-3.5 w-3.5" strokeWidth={2} />
-            <span>নতুন প্রশ্ন যোগ করুন</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleAddFaq}
+              className="xona-btn-secondary px-3.5 py-2 text-xs cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>নতুন প্রশ্ন</span>
+            </button>
+            <button
+              type="button"
+              disabled={savingSection === 'faqs'}
+              onClick={() => void handleSaveSection('faqs')}
+              className="xona-btn-primary px-4 py-2 text-xs cursor-pointer disabled:opacity-50"
+            >
+              {savingSection === 'faqs' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
+              <span>FAQ সংরক্ষণ</span>
+            </button>
+          </div>
         </div>
 
+        {renderSectionFeedback('faqs')}
+
         <div className="space-y-3">
-          {draft.faqs.map((item, idx) => (
+          {draft.faqs.map((faq, idx) => (
             <div
-              key={item.id || idx}
-              className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-4 space-y-2.5"
+              key={faq.id}
+              className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 p-4 space-y-2.5"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426] xona-digits">
+                <span className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] xona-digits">
                   প্রশ্ন #{formatBnNumber(idx + 1)}
                 </span>
                 <button
                   type="button"
-                  onClick={() => handleDeleteFaq(idx)}
-                  aria-label="প্রশ্ন মুছুন"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[#4C7169] hover:text-[#E4572E] cursor-pointer"
+                  onClick={() => handleRemoveFaq(idx)}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#E4572E] hover:underline cursor-pointer"
                 >
-                  <Trash2 className="h-4 w-4" strokeWidth={1.8} />
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>মুছুন</span>
                 </button>
               </div>
               <input
                 type="text"
                 maxLength={240}
-                value={item.question}
-                onChange={(e) => handleUpdateFaq(idx, 'question', e.target.value)}
+                value={faq.question}
+                onChange={(e) => handleFaqChange(idx, 'question', e.target.value)}
                 placeholder="প্রশ্ন লিখুন..."
-                className="xona-input text-sm font-semibold"
+                className="xona-input text-sm font-medium"
               />
               <textarea
                 rows={2}
                 maxLength={1500}
-                value={item.answer}
-                onChange={(e) => handleUpdateFaq(idx, 'answer', e.target.value)}
-                placeholder="বিস্তারিত উত্তর লিখুন..."
+                value={faq.answer}
+                onChange={(e) => handleFaqChange(idx, 'answer', e.target.value)}
+                placeholder="স্পষ্ট বাংলা উত্তর লিখুন..."
                 className="xona-input text-sm"
               />
             </div>
@@ -666,20 +1092,37 @@ export function AdminLaunchControlsView({
         </div>
       </section>
 
-      {/* 4. CONTACT DETAILS */}
-      <section className="xona-glass p-6 space-y-4">
-        <div>
-          <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            পাবলিক সাপোর্ট ও যোগাযোগের তথ্য
-          </h2>
-          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-            সেলস পেজের যোগাযোগ অংশ ও নীতিমালা পাতায় এই তথ্য দেখাবে।
-          </p>
+      {/* SECTION 4: CONTACT INFO (INDEPENDENT SAVE) */}
+      <section className="xona-glass p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 pb-3">
+          <div className="flex items-center gap-2">
+            <PhoneCall className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={1.8} />
+            <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              ৪. পাবলিক যোগাযোগের তথ্য
+            </h2>
+          </div>
+          <button
+            type="button"
+            disabled={savingSection === 'contact'}
+            onClick={() => void handleSaveSection('contact')}
+            className="xona-btn-primary px-4 py-2 text-xs cursor-pointer disabled:opacity-50"
+          >
+            {savingSection === 'contact' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Save className="h-3.5 w-3.5" />
+            )}
+            <span>যোগাযোগ সংরক্ষণ</span>
+          </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        {renderSectionFeedback('contact')}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           <div>
-            <label className="block text-xs font-semibold mb-1">সাপোর্ট ফোন</label>
+            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+              ফোন নাম্বার
+            </label>
             <input
               type="text"
               maxLength={40}
@@ -690,13 +1133,15 @@ export function AdminLaunchControlsView({
                   contact: { ...prev.contact, phone: e.target.value },
                 }))
               }
-              placeholder="01XXXXXXXXX"
-              className="xona-input font-mono text-sm"
+              placeholder="096XXXXXXXX বা 01XXXXXXXXX"
+              className="xona-input text-sm font-mono"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold mb-1">WhatsApp নাম্বার</label>
+            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+              হোয়াটসঅ্যাপ নাম্বার
+            </label>
             <input
               type="text"
               maxLength={40}
@@ -707,13 +1152,15 @@ export function AdminLaunchControlsView({
                   contact: { ...prev.contact, whatsapp: e.target.value },
                 }))
               }
-              placeholder="01XXXXXXXXX"
-              className="xona-input font-mono text-sm"
+              placeholder="8801XXXXXXXXX"
+              className="xona-input text-sm font-mono"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold mb-1">সাপোর্ট ইমেইল</label>
+            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+              সাপোর্ট ইমেইল
+            </label>
             <input
               type="email"
               maxLength={150}
@@ -725,12 +1172,33 @@ export function AdminLaunchControlsView({
                 }))
               }
               placeholder="support@yourdomain.com"
-              className="xona-input font-mono text-sm"
+              className="xona-input text-sm font-mono"
+            />
+          </div>
+
+          <div className="md:col-span-2">
+            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+              অফিসের ঠিকানা
+            </label>
+            <input
+              type="text"
+              maxLength={250}
+              value={draft.contact.address}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  contact: { ...prev.contact, address: e.target.value },
+                }))
+              }
+              placeholder="যেমন: বাড়ি ১২, রোড ৪, ধানমন্ডি, ঢাকা"
+              className="xona-input text-sm"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold mb-1">অফিস সময়</label>
+            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+              সাপোর্ট সময়
+            </label>
             <input
               type="text"
               maxLength={120}
@@ -744,74 +1212,150 @@ export function AdminLaunchControlsView({
               className="xona-input text-sm"
             />
           </div>
-
-          <div className="sm:col-span-2">
-            <label className="block text-xs font-semibold mb-1">অফিস ঠিকানা</label>
-            <input
-              type="text"
-              maxLength={250}
-              value={draft.contact.address}
-              onChange={(e) =>
-                setDraft((prev) => ({
-                  ...prev,
-                  contact: { ...prev.contact, address: e.target.value },
-                }))
-              }
-              placeholder="ঢাকা, বাংলাদেশ"
-              className="xona-input text-sm"
-            />
-          </div>
         </div>
       </section>
 
-      {/* 5. EDITABLE POLICY TEXTS */}
-      <section className="xona-glass p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+      {/* SECTION 5: LEGAL POLICIES (INDEPENDENT SAVE) */}
+      <section className="xona-glass p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 pb-3">
+          <div className="flex items-center gap-2">
             <FileText className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={1.8} />
             <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              গোপনীয়তা নীতি, শর্তাবলী ও রিফান্ড নীতি
+              ৫. নীতিমালা পেজ (/privacy · /terms · /refund)
             </h2>
           </div>
 
-          <div className="flex flex-wrap gap-2">
-            {[
-              { id: 'privacy' as const, label: 'গোপনীয়তা (/privacy)' },
-              { id: 'terms' as const, label: 'শর্তাবলী (/terms)' },
-              { id: 'refund' as const, label: 'রিফান্ড (/refund)' },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActivePolicyTab(tab.id)}
-                className={`rounded-full px-3.5 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
-                  activePolicyTab === tab.id
-                    ? 'bg-[#E9A426] text-[#06231E]'
-                    : 'border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/16 text-[#355952] dark:text-[#B9CFC9]'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-full border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/15 p-1">
+              {(
+                [
+                  { id: 'privacy', label: 'গোপনীয়তা' },
+                  { id: 'terms', label: 'শর্তাবলী' },
+                  { id: 'refund', label: 'রিফান্ড' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActivePolicyTab(tab.id)}
+                  className={`rounded-full px-3 py-1 text-xs font-semibold cursor-pointer transition-colors ${
+                    activePolicyTab === tab.id
+                      ? 'bg-[#0E6B5C] text-[#FAF6F0]'
+                      : 'text-[#355952] dark:text-[#B9CFC9]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              disabled={savingSection === 'policies'}
+              onClick={() => void handleSaveSection('policies')}
+              className="xona-btn-primary px-4 py-2 text-xs cursor-pointer disabled:opacity-50"
+            >
+              {savingSection === 'policies' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
+              <span>নীতিমালা সংরক্ষণ</span>
+            </button>
           </div>
         </div>
 
+        {renderSectionFeedback('policies')}
+
         <textarea
-          rows={10}
+          rows={8}
           maxLength={12000}
           value={draft.policies[activePolicyTab]}
           onChange={(e) =>
             setDraft((prev) => ({
               ...prev,
-              policies: {
-                ...prev.policies,
-                [activePolicyTab]: e.target.value,
-              },
+              policies: { ...prev.policies, [activePolicyTab]: e.target.value },
             }))
           }
           className="xona-input text-sm leading-relaxed"
         />
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+          <button
+            type="button"
+            onClick={() =>
+              setDraft((prev) => ({
+                ...prev,
+                policies: {
+                  ...prev.policies,
+                  [activePolicyTab]: DEFAULT_LAUNCH_SETTINGS.policies[activePolicyTab],
+                },
+              }))
+            }
+            className="font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+          >
+            ডিফল্ট বাংলা টেক্সট ফিরিয়ে আনুন
+          </button>
+
+          <Link
+            to={`/${activePolicyTab}`}
+            className="inline-flex items-center gap-1 font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline"
+          >
+            <span>/{activePolicyTab} পেজ দেখুন</span>
+            <ExternalLink className="h-3.5 w-3.5" />
+          </Link>
+        </div>
       </section>
-    </form>
+
+      {/* CHANGE HISTORY PANEL */}
+      <section className="xona-glass p-5 sm:p-6 space-y-4">
+        <div className="flex items-center justify-between gap-2 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 pb-3">
+          <div className="flex items-center gap-2">
+            <History className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={1.8} />
+            <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              লঞ্চ কন্ট্রোল পরিবর্তনের ইতিহাস
+            </h2>
+          </div>
+          <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+            সর্বশেষ {formatBnNumber(historyList.length)}টি পরিবর্তন
+          </span>
+        </div>
+
+        {loadingHistory ? (
+          <div className="py-6 flex items-center justify-center gap-2 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            <span>ইতিহাস লোড হচ্ছে...</span>
+          </div>
+        ) : historyList.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 p-5 text-center text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+            এখনো কোনো সেকশন পরিবর্তনের ইতিহাস তৈরি হয়নি। যেকোনো সেকশন সংরক্ষণ করলে এখানে সময় ও অ্যাডমিন ইমেইলসহ সংরক্ষিত হবে।
+          </div>
+        ) : (
+          <div className="divide-y divide-[#0E6B5C]/10 dark:divide-[#FAF6F0]/8 max-h-72 overflow-y-auto xona-scroll-clean">
+            {historyList.map((entry) => (
+              <div
+                key={entry.id}
+                className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+                      {entry.sectionLabel}
+                    </span>
+                    <span className="text-[#4C7169] dark:text-[#B9CFC9] font-mono text-[11px]">
+                      {entry.actorEmail}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[#06231E] dark:text-[#FAF6F0]">{entry.summary}</p>
+                </div>
+                <div className="inline-flex items-center gap-1 text-[11px] text-[#4C7169] dark:text-[#B9CFC9] shrink-0 xona-digits">
+                  <Clock className="h-3 w-3" />
+                  <span>{formatBanglaDateTime(entry.createdAt)}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
   );
 }

@@ -16,6 +16,7 @@ import {
   Radio,
   RefreshCw,
   RotateCcw,
+  Search,
   Sparkles,
   User,
   UserCheck,
@@ -176,6 +177,10 @@ export function TenantLiveCallTab({
   const [recentCallPhones, setRecentCallPhones] = useState<string[]>([]);
   const [recentCallRecords, setRecentCallRecords] = useState<TenantCallRecord[]>([]);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [liveSecTick, setLiveSecTick] = useState(() => Date.now());
+  const [callbackSearch, setCallbackSearch] = useState('');
+  const [callbackAssigneeFilter, setCallbackAssigneeFilter] = useState<string>('all');
+  const [callbackSlaFilter, setCallbackSlaFilter] = useState<'all' | 'overdue' | 'ageing' | 'fresh'>('all');
   const [localPrefill, setLocalPrefill] = useState<{
     phone: string;
     name?: string | null;
@@ -204,11 +209,27 @@ export function TenantLiveCallTab({
     };
   }, [tenantId, testCallerPhone]);
 
-  // Keep office-hours evaluation updated every 60s
+  // Keep office-hours evaluation updated every 60s + 1s ticker when live concurrent calls exist
   useEffect(() => {
     const id = window.setInterval(() => setNowTick(Date.now()), 60_000);
     return () => window.clearInterval(id);
   }, []);
+
+  const liveConcurrentCalls = useMemo(
+    () =>
+      incomingCalls.filter((c) => c.status === 'ringing' || c.status === 'answered'),
+    [incomingCalls],
+  );
+  const queuedRingingCalls = useMemo(
+    () => liveConcurrentCalls.filter((c) => c.status === 'ringing'),
+    [liveConcurrentCalls],
+  );
+
+  useEffect(() => {
+    if (liveConcurrentCalls.length === 0) return;
+    const id = window.setInterval(() => setLiveSecTick(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [liveConcurrentCalls.length]);
 
   const officeStatus = useMemo(
     () => evaluateOfficeHours(tenant?.officeHours, new Date(nowTick)),
@@ -434,6 +455,38 @@ export function TenantLiveCallTab({
     [staffList],
   );
 
+  const filteredCallbacks = useMemo(() => {
+    const q = callbackSearch.trim().toLowerCase();
+    return sortedCallbacks.filter((t) => {
+      if (callbackAssigneeFilter === 'unassigned' && t.assignedToUid) return false;
+      if (
+        callbackAssigneeFilter !== 'all' &&
+        callbackAssigneeFilter !== 'unassigned' &&
+        t.assignedToUid !== callbackAssigneeFilter
+      ) {
+        return false;
+      }
+      if (callbackSlaFilter !== 'all') {
+        if (t.status !== 'pending') return false;
+        const meta = computeCallbackAgeMeta(t.createdAt, nowTick);
+        if (meta.level !== callbackSlaFilter) return false;
+      }
+      if (q) {
+        const hay = `${t.customerName ?? ''} ${t.customerPhone ?? ''} ${t.reason ?? ''} ${t.summary ?? ''} ${t.assignedToName ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [sortedCallbacks, callbackSearch, callbackAssigneeFilter, callbackSlaFilter, nowTick]);
+
+  const overdueSlaCount = useMemo(
+    () =>
+      sortedCallbacks.filter(
+        (t) => t.status === 'pending' && computeCallbackAgeMeta(t.createdAt, nowTick).level === 'overdue',
+      ).length,
+    [sortedCallbacks, nowTick],
+  );
+
   const handleAssignCallbackTicket = async (
     ticket: CallbackTicketRecord,
     targetUid: string,
@@ -559,7 +612,7 @@ export function TenantLiveCallTab({
   };
 
   return (
-    <div className="space-y-5 max-w-3xl mx-auto">
+    <div className="space-y-5 max-w-6xl mx-auto">
       {/* Top 4-Way Mode Switcher ("লাইভ" / "কলব্যাক" / "সুপারভাইজার" / "ডায়ালার") */}
       <div className="flex justify-center">
         <div
@@ -641,9 +694,96 @@ export function TenantLiveCallTab({
         </div>
       </div>
 
-      {/* TAB 1: LIVE TEST CALL STAGE */}
+      {/* TAB 1: LIVE CONCURRENT CALLS MONITOR + LIVE TEST CALL STAGE */}
       {subTab === 'live' && (
         <>
+          {/* Concurrent Live Calls, Queue & Transfer Monitor */}
+          <section className="xona-glass p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div>
+                <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                  লাইভ কল ও কিউ মনিটর
+                </p>
+                <h2 className="font-serif-bn text-base sm:text-lg font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+                  চলমান কল: {toBanglaNumber(liveConcurrentCalls.length)}টি · কিউতে অপেক্ষমাণ:{' '}
+                  {toBanglaNumber(queuedRingingCalls.length)}টি
+                </h2>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="rounded-lg border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 px-2.5 py-1 font-semibold text-[#355952] dark:text-[#B9CFC9] xona-digits">
+                  অনলাইন স্টাফ: {toBanglaNumber(staffList.filter((s) => s.active && s.availability === 'available').length)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => selectSubTab('supervisor')}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/35 px-3 py-1 font-semibold text-[#0E6B5C] dark:text-[#7CEAD0] hover:brightness-110 cursor-pointer"
+                >
+                  <Headphones className="h-3.5 w-3.5" />
+                  <span>সুপারভাইজার প্যানেল</span>
+                </button>
+              </div>
+            </div>
+
+            {liveConcurrentCalls.length === 0 ? (
+              <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] pt-1">
+                এই মুহূর্তে কোনো লাইভ কল বা ট্রান্সফার কিউ চলমান নেই — নতুন কল এলে লাইভ অপেক্ষার সময় ও ট্রান্সফার অবস্থা এখানে সরাসরি দেখা যাবে।
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                {liveConcurrentCalls.map((call) => {
+                  const createdMs = parseDateValue(call.createdAt)?.getTime() ?? liveSecTick;
+                  const waitSec = Math.max(0, Math.floor((liveSecTick - createdMs) / 1000));
+                  const mins = Math.floor(waitSec / 60);
+                  const secs = waitSec % 60;
+                  const isRinging = call.status === 'ringing';
+
+                  return (
+                    <div
+                      key={call.id}
+                      className={`rounded-2xl border p-3.5 flex items-center justify-between gap-3 ${
+                        isRinging
+                          ? 'border-[#E9A426]/50 bg-[#E9A426]/10'
+                          : 'border-[#2FBF71]/40 bg-[#2FBF71]/10'
+                      }`}
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0] truncate">
+                            {call.customerName || call.customerPhone || 'কলার'}
+                          </span>
+                          <span
+                            className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                              isRinging
+                                ? 'bg-[#E9A426] text-[#06231E]'
+                                : 'bg-[#2FBF71] text-[#06231E]'
+                            }`}
+                          >
+                            {isRinging
+                              ? 'AI → স্টাফ ট্রান্সফার রিং'
+                              : `স্টাফ সংযুক্ত: ${call.answeredByName || 'স্টাফ'}`}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[#355952] dark:text-[#B9CFC9] truncate">
+                          {call.summary || call.reason || 'হ্যান্ডঅফ কল'}
+                        </p>
+                      </div>
+
+                      <div className="text-right shrink-0 space-y-1">
+                        <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+                          {toBanglaNumber(mins)}:{toBanglaNumber(secs.toString().padStart(2, '0'))}
+                        </p>
+                        <p className="text-[10px] text-[#4C7169] dark:text-[#B9CFC9]">
+                          {isRinging ? 'অপেক্ষার সময়' : 'চলমান'}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
           {!widgetKey ? (
             <section className="relative overflow-hidden rounded-[24px] bg-[#06231E] text-[#FAF6F0] border border-[#FAF6F0]/12 px-5 py-12 sm:px-10 sm:py-16">
               <div
@@ -868,28 +1008,73 @@ export function TenantLiveCallTab({
         </>
       )}
 
-      {/* TAB 2: CALLBACK TICKET BOARD (ageing indicator + staff assign + retry + dial) */}
+      {/* TAB 2: CALLBACK TICKET BOARD (ageing SLA + search + assignee filter + retry + dial) */}
       {subTab === 'callback' && (
         <section className="space-y-4">
           {sortedCallbacks.length > 0 && (
-            <div className="xona-glass px-4 py-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                  কলব্যাক টিকেট বোর্ড
-                </h2>
-                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                  অপেক্ষমাণ টিকেটের বয়স অনুযায়ী রঙ ও লেবেল দেখানো হয় — স্টাফ অ্যাসাইন, রিট্রাই ও সম্পন্ন করুন।
-                </p>
+            <div className="xona-glass px-4 py-4 sm:px-5 space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    কলব্যাক টিকেট বোর্ড
+                  </h2>
+                  <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                    অপেক্ষমাণ টিকেটের SLA বয়স অনুযায়ী অগ্রাধিকার দেখুন — স্টাফ অ্যাসাইন, রিট্রাই ও সম্পন্ন করুন।
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs font-semibold xona-digits">
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#E9A426]/16 text-[#8F5F09] dark:text-[#E9A426] px-2.5 py-1">
+                    <span>অপেক্ষমাণ: {toBanglaNumber(pendingCallbacksCount)}</span>
+                  </span>
+                  {overdueSlaCount > 0 && (
+                    <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#E4572E]/16 text-[#B53714] dark:text-[#FCA58B] px-2.5 py-1">
+                      <span>SLA অতিক্রান্ত: {toBanglaNumber(overdueSlaCount)}</span>
+                    </span>
+                  )}
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#2FBF71]/16 text-[#197B47] dark:text-[#7CE8AB] px-2.5 py-1">
+                    <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={2} />
+                    <span>সম্পন্ন: {toBanglaNumber(doneCallbacksCount)}</span>
+                  </span>
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold xona-digits">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E9A426]/16 text-[#8F5F09] dark:text-[#E9A426] px-3 py-1">
-                  <span className="h-2 w-2 rounded-full bg-[#E9A426]" />
-                  <span>অপেক্ষমাণ: {toBanglaNumber(pendingCallbacksCount)}</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#2FBF71]/16 text-[#197B47] dark:text-[#7CE8AB] px-3 py-1">
-                  <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={2} />
-                  <span>সম্পন্ন: {toBanglaNumber(doneCallbacksCount)}</span>
-                </span>
+
+              {/* Search + Assignee + SLA Filter Toolbar */}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pt-2 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
+                <div className="sm:col-span-5 relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#4C7169] dark:text-[#B9CFC9]" />
+                  <input
+                    type="search"
+                    value={callbackSearch}
+                    onChange={(e) => setCallbackSearch(e.target.value)}
+                    placeholder="নাম, মোবাইল বা কারণ খুঁজুন..."
+                    className="xona-input pl-9 py-2 text-xs"
+                  />
+                </div>
+                <select
+                  aria-label="দায়িত্বপ্রাপ্ত স্টাফ ফিল্টার"
+                  value={callbackAssigneeFilter}
+                  onChange={(e) => setCallbackAssigneeFilter(e.target.value)}
+                  className="sm:col-span-4 xona-input py-2 text-xs cursor-pointer"
+                >
+                  <option value="all">সব দায়িত্বপ্রাপ্ত</option>
+                  <option value="unassigned">অনির্ধারিত টিকেট</option>
+                  {activeStaffOptions.map((st) => (
+                    <option key={st.uid} value={st.uid}>
+                      স্টাফ: {st.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="SLA অবস্থা ফিল্টার"
+                  value={callbackSlaFilter}
+                  onChange={(e) => setCallbackSlaFilter(e.target.value as 'all' | 'overdue' | 'ageing' | 'fresh')}
+                  className="sm:col-span-3 xona-input py-2 text-xs cursor-pointer"
+                >
+                  <option value="all">সব SLA অবস্থা</option>
+                  <option value="overdue">SLA অতিক্রান্ত (&gt; ২ ঘণ্টা)</option>
+                  <option value="ageing">সতর্কতা (৩০ মি.–২ ঘ.)</option>
+                  <option value="fresh">নতুন (&lt; ৩০ মিনিট)</option>
+                </select>
               </div>
             </div>
           )}
@@ -930,9 +1115,26 @@ export function TenantLiveCallTab({
                 <span>লাইভ টেস্ট স্টেজে ফিরুন</span>
               </button>
             </div>
+          ) : filteredCallbacks.length === 0 ? (
+            <div className="xona-glass px-6 py-10 text-center space-y-2.5">
+              <p className="font-serif-bn text-base font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                এই ফিল্টারে কোনো কলব্যাক টিকেট মেলেনি
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setCallbackSearch('');
+                  setCallbackAssigneeFilter('all');
+                  setCallbackSlaFilter('all');
+                }}
+                className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+              >
+                ফিল্টার পরিষ্কার করুন
+              </button>
+            </div>
           ) : (
             <div className="space-y-3">
-              {sortedCallbacks.map((ticket) => {
+              {filteredCallbacks.map((ticket) => {
                 const key = `${ticket.sourceCollection ?? 'callbacks'}_${ticket.id}`;
                 const telHref = sanitizeTelHref(ticket.customerPhone);
                 const isDone =

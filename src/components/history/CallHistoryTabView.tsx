@@ -13,6 +13,7 @@ import {
   Loader2,
   Phone,
   PhoneCall,
+  Play,
   Radio,
   RotateCcw,
   Search,
@@ -20,6 +21,7 @@ import {
   User,
 } from 'lucide-react';
 import {
+  addDoc,
   collection,
   deleteDoc,
   doc,
@@ -27,6 +29,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  serverTimestamp,
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
@@ -70,6 +73,7 @@ interface CallHistoryTabViewProps {
 }
 
 type DateFilterId = 'today' | '7d' | '30d' | 'all';
+type ChannelFilterId = 'all' | 'widget' | '096' | 'sim' | 'campaign';
 type HistorySubView = 'history' | 'teach';
 
 const DATE_FILTER_OPTIONS: { id: DateFilterId; label: string }[] = [
@@ -77,6 +81,14 @@ const DATE_FILTER_OPTIONS: { id: DateFilterId; label: string }[] = [
   { id: '7d', label: 'গত ৭ দিন' },
   { id: '30d', label: 'গত ৩০ দিন' },
   { id: 'all', label: 'সব সময়' },
+];
+
+const CHANNEL_FILTER_OPTIONS: { id: ChannelFilterId; label: string }[] = [
+  { id: 'all', label: 'সব চ্যানেল' },
+  { id: 'widget', label: 'ওয়েব উইজেট' },
+  { id: '096', label: '০৯৬ লাইন' },
+  { id: 'sim', label: 'SIM গেটওয়ে' },
+  { id: 'campaign', label: 'ক্যাম্পেইন' },
 ];
 
 const OUTCOME_FILTER_OPTIONS: { id: CallOutcomeFilter; label: string }[] = [
@@ -87,6 +99,16 @@ const OUTCOME_FILTER_OPTIONS: { id: CallOutcomeFilter; label: string }[] = [
   { id: 'handoff', label: 'হ্যান্ডঅফ / কলব্যাক' },
   { id: 'completed', label: 'সম্পন্ন' },
 ];
+
+function matchChannelFilter(source: string | undefined, filter: ChannelFilterId): boolean {
+  if (filter === 'all') return true;
+  const s = (source || 'widget').toLowerCase();
+  if (filter === 'widget') return s === 'widget' || s === 'web' || s === 'demo';
+  if (filter === '096') return s.includes('sip') || s.includes('096') || s.includes('pstn');
+  if (filter === 'sim') return s.includes('sim');
+  if (filter === 'campaign') return s.includes('campaign');
+  return true;
+}
 
 const PAGE_SIZE = 50;
 
@@ -137,6 +159,7 @@ export function CallHistoryTabView({
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
   const [dateFilter, setDateFilter] = useState<DateFilterId>('all');
+  const [channelFilter, setChannelFilter] = useState<ChannelFilterId>('all');
   const [outcomeFilter, setOutcomeFilter] = useState<CallOutcomeFilter>('all');
   const [onlyUnanswered, setOnlyUnanswered] = useState(false);
 
@@ -326,6 +349,7 @@ export function CallHistoryTabView({
   const hasActiveFilters =
     searchQuery.trim().length > 0 ||
     dateFilter !== 'all' ||
+    channelFilter !== 'all' ||
     outcomeFilter !== 'all' ||
     onlyUnanswered;
 
@@ -343,6 +367,10 @@ export function CallHistoryTabView({
           ? call.unanswered.filter((item) => item.trim().length > 0).length
           : 0;
         if (count === 0) return false;
+      }
+
+      if (!matchChannelFilter(call.source, channelFilter)) {
+        return false;
       }
 
       if (outcomeFilter !== 'all' && classifyCallOutcome(call) !== outcomeFilter) {
@@ -370,7 +398,7 @@ export function CallHistoryTabView({
 
       return true;
     });
-  }, [calls, searchQuery, dateFilter, outcomeFilter, onlyUnanswered]);
+  }, [calls, searchQuery, dateFilter, channelFilter, outcomeFilter, onlyUnanswered]);
 
   // Aggregated unanswered questions across ALL loaded calls (for Teach Board + tab badge)
   const unansweredGroups = useMemo(
@@ -414,6 +442,7 @@ export function CallHistoryTabView({
   const clearFilters = () => {
     setSearchQuery('');
     setDateFilter('all');
+    setChannelFilter('all');
     setOutcomeFilter('all');
     setOnlyUnanswered(false);
   };
@@ -478,6 +507,65 @@ export function CallHistoryTabView({
       }
     } finally {
       setDismissingQuestion(null);
+    }
+  };
+
+  const handleBulkDismissQuestions = async (questions: string[]) => {
+    if (!tenantId || questions.length === 0) return;
+    setErrorBanner(null);
+    const targets = new Set(questions.map((q) => q.trim()).filter(Boolean));
+    try {
+      const matchingCalls = calls.filter(
+        (c) =>
+          Array.isArray(c.unanswered) &&
+          c.unanswered.some((q) => typeof q === 'string' && targets.has(q.trim())),
+      );
+      for (let i = 0; i < matchingCalls.length; i += 400) {
+        const chunk = matchingCalls.slice(i, i + 400);
+        const batch = writeBatch(db);
+        for (const call of chunk) {
+          const nextUnanswered = (call.unanswered ?? []).filter(
+            (q) => typeof q !== 'string' || !targets.has(q.trim()),
+          );
+          batch.update(doc(db, 'tenants', tenantId, 'calls', call.id), {
+            unanswered: nextUnanswered,
+          });
+        }
+        await batch.commit();
+      }
+      showToast(`${toBanglaNumber(targets.size)}টি প্রশ্ন একসাথে বাদ দেওয়া হয়েছে`);
+    } catch {
+      setErrorBanner('নির্বাচিত প্রশ্নগুলো বাদ দেওয়া যায়নি। পুনরায় চেষ্টা করুন।');
+    }
+  };
+
+  const handleBulkApproveDrafts = async (questions: string[], defaultAnswer: string) => {
+    if (!tenantId || questions.length === 0) return;
+    setErrorBanner(null);
+    const cleanAnswer =
+      defaultAnswer.trim() ||
+      'এই বিষয়ে বিস্তারিত জানতে অনুগ্রহ করে আমাদের সাপোর্ট টিমের সাথে কথা বলুন অথবা কলব্যাক অনুরোধ করুন।';
+    try {
+      const nowSort = Date.now();
+      for (let i = 0; i < questions.length; i += 1) {
+        const qText = questions[i].trim().slice(0, 220);
+        if (!qText) continue;
+        await addDoc(collection(db, 'tenants', tenantId, 'knowledgeItems'), {
+          tenantId,
+          type: 'faq',
+          category: 'other',
+          title: qText,
+          body: cleanAnswer.slice(0, 4000),
+          active: true,
+          sortOrder: nowSort + i,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await handleBulkDismissQuestions(questions);
+      showToast(`${toBanglaNumber(questions.length)}টি প্রশ্ন জ্ঞানভাণ্ডারে যুক্ত হয়েছে`);
+    } catch {
+      setErrorBanner('সব প্রশ্ন একসাথে সংরক্ষণ করা যায়নি। পুনরায় চেষ্টা করুন।');
     }
   };
 
@@ -701,6 +789,8 @@ export function CallHistoryTabView({
           dismissingQuestion={dismissingQuestion}
           onTeach={(q) => setTeachQuestion(q)}
           onDismiss={handleDismissQuestion}
+          onBulkDismiss={handleBulkDismissQuestions}
+          onBulkApprove={handleBulkApproveDrafts}
           onInspectCall={(callId) => {
             setSelectedCallId(callId);
             selectSubView('history');
@@ -745,26 +835,41 @@ export function CallHistoryTabView({
               </button>
             </div>
 
-            {/* Outcome Filter Chips */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-              {OUTCOME_FILTER_OPTIONS.map((opt) => {
-                const active = outcomeFilter === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setOutcomeFilter(opt.id)}
-                    className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                      active
-                        ? 'bg-[#E9A426] text-[#06231E]'
-                        : 'border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9] hover:border-[#E9A426]/55'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
+            {/* Outcome & Channel Filter Rows */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {OUTCOME_FILTER_OPTIONS.map((opt) => {
+                  const active = outcomeFilter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setOutcomeFilter(opt.id)}
+                      className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                        active
+                          ? 'bg-[#E9A426] text-[#06231E]'
+                          : 'border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9] hover:border-[#E9A426]/55'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <select
+                aria-label="চ্যানেল ফিল্টার"
+                value={channelFilter}
+                onChange={(e) => setChannelFilter(e.target.value as ChannelFilterId)}
+                className="rounded-xl border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/16 bg-[#FAF6F0] dark:bg-[#06231E] px-3 py-1.5 text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0] focus:outline-none focus:border-[#E9A426] cursor-pointer"
+              >
+                {CHANNEL_FILTER_OPTIONS.map((ch) => (
+                  <option key={ch.id} value={ch.id}>
+                    {ch.label}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/8">
@@ -937,6 +1042,12 @@ export function CallHistoryTabView({
                                     <span className="inline-flex items-center gap-1 rounded-full bg-[#E9A426]/18 text-[#9A650B] dark:text-[#E9A426] px-2.5 py-0.5 font-bold xona-digits">
                                       <HelpCircle className="h-3 w-3" strokeWidth={2} />
                                       <span>{toBanglaNumber(unansweredCount)}টি উত্তর বাকি</span>
+                                    </span>
+                                  )}
+                                  {call.recordingUrl && (
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-[#0E6B5C]/14 dark:bg-[#2FBF71]/18 text-[#0E6B5C] dark:text-[#7CEAD0] px-2.5 py-0.5 font-semibold">
+                                      <Play className="h-2.5 w-2.5 fill-current" />
+                                      <span>রেকর্ডিং</span>
                                     </span>
                                   )}
                                 </div>

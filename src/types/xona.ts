@@ -198,9 +198,14 @@ export interface LaunchSettings {
   heroTitle: string;
   heroSubtitle: string;
   heroCtaLabel: string;
+  demoEnabled: boolean;
   demoCapMinutes: number;
   demoTenantId: string;
   demoWidgetKey: string;
+  demoBudgetMinutes: number;
+  demoDailyCapMinutes: number;
+  demoMaxCallsPerVisitorPerDay: number;
+  demoAllowedOrigins: string[];
   trialMinutes: number;
   announcementActive: boolean;
   announcementText: string;
@@ -210,6 +215,118 @@ export interface LaunchSettings {
   contact: LaunchContactInfo;
   policies: LaunchPolicyContent;
   updatedAt?: Timestamp | null;
+}
+
+export interface DemoUsageSnapshot {
+  totalCalls: number;
+  totalMinutesUsed: number;
+  todayCalls: number;
+  todayMinutesUsed: number;
+  todayDateKey: string;
+  updatedAt?: Timestamp | null;
+}
+
+export type LaunchSectionKey =
+  | 'demo_hero'
+  | 'announcement_maintenance'
+  | 'faqs'
+  | 'contact'
+  | 'policies';
+
+export interface LaunchHistoryRecord {
+  id: string;
+  section: LaunchSectionKey;
+  sectionLabel: string;
+  summary: string;
+  actorUid: string;
+  actorEmail: string;
+  createdAt?: Timestamp | null;
+}
+
+export type AdminAuditCategory =
+  | 'tenant'
+  | 'impersonation'
+  | 'billing'
+  | 'plans'
+  | 'launch'
+  | 'demo'
+  | 'security'
+  | 'incident'
+  | 'ticket'
+  | 'settings';
+
+export interface AdminAuditLogRecord {
+  id: string;
+  action: string;
+  category: AdminAuditCategory;
+  targetType: string;
+  targetId: string;
+  targetLabel: string;
+  details: string;
+  actorUid: string;
+  actorEmail: string;
+  createdAt?: Timestamp | null;
+}
+
+export type SystemIncidentStatus = 'investigating' | 'identified' | 'monitoring' | 'resolved';
+export type SystemIncidentSeverity = 'minor' | 'major' | 'critical';
+
+export interface SystemIncidentRecord {
+  id: string;
+  title: string;
+  component: 'worker' | 'firestore' | 'billing' | 'widget' | 'telephony' | 'platform';
+  severity: SystemIncidentSeverity;
+  status: SystemIncidentStatus;
+  details: string;
+  resolutionNote?: string | null;
+  actorEmail: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+  resolvedAt?: Timestamp | null;
+}
+
+export type SupportTicketStatus = 'open' | 'in_progress' | 'resolved';
+export type SupportTicketPriority = 'low' | 'normal' | 'high' | 'urgent';
+
+export interface SupportTicketRecord {
+  id: string;
+  ticketCode: string;
+  tenantId?: string | null;
+  tenantName?: string | null;
+  requesterName: string;
+  requesterEmail: string;
+  subject: string;
+  message: string;
+  category: 'billing' | 'technical' | 'telephony' | 'account' | 'other';
+  priority: SupportTicketPriority;
+  status: SupportTicketStatus;
+  adminNotes?: string | null;
+  assignedToEmail?: string | null;
+  createdByUid?: string | null;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+  resolvedAt?: Timestamp | null;
+}
+
+export type DemoSessionStatus = 'started' | 'completed' | 'capped' | 'blocked' | 'failed';
+
+export interface DemoSessionRecord {
+  id: string;
+  sessionId: string;
+  visitorId: string;
+  widgetKey: string;
+  tenantId: string;
+  origin: string;
+  status: DemoSessionStatus;
+  durationSeconds: number;
+  minutesUsed: number;
+  endedByCap: boolean;
+  privacyAccepted: boolean;
+  dateKey: string;
+  convertedToSignup?: boolean;
+  convertedAt?: Timestamp | null;
+  createdAt?: Timestamp | null;
+  endedAt?: Timestamp | null;
 }
 
 export interface TenantCrmSettings {
@@ -270,6 +387,21 @@ export interface TenantRecord {
   securitySettings?: TenantSecuritySettings;
   abuseSettings?: TenantAbuseSettings;
   billingPreferences?: TenantBillingPreferences;
+  language?: 'bn' | 'bn-en';
+  timezone?: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface KnowledgeVersionRecord {
+  id: string;
+  tenantId: string;
+  itemId: string;
+  action: 'updated' | 'deleted' | 'restored';
+  type: KnowledgeItemType;
+  category: KnowledgeCategoryId;
+  title: string;
+  body: string;
+  actorName: string;
   createdAt?: Timestamp | null;
 }
 
@@ -827,6 +959,11 @@ export type IntegrationProviderId =
   | 'payverify'
   | 'wordpress'
   | 'shopify'
+  | 'pathao'
+  | 'steadfast'
+  | 'whatsapp'
+  | 'sms'
+  | 'google_sheets'
   | 'webhook';
 
 export type IntegrationEventKey =
@@ -886,13 +1023,123 @@ export interface TenantWebhookLogRecord {
   createdAt?: Timestamp | null;
 }
 
+export type OrderPipelineStatus =
+  | 'new'
+  | 'confirmed'
+  | 'packed'
+  | 'shipped'
+  | 'delivered'
+  | 'cancelled';
+export type TenantOrderStatus = OrderPipelineStatus;
+
+export type OrderCourierProvider = 'manual' | 'pathao' | 'steadfast';
+export type TenantOrderCourier = OrderCourierProvider;
+export type TenantOrderSource = 'ai_call' | 'staff_call' | 'manual' | 'campaign';
+
+export interface TenantOrderRecord {
+  id: string;
+  orderNumber: string;
+  tenantId: string;
+  customerName: string;
+  customerPhone: string;
+  address?: string | null;
+  itemsSummary: string;
+  amountBdt: number;
+  status: OrderPipelineStatus;
+  source: TenantOrderSource;
+  courier: OrderCourierProvider;
+  trackingCode?: string | null;
+  callId?: string | null;
+  note?: string | null;
+  createdByUid: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export type InboxTaskPriority = 'high' | 'normal' | 'low';
+export type InboxTaskChannel = 'call' | 'callback' | 'whatsapp' | 'order';
+
+export interface InboxTaskRecord {
+  id: string;
+  tenantId: string;
+  title: string;
+  customerName?: string | null;
+  customerPhone?: string | null;
+  channel: InboxTaskChannel;
+  priority: InboxTaskPriority;
+  status: 'open' | 'done';
+  assigneeUid?: string | null;
+  assigneeName?: string | null;
+  note?: string | null;
+  dueLabel?: string | null;
+  createdByUid: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export type AiAgentChannelScope = 'all' | 'widget' | '096' | 'outbound';
+export type AiAgentTone = 'friendly' | 'formal' | 'sales';
+
+export interface AiAgentProfileRecord {
+  id: string;
+  tenantId: string;
+  name: string;
+  roleTitle: string;
+  voice: AiVoiceOption;
+  tone: AiAgentTone;
+  greeting: string;
+  instructions: string;
+  channelScope: AiAgentChannelScope;
+  active: boolean;
+  isDefault: boolean;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export type AutomationTriggerType =
+  | 'call_missed'
+  | 'order_confirmed'
+  | 'callback_created'
+  | 'after_hours_call'
+  | 'low_balance';
+export type AutomationTriggerId = AutomationTriggerType;
+
+export type AutomationActionType =
+  | 'whatsapp_template'
+  | 'sms_template'
+  | 'create_callback'
+  | 'courier_webhook'
+  | 'google_sheet_sync'
+  | 'owner_alert';
+export type AutomationActionId = AutomationActionType;
+
+export interface AutomationRuleRecord {
+  id: string;
+  tenantId: string;
+  name: string;
+  trigger: AutomationTriggerType;
+  action: AutomationActionType;
+  channelTarget?: string | null;
+  templateText: string;
+  delayMinutes: number;
+  enabled: boolean;
+  runCount: number;
+  lastRunAt?: Timestamp | null;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
 export type TenantTabId =
   | 'dashboard'
   | 'live-calls'
+  | 'inbox'
+  | 'orders'
   | 'call-history'
   | 'customers'
   | 'campaigns'
+  | 'agents'
   | 'knowledge'
+  | 'automations'
   | 'integrations'
   | 'staff'
   | 'numbers'
@@ -907,6 +1154,11 @@ export type AdminTabId =
   | 'billing'
   | 'plans'
   | 'launch'
+  | 'demo'
+  | 'audit'
+  | 'health'
+  | 'tickets'
+  | 'abuse'
   | 'settings';
 
 export interface KnowledgeCategoryMeta {

@@ -1,9 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Loader2, PhoneOff, X } from 'lucide-react';
-import { doc, getDoc } from 'firebase/firestore';
+import {
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  Loader2,
+  Mic,
+  PhoneOff,
+  ShieldCheck,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import { doc, getDoc, runTransaction, serverTimestamp, setDoc } from 'firebase/firestore';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
+import { DEMO_TENANT_ID } from '../lib/adminOpsUtils';
+import { formatBnNumber } from '../lib/billingUtils';
 import { db } from '../lib/firebase';
+import { evaluatePublicDemoAvailability, getDhakaDateKey } from '../lib/launchDefaults';
 import { resolveEffectiveDurationCapSeconds } from '../lib/securityUtils';
 import { toBanglaNumber, type PublicWidgetRecord } from '../types/xona';
 import { CallStage } from './call/CallStage';
@@ -15,18 +28,114 @@ interface DemoCallModalProps {
 }
 
 const VALID_KEY_PATTERN = /^[a-zA-Z0-9_-]{5,128}$/;
+const VISITOR_ID_STORAGE_KEY = 'xona_demo_visitor_id';
+const VISITOR_DAILY_CALLS_KEY = 'xona_demo_daily_calls_v1';
+export const DEMO_LAST_SESSION_STORAGE_KEY = 'xona_demo_last_session_id';
+
+function getOrCreateVisitorId(): string {
+  try {
+    const existing = window.localStorage.getItem(VISITOR_ID_STORAGE_KEY);
+    if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) {
+      return existing;
+    }
+    const randomPart =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '')
+        : `${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+    const nextId = `v_${randomPart.slice(0, 32)}`;
+    window.localStorage.setItem(VISITOR_ID_STORAGE_KEY, nextId);
+    return nextId;
+  } catch {
+    return `v_${Date.now()}`;
+  }
+}
+
+function readVisitorDailyCallCount(todayKey: string): number {
+  try {
+    const raw = window.localStorage.getItem(VISITOR_DAILY_CALLS_KEY);
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw) as { dateKey?: string; count?: number };
+    if (parsed.dateKey !== todayKey) return 0;
+    return Math.max(0, Math.floor(Number(parsed.count || 0)));
+  } catch {
+    return 0;
+  }
+}
+
+function incrementVisitorDailyCallCount(todayKey: string): number {
+  const next = readVisitorDailyCallCount(todayKey) + 1;
+  try {
+    window.localStorage.setItem(
+      VISITOR_DAILY_CALLS_KEY,
+      JSON.stringify({ dateKey: todayKey, count: next }),
+    );
+  } catch {
+    // Ignore storage restriction
+  }
+  return next;
+}
+
+function createDemoSessionId(): string {
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 14)
+      : Math.random().toString(36).slice(2, 12);
+  return `demo_${Date.now()}_${rand}`;
+}
 
 export function DemoCallModal({ open, onClose }: DemoCallModalProps) {
-  const { siteName, workerUrl, launchSettings, settingsLoaded } = useSiteSettings();
+  const {
+    siteName,
+    workerUrl,
+    launchSettings,
+    demoUsage,
+    trialMinutes,
+    settingsLoaded,
+  } = useSiteSettings();
+
   const demoWidgetKey = launchSettings.demoWidgetKey.trim();
   const capMinutes = Math.max(1, Math.min(15, launchSettings.demoCapMinutes || 2));
+  const maxCallsPerVisitor = Math.max(
+    1,
+    Math.min(20, launchSettings.demoMaxCallsPerVisitorPerDay || 3),
+  );
+  const todayKey = useMemo(() => getDhakaDateKey(), [open]);
+
+  const demoAvailability = useMemo(
+    () =>
+      evaluatePublicDemoAvailability({
+        launchSettings,
+        workerUrl,
+        demoUsage,
+        todayDateKey: todayKey,
+      }),
+    [launchSettings, workerUrl, demoUsage, todayKey],
+  );
 
   const [loadingWidget, setLoadingWidget] = useState(false);
   const [widgetConfig, setWidgetConfig] = useState<PublicWidgetRecord | null>(null);
   const [unavailableReason, setUnavailableReason] = useState<string | null>(null);
+  const [privacyChecked, setPrivacyChecked] = useState(false);
+  const [consentConfirmed, setConsentConfirmed] = useState(false);
+  const [startingSession, setStartingSession] = useState(false);
+  const [visitorCallsToday, setVisitorCallsToday] = useState(0);
+  const [callFinishedBanner, setCallFinishedBanner] = useState<{
+    durationSeconds: number;
+    endedByCap: boolean;
+  } | null>(null);
+
+  const activeDemoSessionIdRef = useRef<string | null>(null);
+  const usageRecordedForSessionRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setPrivacyChecked(false);
+      setConsentConfirmed(false);
+      setCallFinishedBanner(null);
+      activeDemoSessionIdRef.current = null;
+      return;
+    }
+    setVisitorCallsToday(readVisitorDailyCallCount(todayKey));
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -37,15 +146,15 @@ export function DemoCallModal({ open, onClose }: DemoCallModalProps) {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, onClose]);
+  }, [open, onClose, todayKey]);
 
   useEffect(() => {
     if (!open) return;
 
-    if (!workerUrl.trim() || !VALID_KEY_PATTERN.test(demoWidgetKey)) {
+    if (!demoAvailability.available || !VALID_KEY_PATTERN.test(demoWidgetKey)) {
       setWidgetConfig(null);
       setLoadingWidget(false);
-      setUnavailableReason(null);
+      setUnavailableReason(demoAvailability.helperTextBn);
       return;
     }
 
@@ -68,7 +177,9 @@ export function DemoCallModal({ open, onClose }: DemoCallModalProps) {
       } catch {
         if (!cancelled) {
           setWidgetConfig(null);
-          setUnavailableReason('ডেমো কল সংযোগ তথ্য লোড করা যায়নি। অনুগ্রহ করে পরে আবার চেষ্টা করুন।');
+          setUnavailableReason(
+            'ডেমো কল সংযোগ তথ্য লোড করা যায়নি। অনুগ্রহ করে পরে আবার চেষ্টা করুন।',
+          );
         }
       } finally {
         if (!cancelled) {
@@ -82,54 +193,293 @@ export function DemoCallModal({ open, onClose }: DemoCallModalProps) {
     return () => {
       cancelled = true;
     };
-  }, [open, demoWidgetKey, workerUrl]);
+  }, [open, demoWidgetKey, demoAvailability.available, demoAvailability.helperTextBn]);
+
+  const visitorQuotaExceeded = visitorCallsToday >= maxCallsPerVisitor;
+
+  const handleConfirmConsentAndProceed = useCallback(async () => {
+    if (!privacyChecked || !widgetConfig || visitorQuotaExceeded) return;
+    setStartingSession(true);
+    try {
+      const visitorId = getOrCreateVisitorId();
+      const sessionId = createDemoSessionId();
+      const origin = typeof window !== 'undefined' ? window.location.origin.slice(0, 200) : '';
+      activeDemoSessionIdRef.current = sessionId;
+
+      try {
+        window.localStorage.setItem(DEMO_LAST_SESSION_STORAGE_KEY, sessionId);
+      } catch {
+        // Ignore storage error
+      }
+
+      const nextCount = incrementVisitorDailyCallCount(todayKey);
+      setVisitorCallsToday(nextCount);
+
+      // Record anonymous demo session start (zero PII)
+      try {
+        await setDoc(doc(db, 'demoSessions', sessionId), {
+          sessionId,
+          visitorId,
+          widgetKey: widgetConfig.widgetKey,
+          tenantId: DEMO_TENANT_ID,
+          origin,
+          status: 'started',
+          durationSeconds: 0,
+          minutesUsed: 0,
+          endedByCap: false,
+          privacyAccepted: true,
+          dateKey: todayKey,
+          convertedToSignup: false,
+          createdAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.warn('Demo session start log skipped:', err);
+      }
+
+      setConsentConfirmed(true);
+    } finally {
+      setStartingSession(false);
+    }
+  }, [privacyChecked, widgetConfig, visitorQuotaExceeded, todayKey]);
+
+  const handleDemoCallEnded = useCallback(
+    async (summary: { durationSeconds: number }) => {
+      const safeSecs = Math.max(0, Math.min(capMinutes * 60 + 30, Math.round(summary.durationSeconds || 0)));
+      const minutesUsed = Math.min(3, Math.max(0.1, Number((safeSecs / 60).toFixed(2))));
+      const endedByCap = safeSecs >= capMinutes * 60 - 2;
+      setCallFinishedBanner({ durationSeconds: safeSecs, endedByCap });
+
+      const sessionId = activeDemoSessionIdRef.current;
+      if (!sessionId || usageRecordedForSessionRef.current === sessionId) return;
+      usageRecordedForSessionRef.current = sessionId;
+
+      try {
+        await setDoc(
+          doc(db, 'demoSessions', sessionId),
+          {
+            status: endedByCap ? 'capped' : 'completed',
+            durationSeconds: safeSecs,
+            minutesUsed,
+            endedByCap,
+            endedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
+      } catch (err) {
+        console.warn('Demo session completion update skipped:', err);
+      }
+
+      try {
+        const usageRef = doc(db, 'settings', 'demoUsage');
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(usageRef);
+          if (!snap.exists()) {
+            tx.set(usageRef, {
+              totalCalls: 1,
+              totalMinutesUsed: minutesUsed,
+              todayCalls: 1,
+              todayMinutesUsed: minutesUsed,
+              todayDateKey: todayKey,
+              updatedAt: serverTimestamp(),
+            });
+            return;
+          }
+          const prev = snap.data();
+          const sameDay = prev.todayDateKey === todayKey;
+          const nextTotalCalls = Math.max(0, Number(prev.totalCalls || 0)) + 1;
+          const nextTotalMinutes = Number(
+            (Math.max(0, Number(prev.totalMinutesUsed || 0)) + minutesUsed).toFixed(2),
+          );
+          const nextTodayCalls = sameDay ? Math.max(0, Number(prev.todayCalls || 0)) + 1 : 1;
+          const nextTodayMinutes = sameDay
+            ? Number((Math.max(0, Number(prev.todayMinutesUsed || 0)) + minutesUsed).toFixed(2))
+            : minutesUsed;
+
+          tx.update(usageRef, {
+            totalCalls: nextTotalCalls,
+            totalMinutesUsed: nextTotalMinutes,
+            todayCalls: nextTodayCalls,
+            todayMinutesUsed: nextTodayMinutes,
+            todayDateKey: todayKey,
+            updatedAt: serverTimestamp(),
+          });
+        });
+      } catch (err) {
+        console.warn('Demo usage counter update skipped:', err);
+      }
+    },
+    [capMinutes, todayKey],
+  );
 
   if (!open) return null;
 
   const canRunRealDemo = Boolean(
-    settingsLoaded && workerUrl.trim() && VALID_KEY_PATTERN.test(demoWidgetKey) && widgetConfig,
+    settingsLoaded &&
+      demoAvailability.available &&
+      VALID_KEY_PATTERN.test(demoWidgetKey) &&
+      widgetConfig &&
+      !visitorQuotaExceeded,
   );
+
+  const remainingVisitorCalls = Math.max(0, maxCallsPerVisitor - visitorCallsToday);
 
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="demo-call-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#06231E]/92 p-3 sm:p-5 backdrop-blur-xl overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#06231E]/92 p-3 sm:p-5 backdrop-blur-xl overflow-y-auto xona-scroll-clean"
     >
       {canRunRealDemo && widgetConfig ? (
-        <div className="relative w-full max-w-md my-auto">
-          <h2 id="demo-call-title" className="sr-only">
-            {siteName} লাইভ ডেমো কল
-          </h2>
-          <div className="mb-2.5 flex items-center justify-between px-1 text-xs text-[#E9A426]">
-            <span className="font-semibold">
-              লাইভ ডেমো কল · সর্বোচ্চ {toBanglaNumber(capMinutes)} মিনিট
-            </span>
-            <span className="text-[#B9CFC9]">{siteName}</span>
+        consentConfirmed ? (
+          <div className="relative w-full max-w-md my-auto space-y-3">
+            <h2 id="demo-call-title" className="sr-only">
+              {siteName} লাইভ ডেমো কল
+            </h2>
+            <div className="flex items-center justify-between px-1 text-xs text-[#E9A426]">
+              <span className="font-semibold xona-digits">
+                লাইভ ডেমো কল · সর্বোচ্চ {toBanglaNumber(capMinutes)} মিনিট
+              </span>
+              <span className="text-[#B9CFC9] xona-digits">
+                আজকের বাকি: {formatBnNumber(remainingVisitorCalls)}/{formatBnNumber(maxCallsPerVisitor)}টি
+              </span>
+            </div>
+
+            <CallStage
+              widgetKey={widgetConfig.widgetKey}
+              workerUrl={workerUrl}
+              businessName={widgetConfig.businessName || `${siteName} ডেমো`}
+              botName={widgetConfig.botName || `${siteName} AI`}
+              welcomeText={
+                widgetConfig.welcomeText ||
+                'আসসালামু আলাইকুম — কথা বলতে নিচের বাটনে ট্যাপ করুন'
+              }
+              mode="customer-widget"
+              demoMode
+              maxCapSeconds={
+                resolveEffectiveDurationCapSeconds(
+                  widgetConfig.maxCallDurationMinutes,
+                  capMinutes * 60,
+                ) ?? capMinutes * 60
+              }
+              rateLimitPerMinute={widgetConfig.widgetRateLimitPerMinute ?? 3}
+              fullScreen={false}
+              onCallEnded={(summary) => {
+                void handleDemoCallEnded(summary);
+              }}
+              onClose={onClose}
+            />
+
+            {callFinishedBanner && (
+              <div className="rounded-2xl border border-[#2FBF71]/35 bg-[#0A2E27]/95 p-4 text-center space-y-2.5">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#7CE8AB]">
+                  <CheckCircle2 className="h-4 w-4" strokeWidth={2} />
+                  <span>
+                    {callFinishedBanner.endedByCap
+                      ? `${toBanglaNumber(capMinutes)} মিনিটের ডেমো সময়সীমা সম্পন্ন হয়েছে`
+                      : 'ডেমো কল সম্পন্ন হয়েছে'}
+                  </span>
+                </div>
+                <p className="text-xs text-[#B9CFC9]">
+                  নিজের ব্যবসার তথ্য, পণ্য ও স্টাফ হ্যান্ডঅফ দিয়ে পূর্ণাঙ্গ AI কল সেন্টার চালু করতে এখনই অ্যাকাউন্ট খুলুন।
+                </p>
+                <Link
+                  to="/signup"
+                  onClick={onClose}
+                  className="xona-btn-primary w-full py-2.5 text-xs"
+                >
+                  <span className="xona-digits">
+                    {trialMinutes > 0
+                      ? `ফ্রি অ্যাকাউন্ট খুলুন (${formatBnNumber(trialMinutes)} মিনিট ফ্রি)`
+                      : 'ফ্রি অ্যাকাউন্ট খুলুন'}
+                  </span>
+                  <ArrowRight className="h-4 w-4" strokeWidth={2} />
+                </Link>
+              </div>
+            )}
           </div>
-          <CallStage
-            widgetKey={widgetConfig.widgetKey}
-            workerUrl={workerUrl}
-            businessName={widgetConfig.businessName || `${siteName} ডেমো`}
-            botName={widgetConfig.botName || `${siteName} AI`}
-            welcomeText={
-              widgetConfig.welcomeText ||
-              'আসসালামু আলাইকুম — কথা বলতে নিচের বাটনে ট্যাপ করুন'
-            }
-            mode="customer-widget"
-            demoMode
-            maxCapSeconds={
-              resolveEffectiveDurationCapSeconds(
-                widgetConfig.maxCallDurationMinutes,
-                capMinutes * 60,
-              ) ?? capMinutes * 60
-            }
-            rateLimitPerMinute={widgetConfig.widgetRateLimitPerMinute ?? 3}
-            fullScreen={false}
-            onClose={onClose}
-          />
-        </div>
+        ) : (
+          <div className="relative w-full max-w-md my-auto rounded-[28px] border border-[#FAF6F0]/15 bg-[#0A2E27]/95 p-6 sm:p-7 text-[#FAF6F0] shadow-2xl space-y-5">
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="বন্ধ করুন"
+              className="absolute top-4 right-4 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#FAF6F0]/20 bg-[#06231E]/80 text-[#FAF6F0] hover:border-[#E9A426] hover:text-[#E9A426] cursor-pointer"
+            >
+              <X className="h-4 w-4" strokeWidth={2} />
+            </button>
+
+            <div className="flex items-center gap-3">
+              <div className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-[#0E6B5C]/45 border border-[#E9A426]/30 text-[#E9A426]">
+                <Mic className="h-5 w-5" strokeWidth={2} />
+              </div>
+              <div>
+                <p className="text-xs font-semibold text-[#E9A426]">
+                  {siteName} পাবলিক লাইভ ভয়েস ডেমো
+                </p>
+                <h2 id="demo-call-title" className="font-serif-bn text-xl font-bold">
+                  কথা বলার আগে জরুরি তথ্য
+                </h2>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-[#FAF6F0]/12 bg-[#06231E]/70 p-4 space-y-2.5 text-xs sm:text-sm text-[#D6E6E2]">
+              <div className="flex items-start gap-2.5">
+                <Clock className="h-4 w-4 text-[#E9A426] shrink-0 mt-0.5" strokeWidth={2} />
+                <p className="xona-digits">
+                  প্রতিটি পাবলিক ডেমো কল সর্বোচ্চ <strong className="text-[#FAF6F0]">{formatBnNumber(capMinutes)} মিনিট</strong> চলবে এবং সময় শেষ হলে স্বয়ংক্রিয়ভাবে বন্ধ হবে। আজ আপনার <strong className="text-[#FAF6F0]">{formatBnNumber(remainingVisitorCalls)}/{formatBnNumber(maxCallsPerVisitor)}টি</strong> ডেমো কল বাকি আছে।
+                </p>
+              </div>
+              <div className="flex items-start gap-2.5">
+                <ShieldCheck className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" strokeWidth={2} />
+                <p>
+                  <strong className="text-[#FAF6F0]">গোপনীয়তা নোটিশ:</strong> ডেমোর মান উন্নয়নের জন্য কলের বাংলা ট্রান্সক্রিপ্ট ও সময়কাল সংরক্ষিত হতে পারে। অনুগ্রহ করে ডেমো কলে কোনো গোপন পাসওয়ার্ড, ব্যাংক কার্ড বা ব্যক্তিগত সংবেদনশীল তথ্য বলবেন না।
+                </p>
+              </div>
+              <div className="flex items-start gap-2.5">
+                <Sparkles className="h-4 w-4 text-[#E9A426] shrink-0 mt-0.5" strokeWidth={2} />
+                <p>
+                  পাবলিক ডেমোতে জোনা AI আপনাকে Xona-এর ফিচার, প্যাকেজ ও দাম বাংলায় বুঝিয়ে দেবে (সরাসরি স্টাফ হ্যান্ডঅফ নিজের অ্যাকাউন্টে চালু থাকে)।
+                </p>
+              </div>
+            </div>
+
+            <label className="flex items-start gap-3 rounded-xl border border-[#FAF6F0]/15 bg-[#06231E]/50 p-3.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={privacyChecked}
+                onChange={(e) => setPrivacyChecked(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded accent-[#E9A426] cursor-pointer"
+              />
+              <span className="text-xs sm:text-sm text-[#FAF6F0] leading-relaxed">
+                আমি গোপনীয়তা নোটিশ ও {formatBnNumber(capMinutes)} মিনিটের ডেমো সময়সীমা বুঝেছি এবং ব্রাউজার মাইক্রোফোন ব্যবহারে সম্মত আছি।
+              </span>
+            </label>
+
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <button
+                type="button"
+                disabled={!privacyChecked || startingSession}
+                onClick={() => void handleConfirmConsentAndProceed()}
+                className="xona-btn-primary flex-1 py-3 text-sm disabled:opacity-45 cursor-pointer"
+              >
+                {startingSession ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Mic className="h-4 w-4" strokeWidth={2} />
+                )}
+                <span>সম্মত আছি — ডেমো কল শুরু করুন</span>
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex items-center justify-center rounded-full border border-[#FAF6F0]/20 px-5 py-3 text-sm font-semibold text-[#FAF6F0] hover:border-[#E4572E] cursor-pointer"
+              >
+                বাতিল
+              </button>
+            </div>
+          </div>
+        )
       ) : (
         <>
           <div
@@ -168,12 +518,15 @@ export function DemoCallModal({ open, onClose }: DemoCallModalProps) {
                   id="demo-call-title"
                   className="mt-8 font-serif-bn text-2xl sm:text-3xl font-bold text-[#FAF6F0] text-balance"
                 >
-                  লাইভ ডেমো শীঘ্রই চালু হচ্ছে
+                  {visitorQuotaExceeded
+                    ? 'আজকের আপনার ডেমো সীমা পূর্ণ হয়েছে'
+                    : demoAvailability.statusLabelBn}
                 </h2>
 
                 <p className="mt-3 max-w-md text-sm sm:text-base leading-relaxed text-[#B9CFC9]">
-                  {unavailableReason ||
-                    `এই মুহূর্তে পাবলিক ডেমো এজেন্টটি প্রস্তুত করা হচ্ছে। আপনি চাইলে সরাসরি ফ্রি অ্যাকাউন্ট খুলে নিজের ব্যবসার প্যানেল থেকে টেস্ট কল করতে পারবেন।`}
+                  {visitorQuotaExceeded
+                    ? `প্রতিদিন একজন ভিজিটর সর্বোচ্চ ${formatBnNumber(maxCallsPerVisitor)}টি পাবলিক ডেমো কল করতে পারেন। এখনই ফ্রি অ্যাকাউন্ট খুললে ${formatBnNumber(trialMinutes)} মিনিট ফ্রি ট্রায়ালে নিজের ব্যবসার তথ্য দিয়ে পরীক্ষা করতে পারবেন।`
+                    : unavailableReason || demoAvailability.helperTextBn}
                 </p>
 
                 <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
@@ -182,7 +535,11 @@ export function DemoCallModal({ open, onClose }: DemoCallModalProps) {
                     onClick={onClose}
                     className="xona-btn-primary px-6 py-3 text-sm"
                   >
-                    <span>অ্যাকাউন্ট খুলুন</span>
+                    <span className="xona-digits">
+                      {trialMinutes > 0
+                        ? `ফ্রি অ্যাকাউন্ট খুলুন (${formatBnNumber(trialMinutes)} মিনিট ফ্রি)`
+                        : 'অ্যাকাউন্ট খুলুন'}
+                    </span>
                     <ArrowRight className="h-4 w-4" strokeWidth={2} />
                   </Link>
 

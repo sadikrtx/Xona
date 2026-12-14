@@ -38,7 +38,7 @@ import {
   isPlanPopular,
   normalizePlanType,
 } from '../lib/billingUtils';
-import { computeAgentComparison } from '../lib/launchDefaults';
+import { computeAgentComparison, evaluatePublicDemoAvailability } from '../lib/launchDefaults';
 import type { BillingPlanRecord } from '../types/xona';
 
 export function LandingPage() {
@@ -48,6 +48,7 @@ export function LandingPage() {
     activePlans,
     plansLoaded,
     launchSettings,
+    demoUsage,
     trialMinutes: resolvedTrial,
   } = useSiteSettings();
   const { user } = useAuth();
@@ -71,9 +72,16 @@ export function LandingPage() {
     [agentCount, monthlySalaryBdt, monthlyMinutes, activePlans],
   );
 
-  const hasLiveDemoConfigured = Boolean(
-    workerUrl.trim() && launchSettings.demoWidgetKey.trim().length >= 5,
+  const demoAvailability = useMemo(
+    () =>
+      evaluatePublicDemoAvailability({
+        launchSettings,
+        workerUrl,
+        demoUsage,
+      }),
+    [launchSettings, workerUrl, demoUsage],
   );
+  const hasLiveDemoConfigured = demoAvailability.available;
   const trialMinutes = Math.max(0, resolvedTrial || 0);
   const contact = launchSettings.contact;
   const whatsappUrl = buildWhatsAppSupportUrl(contact.whatsapp);
@@ -290,22 +298,46 @@ export function LandingPage() {
                 </p>
 
                 <div className="mt-9 flex flex-col sm:flex-row items-stretch sm:items-center justify-center lg:justify-start gap-3.5 sm:gap-4">
-                  <button
-                    type="button"
-                    onClick={() => setDemoOpen(true)}
-                    className="xona-btn-primary px-7 py-3.5 text-base cursor-pointer"
-                  >
-                    <PhoneCall className="h-4 w-4" strokeWidth={2} />
-                    <span>{launchSettings.heroCtaLabel}</span>
-                  </button>
+                  {hasLiveDemoConfigured ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setDemoOpen(true)}
+                        className="xona-btn-primary px-7 py-3.5 text-base cursor-pointer"
+                      >
+                        <PhoneCall className="h-4 w-4" strokeWidth={2} />
+                        <span>{launchSettings.heroCtaLabel}</span>
+                      </button>
 
-                  <Link to="/signup" className="xona-btn-secondary px-7 py-3.5 text-base">
-                    <span className="xona-digits">
-                      {trialMinutes > 0
-                        ? `ফ্রি অ্যাকাউন্ট খুলুন (${formatBnNumber(trialMinutes)} মিনিট ফ্রি)`
-                        : 'অ্যাকাউন্ট খুলুন'}
-                    </span>
-                  </Link>
+                      <Link to="/signup" className="xona-btn-secondary px-7 py-3.5 text-base">
+                        <span className="xona-digits">
+                          {trialMinutes > 0
+                            ? `ফ্রি অ্যাকাউন্ট খুলুন (${formatBnNumber(trialMinutes)} মিনিট ফ্রি)`
+                            : 'অ্যাকাউন্ট খুলুন'}
+                        </span>
+                      </Link>
+                    </>
+                  ) : (
+                    <>
+                      <Link to="/signup" className="xona-btn-primary px-7 py-3.5 text-base">
+                        <span className="xona-digits">
+                          {trialMinutes > 0
+                            ? `ফ্রি অ্যাকাউন্ট খুলুন (${formatBnNumber(trialMinutes)} মিনিট ফ্রি)`
+                            : 'অ্যাকাউন্ট খুলুন'}
+                        </span>
+                        <ArrowRight className="h-4 w-4" strokeWidth={2} />
+                      </Link>
+
+                      <button
+                        type="button"
+                        onClick={() => setDemoOpen(true)}
+                        className="xona-btn-secondary px-7 py-3.5 text-base cursor-pointer"
+                      >
+                        <PhoneCall className="h-4 w-4" strokeWidth={2} />
+                        <span>{demoAvailability.statusLabelBn}</span>
+                      </button>
+                    </>
+                  )}
                 </div>
 
                 {/* Quiet editorial value line — zero pill clutter */}
@@ -343,16 +375,16 @@ export function LandingPage() {
                   <VoiceOrb size="hero" mode="active" showWaveform />
                   <span className="mt-4 inline-flex items-center gap-1.5 text-sm font-semibold text-[#0E6B5C] dark:text-[#E9A426] transition-transform group-hover:translate-y-0.5">
                     <Sparkles className="h-4 w-4" strokeWidth={2} />
-                    <span>
+                    <span className="xona-digits">
                       {hasLiveDemoConfigured
                         ? `ট্যাপ করে লাইভ ডেমো কল করুন (${formatBnNumber(launchSettings.demoCapMinutes)} মিনিট)`
-                        : 'ট্যাপ করে ডেমো প্রিভিউ দেখুন'}
+                        : demoAvailability.statusLabelBn}
                     </span>
                   </span>
                   <span className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
                     {hasLiveDemoConfigured
-                      ? 'সরাসরি বাংলায় কথা বলে পরীক্ষা করুন'
-                      : 'পাবলিক ডেমো শীঘ্রই চালু হচ্ছে'}
+                      ? 'সরাসরি বাংলায় কথা বলে পরীক্ষা করুন · কোনো লগইন লাগবে না'
+                      : demoAvailability.helperTextBn}
                   </span>
                 </button>
               </div>

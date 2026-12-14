@@ -1300,6 +1300,30 @@
     "/calls/{callId}": {
       "schema": { "$ref": "#/entities/CallRecord" },
       "description": "Tenant-isolated voice call records queried by tenantId."
+    },
+    "/settings/demoUsage": {
+      "schema": "DemoUsage",
+      "description": "Non-PII public live demo minute budget and daily cap counters."
+    },
+    "/adminAuditLogs/{logId}": {
+      "schema": "AdminAuditLog",
+      "description": "Immutable Super Admin operational audit trail (impersonation, tenant actions, plan/settings/demo changes)."
+    },
+    "/launchHistory/{historyId}": {
+      "schema": "LaunchHistory",
+      "description": "Immutable per-section change history for Launch Control."
+    },
+    "/systemIncidents/{incidentId}": {
+      "schema": "SystemIncident",
+      "description": "Platform system health incidents managed by Super Admin."
+    },
+    "/supportTickets/{ticketId}": {
+      "schema": "SupportTicket",
+      "description": "Merchant and platform support tickets managed in Super Admin."
+    },
+    "/demoSessions/{sessionId}": {
+      "schema": "DemoSession",
+      "description": "Anonymous public live demo call telemetry and signup conversion records."
     }
   }
 }

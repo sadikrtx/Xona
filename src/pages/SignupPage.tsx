@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowRight, Eye, EyeOff, Loader2, Sparkles, Wrench } from 'lucide-react';
+import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { AuthSplitShell } from '../components/AuthSplitShell';
+import { DEMO_LAST_SESSION_STORAGE_KEY } from '../components/DemoCallModal';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
 import { extractReturnTo } from '../lib/authRouting';
 import { formatBnNumber } from '../lib/billingUtils';
-import { translateAuthError } from '../lib/firebase';
+import { db, translateAuthError } from '../lib/firebase';
 import { BUSINESS_TYPE_OPTIONS } from '../lib/launchDefaults';
 import { normalizeBdPhone } from '../lib/sipUtils';
 
@@ -111,6 +113,22 @@ export function SignupPage() {
         email,
         password,
       });
+      try {
+        const lastDemoSessionId = window.localStorage.getItem(DEMO_LAST_SESSION_STORAGE_KEY);
+        if (lastDemoSessionId && /^[a-zA-Z0-9_-]{8,128}$/.test(lastDemoSessionId)) {
+          await setDoc(
+            doc(db, 'demoSessions', lastDemoSessionId),
+            {
+              convertedToSignup: true,
+              convertedAt: serverTimestamp(),
+            },
+            { merge: true },
+          );
+          window.localStorage.removeItem(DEMO_LAST_SESSION_STORAGE_KEY);
+        }
+      } catch {
+        // Non-blocking attribution update
+      }
       navigate(returnTo, { replace: true });
     } catch (err) {
       setErrorMessage(translateAuthError(err));

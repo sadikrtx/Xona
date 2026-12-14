@@ -1,16 +1,21 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowDownRight,
   ArrowUpRight,
+  BarChart3,
   BookOpen,
   CheckCircle2,
   Circle,
+  Clock,
   Globe,
   Loader2,
   Phone,
   PhoneCall,
   PhoneIncoming,
+  PhoneMissed,
   PhoneOutgoing,
-  Radio,
+  Sparkles,
+  TrendingUp,
   Users,
   Wallet,
 } from 'lucide-react';
@@ -19,9 +24,11 @@ import {
   formatBanglaDateTimeWithSeparator,
   formatSourceLabel,
   getCallDate,
+  getCallTimestampMs,
   getSummaryFirstLine,
   mergeCallTimelines,
 } from '../lib/callHistoryUtils';
+import { isCallMissed } from '../lib/analyticsUtils';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
 import { getLocalDateKey } from '../lib/campaignUtils';
 import { db } from '../lib/firebase';
@@ -40,6 +47,8 @@ import {
 } from '../types/xona';
 import { CountUpNumber } from './CountUpNumber';
 import { VoiceOrb } from './VoiceOrb';
+
+type DashboardRangeKey = 'today' | '7d' | '30d';
 
 interface TenantDashboardBentoProps {
   tenant: TenantRecord | null;
@@ -92,6 +101,130 @@ function getHonestSetupStatus(params: {
   return extras.length > 0 ? `${base} · ${extras.join(' · ')}` : base;
 }
 
+function formatBanglaHourSlot(hour: number): string {
+  const h = ((hour % 24) + 24) % 24;
+  const next = (h + 1) % 24;
+  const label = (val: number) => {
+    const period = val < 6 ? 'রাত' : val < 12 ? 'সকাল' : val < 16 ? 'দুপুর' : val < 19 ? 'বিকাল' : 'রাত';
+    const h12 = val % 12 === 0 ? 12 : val % 12;
+    return `${period} ${toBanglaNumber(h12)}টা`;
+  };
+  return `${label(h)}–${toBanglaNumber(next % 12 === 0 ? 12 : next % 12)}টা`;
+}
+
+function formatShortBanglaDate(date: Date): string {
+  try {
+    return new Intl.DateTimeFormat('bn-BD', { day: 'numeric', month: 'short' }).format(date);
+  } catch {
+    return toBanglaNumber(date.getDate());
+  }
+}
+
+interface PeriodStats {
+  total: number;
+  answered: number;
+  missed: number;
+  answerRate: number;
+  avgDurationSec: number;
+  peakHour: number | null;
+  peakHourCount: number;
+  hourlyBuckets: number[];
+}
+
+function computePeriodStats(list: TenantCallRecord[]): PeriodStats {
+  const total = list.length;
+  let missed = 0;
+  let durationSum = 0;
+  let answeredForDur = 0;
+  const hourlyBuckets = Array.from({ length: 24 }, () => 0);
+
+  for (const c of list) {
+    const isM = isCallMissed(c);
+    if (isM) {
+      missed += 1;
+    } else if ((c.durationSeconds || 0) > 0) {
+      durationSum += c.durationSeconds;
+      answeredForDur += 1;
+    }
+    const dt = getCallDate(c);
+    if (dt) {
+      hourlyBuckets[dt.getHours()] += 1;
+    }
+  }
+
+  const answered = Math.max(0, total - missed);
+  const answerRate = total > 0 ? Math.round((answered / total) * 100) : 0;
+  const avgDurationSec = answeredForDur > 0 ? Math.round(durationSum / answeredForDur) : 0;
+
+  let peakHour: number | null = null;
+  let peakHourCount = 0;
+  for (let h = 0; h < 24; h += 1) {
+    if (hourlyBuckets[h] > peakHourCount) {
+      peakHourCount = hourlyBuckets[h];
+      peakHour = h;
+    }
+  }
+
+  return {
+    total,
+    answered,
+    missed,
+    answerRate,
+    avgDurationSec,
+    peakHour,
+    peakHourCount,
+    hourlyBuckets,
+  };
+}
+
+function DeltaBadge({
+  current,
+  previous,
+  invertGood = false,
+  suffix = '',
+}: {
+  current: number;
+  previous: number;
+  invertGood?: boolean;
+  suffix?: string;
+}) {
+  if (current === 0 && previous === 0) {
+    return (
+      <span className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]/75 xona-digits">
+        আগের সময়: ০{suffix}
+      </span>
+    );
+  }
+  const diff = current - previous;
+  if (diff === 0) {
+    return (
+      <span className="text-[11px] font-medium text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+        অপরিবর্তিত
+      </span>
+    );
+  }
+  const isPositive = diff > 0;
+  const isGood = invertGood ? !isPositive : isPositive;
+  return (
+    <span
+      className={`inline-flex items-center gap-0.5 text-[11px] font-bold xona-digits ${
+        isGood ? 'text-[#1D884F] dark:text-[#5BE096]' : 'text-[#C2411D] dark:text-[#FCA58B]'
+      }`}
+    >
+      {isPositive ? (
+        <ArrowUpRight className="h-3 w-3 shrink-0" />
+      ) : (
+        <ArrowDownRight className="h-3 w-3 shrink-0" />
+      )}
+      <span>
+        {isPositive ? '+' : ''}
+        {toBanglaNumber(diff)}
+        {suffix}
+      </span>
+    </span>
+  );
+}
+
 export function TenantDashboardBento({
   tenant,
   onNavigateTab,
@@ -108,10 +241,12 @@ export function TenantDashboardBento({
   const [callsLoading, setCallsLoading] = useState(true);
   const [activeKnowledgeCount, setActiveKnowledgeCount] = useState<number | null>(null);
   const [pendingInviteCount, setPendingInviteCount] = useState(0);
+  const [range, setRange] = useState<DashboardRangeKey>('7d');
+  const [selectedBarIdx, setSelectedBarIdx] = useState<number | null>(null);
 
   const tenantId = tenant?.tenantId;
 
-  // Read real tenant calls collection (tenants/{tenantId}/calls) — same source as Call History
+  // Read real tenant calls collection (up to 200 recent calls for 30-day analytics & comparison)
   useEffect(() => {
     if (!tenantId) {
       setTenantCalls([]);
@@ -123,7 +258,7 @@ export function TenantDashboardBento({
     const callsQuery = query(
       collection(db, 'tenants', tenantId, 'calls'),
       orderBy('startedAt', 'desc'),
-      limit(40),
+      limit(200),
     );
 
     const unsubscribe = onSnapshot(
@@ -150,7 +285,6 @@ export function TenantDashboardBento({
     return () => unsubscribe();
   }, [tenantId]);
 
-  // Read real knowledge items so checklist tick reflects actual saved knowledge
   useEffect(() => {
     if (!tenantId) {
       setActiveKnowledgeCount(0);
@@ -177,7 +311,6 @@ export function TenantDashboardBento({
     return () => unsub();
   }, [tenantId]);
 
-  // Read pending staff invites so inviting staff also ticks accurately
   useEffect(() => {
     if (!tenantId || isStaff) {
       setPendingInviteCount(0);
@@ -203,33 +336,159 @@ export function TenantDashboardBento({
     () => mergeCallTimelines(tenantCalls, incomingCalls),
     [tenantCalls, incomingCalls],
   );
-  const recentCalls = useMemo(() => mergedCalls.slice(0, 5), [mergedCalls]);
+  const recentCalls = useMemo(() => mergedCalls.slice(0, 6), [mergedCalls]);
 
-  const { liveTodayCalls, campaignConfirmedToday } = useMemo(() => {
-    const todayKey = getLocalDateKey(new Date());
-    let todayCount = 0;
-    let confirmedCount = 0;
+  // Date-range filtered calls + previous period comparison + chart series
+  const analytics = useMemo(() => {
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const DAY_MS = 24 * 60 * 60 * 1000;
+
+    let currentStartMs: number;
+    let prevStartMs: number;
+    let prevEndMs: number;
+    let comparisonLabel: string;
+
+    if (range === 'today') {
+      currentStartMs = startOfToday;
+      prevStartMs = startOfToday - DAY_MS;
+      prevEndMs = startOfToday;
+      comparisonLabel = 'গতকালের তুলনায়';
+    } else if (range === '7d') {
+      currentStartMs = startOfToday - 6 * DAY_MS;
+      prevStartMs = currentStartMs - 7 * DAY_MS;
+      prevEndMs = currentStartMs;
+      comparisonLabel = 'আগের ৭ দিনের তুলনায়';
+    } else {
+      currentStartMs = startOfToday - 29 * DAY_MS;
+      prevStartMs = currentStartMs - 30 * DAY_MS;
+      prevEndMs = currentStartMs;
+      comparisonLabel = 'আগের ৩০ দিনের তুলনায়';
+    }
+
+    const currentCalls: TenantCallRecord[] = [];
+    const previousCalls: TenantCallRecord[] = [];
+
     for (const c of mergedCalls) {
-      const dt = getCallDate(c);
-      if (dt && getLocalDateKey(dt) === todayKey) {
-        todayCount += 1;
-        if (c.source === 'campaign' && c.outcome === 'confirmed') {
-          confirmedCount += 1;
-        }
+      const ts = getCallTimestampMs(c);
+      if (ts >= currentStartMs) {
+        currentCalls.push(c);
+      } else if (ts >= prevStartMs && ts < prevEndMs) {
+        previousCalls.push(c);
       }
     }
+
+    const currentStats = computePeriodStats(currentCalls);
+    const previousStats = computePeriodStats(previousCalls);
+
+    // Chart buckets
+    interface ChartBar {
+      key: string;
+      label: string;
+      fullLabel: string;
+      answered: number;
+      missed: number;
+      total: number;
+    }
+
+    const bars: ChartBar[] = [];
+    if (range === 'today') {
+      // 8 three-hour blocks for today
+      for (let b = 0; b < 8; b += 1) {
+        const startH = b * 3;
+        const endH = startH + 3;
+        let ans = 0;
+        let mis = 0;
+        for (const c of currentCalls) {
+          const dt = getCallDate(c);
+          if (!dt) continue;
+          const h = dt.getHours();
+          if (h >= startH && h < endH) {
+            if (isCallMissed(c)) mis += 1;
+            else ans += 1;
+          }
+        }
+        bars.push({
+          key: `h-${startH}`,
+          label: `${toBanglaNumber(startH)}–${toBanglaNumber(endH)}`,
+          fullLabel: `${toBanglaNumber(startH)}:০০ – ${toBanglaNumber(endH)}:০০`,
+          answered: ans,
+          missed: mis,
+          total: ans + mis,
+        });
+      }
+    } else {
+      const days = range === '7d' ? 7 : 15; // 15 two-day buckets for 30d so labels stay legible
+      const bucketSpanDays = range === '7d' ? 1 : 2;
+      const totalDays = range === '7d' ? 7 : 30;
+      const baseStart = startOfToday - (totalDays - 1) * DAY_MS;
+
+      const byDateKey = new Map<string, { answered: number; missed: number }>();
+      for (const c of currentCalls) {
+        const dt = getCallDate(c);
+        if (!dt) continue;
+        const dk = getLocalDateKey(dt);
+        const cur = byDateKey.get(dk) ?? { answered: 0, missed: 0 };
+        if (isCallMissed(c)) cur.missed += 1;
+        else cur.answered += 1;
+        byDateKey.set(dk, cur);
+      }
+
+      for (let i = 0; i < days; i += 1) {
+        const dStart = new Date(baseStart + i * bucketSpanDays * DAY_MS);
+        let ans = 0;
+        let mis = 0;
+        for (let step = 0; step < bucketSpanDays; step += 1) {
+          const dCur = new Date(dStart.getTime() + step * DAY_MS);
+          const dk = getLocalDateKey(dCur);
+          const slot = byDateKey.get(dk);
+          if (slot) {
+            ans += slot.answered;
+            mis += slot.missed;
+          }
+        }
+        const short = formatShortBanglaDate(dStart);
+        bars.push({
+          key: `d-${i}`,
+          label: range === '7d' ? short : i % 2 === 0 ? short : '',
+          fullLabel:
+            bucketSpanDays === 1
+              ? short
+              : `${short} – ${formatShortBanglaDate(new Date(dStart.getTime() + DAY_MS))}`,
+          answered: ans,
+          missed: mis,
+          total: ans + mis,
+        });
+      }
+    }
+
+    const maxBarTotal = Math.max(1, ...bars.map((b) => b.total));
+    const maxHourly = Math.max(1, ...currentStats.hourlyBuckets);
+
+    const todayKey = getLocalDateKey(now);
+    let campaignConfirmedToday = 0;
+    for (const c of mergedCalls) {
+      const dt = getCallDate(c);
+      if (dt && getLocalDateKey(dt) === todayKey && c.source === 'campaign' && c.outcome === 'confirmed') {
+        campaignConfirmedToday += 1;
+      }
+    }
+
     return {
-      liveTodayCalls: todayCount,
-      campaignConfirmedToday: confirmedCount,
+      currentStats,
+      previousStats,
+      comparisonLabel,
+      bars,
+      maxBarTotal,
+      maxHourly,
+      campaignConfirmedToday,
     };
-  }, [mergedCalls]);
+  }, [mergedCalls, range]);
 
   const businessName = tenant?.businessName || 'আপনার ব্যবসা';
   const minutesBalance = tenant?.minutesBalance ?? 0;
-  const todayCalls = Math.max(tenant?.todayCalls ?? 0, liveTodayCalls);
   const totalCalls = Math.max(tenant?.totalCalls ?? 0, mergedCalls.length);
 
-  // Real state derivation for every setup checklist item
   const knowledgeDone =
     (activeKnowledgeCount !== null && activeKnowledgeCount > 0) ||
     tenant?.setup?.knowledgeAdded === true;
@@ -308,8 +567,8 @@ export function TenantDashboardBento({
     pendingCallbackCount,
   });
 
-  // Minute gauge circular ring math (r = 52 -> circumference ≈ 326.73)
-  const minuteRadius = 52;
+  // Compact minute ring
+  const minuteRadius = 42;
   const minuteCircumference = 2 * Math.PI * minuteRadius;
   const effectiveTrialMins = Math.max(
     1,
@@ -326,91 +585,93 @@ export function TenantDashboardBento({
   const minuteRatio = Math.min(Math.max(minutesBalance / minuteCapacity, 0), 1);
   const minuteDashOffset = minuteCircumference * (1 - minuteRatio);
 
-  // Setup checklist progress ring math (r = 22 -> circumference ≈ 138.23)
-  const checkRadius = 22;
-  const checkCircumference = 2 * Math.PI * checkRadius;
-  const checkDashOffset = checkCircumference * (1 - completedSteps / checklistRows.length);
+  const activeBar =
+    selectedBarIdx !== null && analytics.bars[selectedBarIdx]
+      ? analytics.bars[selectedBarIdx]
+      : null;
 
   return (
-    <div className="space-y-5 sm:space-y-6">
-      {/* TOP BENTO ROW: Hero Tile (8 cols) + Minute Balance Circular Gauge (4 cols) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        {/* HERO COMMAND TILE */}
-        <section className="lg:col-span-8 relative overflow-hidden xona-glass p-6 sm:p-8 flex flex-col justify-between">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -top-20 -right-16 h-64 w-64 rounded-full blur-3xl opacity-25 dark:opacity-45"
-            style={{
-              background:
-                'radial-gradient(circle, rgba(233, 164, 38, 0.55) 0%, rgba(14, 107, 92, 0.45) 45%, transparent 72%)',
-            }}
-          />
-
-          <div className="relative z-10 flex items-start justify-between gap-4">
+    <div className="space-y-5">
+      {/* COMPACT HERO COMMAND STRIP + WALLET RING */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+        <section className="lg:col-span-8 relative overflow-hidden xona-glass p-5 sm:p-6 flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
-              <p className="text-xs sm:text-sm font-medium text-[#0E6B5C] dark:text-[#E9A426] xona-digits">
+              <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] xona-digits">
                 {todayFormatted}
               </p>
-              <h1 className="mt-2 font-serif-bn text-2xl sm:text-3xl lg:text-[2.15rem] font-bold leading-snug text-[#06231E] dark:text-[#FAF6F0] text-balance">
+              <h1 className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold leading-snug text-[#06231E] dark:text-[#FAF6F0]">
                 আসসালামু আলাইকুম, {businessName}
               </h1>
+              <p className="mt-2 text-xs sm:text-sm text-[#355952] dark:text-[#B9CFC9] xona-digits">
+                {statusLine}
+              </p>
             </div>
-
             <div className="shrink-0 hidden sm:block">
               <VoiceOrb size="sm" mode="active" showWaveform={false} />
             </div>
           </div>
 
-          <div className="relative z-10 mt-6 pt-5 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="sm:hidden shrink-0 scale-75 origin-left -my-2">
-                <VoiceOrb size="sm" mode="active" showWaveform={false} />
-              </div>
-              <p className="text-sm font-medium text-[#2C4E47] dark:text-[#FAF6F0]/90 xona-digits">
-                {statusLine}
-              </p>
+          <div className="mt-4 pt-4 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onNavigateTab('live-calls', 'live')}
+                className="xona-btn-primary px-4 py-2 text-xs cursor-pointer"
+              >
+                <PhoneCall className="h-3.5 w-3.5" strokeWidth={2.2} />
+                <span>টেস্ট কল করুন</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab(isStaff ? 'inbox' : 'orders')}
+                className="xona-btn-secondary px-3.5 py-2 text-xs cursor-pointer"
+              >
+                <span>{isStaff ? 'ফলো-আপ ইনবক্স' : 'অর্ডার বোর্ড'}</span>
+                <ArrowUpRight className="h-3.5 w-3.5" />
+              </button>
+              {!isStaff && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('knowledge')}
+                  className="xona-btn-secondary px-3.5 py-2 text-xs cursor-pointer"
+                >
+                  <span>জ্ঞানভাণ্ডার</span>
+                  <ArrowUpRight className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
-            <span className="text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9] whitespace-nowrap shrink-0 xona-digits">
+
+            <span className="text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
               প্ল্যান:{' '}
               {!tenant || tenant.plan === 'trial'
-                ? `ট্রায়াল (${toBanglaNumber(tenant?.trialMinutesCredited ?? trialMinutes)} মিনিট ফ্রি)`
+                ? `ট্রায়াল (${toBanglaNumber(tenant?.trialMinutesCredited ?? trialMinutes)} মিনিট)`
                 : getPlanLabel(tenant.plan)}
             </span>
           </div>
         </section>
 
-        {/* MINUTE BALANCE CIRCULAR GAUGE TILE */}
-        <section className="lg:col-span-4 xona-glass xona-card-lift p-6 flex flex-col items-center justify-between text-center">
-          <div className="w-full flex items-center justify-between">
-            <span className="text-sm font-semibold text-[#2C4E47] dark:text-[#B9CFC9]">
-              মিনিট ব্যালান্স
-            </span>
-            <Wallet className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={1.8} />
-          </div>
-
-          <div className="relative my-4 flex items-center justify-center">
-            <svg
-              viewBox="0 0 128 128"
-              className="h-32 w-32 -rotate-90"
-              aria-label={`মিনিট বাকি ${toBanglaNumber(minutesBalance)}`}
-            >
+        {/* COMPACT MINUTE WALLET CARD */}
+        <section className="lg:col-span-4 xona-glass p-5 flex items-center justify-between gap-4">
+          <div className="relative h-24 w-24 shrink-0 flex items-center justify-center">
+            <svg viewBox="0 0 100 100" className="h-24 w-24 -rotate-90" aria-hidden="true">
               <circle
-                cx="64"
-                cy="64"
+                cx="50"
+                cy="50"
                 r={minuteRadius}
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="10"
+                strokeWidth="8"
                 className="text-[#0E6B5C]/14 dark:text-[#FAF6F0]/10"
               />
               {minutesBalance > 0 && (
                 <circle
-                  cx="64"
-                  cy="64"
+                  cx="50"
+                  cy="50"
                   r={minuteRadius}
                   fill="none"
-                  stroke="#E9A426"
-                  strokeWidth="10"
+                  stroke={minutesBalance <= 0 ? '#E4572E' : '#E9A426'}
+                  strokeWidth="8"
                   strokeLinecap="round"
                   strokeDasharray={minuteCircumference}
                   strokeDashoffset={minuteDashOffset}
@@ -421,188 +682,500 @@ export function TenantDashboardBento({
             <div className="absolute inset-0 flex flex-col items-center justify-center">
               <CountUpNumber
                 value={minutesBalance}
-                className="xona-digits text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]"
+                className="xona-digits text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]"
               />
-              <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9] mt-0.5">
-                মিনিট বাকি
-              </span>
+              <span className="text-[10px] text-[#4C7169] dark:text-[#B9CFC9]">মিনিট</span>
             </div>
           </div>
 
-          {isStaff ? (
-            <div className="w-full py-2 px-4 text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9]">
-              ব্যবসার অবশিষ্ট মিনিট ব্যালান্স
+          <div className="min-w-0 flex-1 space-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+              <Wallet className="h-3.5 w-3.5 shrink-0" />
+              <span>মিনিট ব্যালান্স</span>
             </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => onNavigateTab('billing')}
-              className="xona-btn-secondary w-full py-2 px-4 text-xs cursor-pointer"
-            >
-              <span>বিলিং ও প্যাক দেখুন</span>
-              <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
-            </button>
-          )}
+            <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+              মোট কল সম্পন্ন: <strong className="text-[#06231E] dark:text-[#FAF6F0]">{toBanglaNumber(totalCalls)}</strong>
+            </p>
+            <p className="text-[11px] text-[#0E6B5C] dark:text-[#7CEAD0] font-medium xona-digits">
+              আজ ক্যাম্পেইন কনফার্ম: {toBanglaNumber(analytics.campaignConfirmedToday)}টি
+            </p>
+            {!isStaff && (
+              <button
+                type="button"
+                onClick={() => onNavigateTab('billing')}
+                className="inline-flex items-center gap-1 text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+              >
+                <span>প্যাকেজ ও রিচার্জ</span>
+                <ArrowUpRight className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
         </section>
       </div>
 
-      {/* MIDDLE BENTO ROW: Today Calls (4 cols) + Setup Checklist (5 cols) + Quick Actions (3 cols) */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-5 items-stretch">
-        {/* TODAY TILE */}
-        <section className="lg:col-span-4 xona-glass p-6 flex flex-col justify-between">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold text-[#2C4E47] dark:text-[#B9CFC9]">
-              আজকের কল
-            </span>
-            <Radio className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={1.8} />
+      {/* DATE RANGE + PERIOD COMPARISON HEADER */}
+      <section className="xona-glass p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="font-serif-bn text-lg sm:text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              কল পারফরম্যান্স বিশ্লেষণ
+            </h2>
+            <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+              {analytics.comparisonLabel} বাস্তব কল ডেটা তুলনা
+            </p>
           </div>
 
-          <div className="mt-5 flex items-end justify-between gap-4">
+          <div
+            role="group"
+            aria-label="সময়ের পরিসীমা"
+            className="inline-flex items-center rounded-xl border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/70 p-1 self-start sm:self-auto"
+          >
+            {(
+              [
+                { id: 'today', label: 'আজ' },
+                { id: '7d', label: '৭ দিন' },
+                { id: '30d', label: '৩০ দিন' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  setRange(opt.id);
+                  setSelectedBarIdx(null);
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  range === opt.id
+                    ? 'bg-[#0E6B5C] text-[#FAF6F0] dark:bg-[#E9A426] dark:text-[#06231E]'
+                    : 'text-[#355952] dark:text-[#B9CFC9] hover:text-[#06231E] dark:hover:text-[#FAF6F0]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* 5 COMPACT ANALYTICS METRICS */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+          <div className="rounded-2xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#0E6B5C]/[0.03] dark:bg-[#06231E]/55 p-3.5 space-y-1">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+              <span>মোট কল</span>
+              <BarChart3 className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
+            </div>
+            <p className="text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+              {toBanglaNumber(analytics.currentStats.total)}
+            </p>
+            <DeltaBadge
+              current={analytics.currentStats.total}
+              previous={analytics.previousStats.total}
+            />
+          </div>
+
+          <div className="rounded-2xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#0E6B5C]/[0.03] dark:bg-[#06231E]/55 p-3.5 space-y-1">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+              <span>উত্তর হার</span>
+              <TrendingUp className="h-3.5 w-3.5 text-[#2FBF71]" />
+            </div>
+            <p className="text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+              {analytics.currentStats.total > 0
+                ? `${toBanglaNumber(analytics.currentStats.answerRate)}%`
+                : '—'}
+            </p>
+            <DeltaBadge
+              current={analytics.currentStats.answerRate}
+              previous={analytics.previousStats.answerRate}
+              suffix="%"
+            />
+          </div>
+
+          <div className="rounded-2xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#0E6B5C]/[0.03] dark:bg-[#06231E]/55 p-3.5 space-y-1">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+              <span>মিসড কল</span>
+              <PhoneMissed className="h-3.5 w-3.5 text-[#E4572E]" />
+            </div>
+            <p className="text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+              {toBanglaNumber(analytics.currentStats.missed)}
+            </p>
+            <DeltaBadge
+              current={analytics.currentStats.missed}
+              previous={analytics.previousStats.missed}
+              invertGood
+            />
+          </div>
+
+          <div className="rounded-2xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#0E6B5C]/[0.03] dark:bg-[#06231E]/55 p-3.5 space-y-1">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+              <span>গড় সময়কাল</span>
+              <Clock className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#7CEAD0]" />
+            </div>
+            <p className="text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+              {analytics.currentStats.avgDurationSec > 0
+                ? formatCallDuration(analytics.currentStats.avgDurationSec)
+                : '০:০০'}
+            </p>
+            <span className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]/75 xona-digits">
+              আগে: {formatCallDuration(analytics.previousStats.avgDurationSec)}
+            </span>
+          </div>
+
+          <div className="col-span-2 sm:col-span-1 rounded-2xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#0E6B5C]/[0.03] dark:bg-[#06231E]/55 p-3.5 space-y-1">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+              <span>পিক আওয়ার</span>
+              <Sparkles className="h-3.5 w-3.5 text-[#E9A426]" />
+            </div>
+            <p className="text-base sm:text-lg font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits leading-tight pt-1">
+              {analytics.currentStats.peakHour !== null
+                ? formatBanglaHourSlot(analytics.currentStats.peakHour)
+                : 'তথ্য নেই'}
+            </p>
+            <span className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]/75 xona-digits">
+              {analytics.currentStats.peakHourCount > 0
+                ? `সর্বোচ্চ ${toBanglaNumber(analytics.currentStats.peakHourCount)}টি কল`
+                : 'কল এলে পিক আওয়ার দেখাবে'}
+            </span>
+          </div>
+        </div>
+
+        {/* INTERACTIVE CALL TREND CHART + PEAK HOUR STRIP */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 pt-1">
+          <div className="lg:col-span-8 rounded-2xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#0E6B5C]/[0.025] dark:bg-[#06231E]/50 p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  কল ট্রেন্ড ও ফলাফল
+                </p>
+                <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                  {activeBar
+                    ? `${activeBar.fullLabel}: মোট ${toBanglaNumber(activeBar.total)}টি (উত্তর ${toBanglaNumber(activeBar.answered)}, মিসড ${toBanglaNumber(activeBar.missed)})`
+                    : 'যেকোনো বারে হোভার বা ট্যাপ করে বিস্তারিত দেখুন'}
+                </p>
+              </div>
+              <div className="flex items-center gap-3 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-[#0E6B5C] dark:bg-[#2FBF71]" />
+                  <span>উত্তরপ্রাপ্ত</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-[#E4572E]" />
+                  <span>মিসড</span>
+                </span>
+              </div>
+            </div>
+
+            {analytics.currentStats.total === 0 ? (
+              <div className="h-44 flex flex-col items-center justify-center text-center gap-2 border border-dashed border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 rounded-xl px-4">
+                <p className="text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                  এই সময়ে এখনো কোনো কল রেকর্ড নেই
+                </p>
+                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                  প্রথম কল সম্পন্ন হলে এখানে দৈনিক/ঘণ্টাভিত্তিক চার্ট স্বয়ংক্রিয়ভাবে তৈরি হবে।
+                </p>
+              </div>
+            ) : (
+              <div className="w-full overflow-x-auto">
+                <svg
+                  viewBox={`0 0 ${Math.max(420, analytics.bars.length * 46)} 180`}
+                  className="w-full h-44 min-w-[320px]"
+                  role="img"
+                  aria-label="কল ট্রেন্ড চার্ট"
+                >
+                  {[0.25, 0.5, 0.75, 1].map((line) => {
+                    const y = 144 - line * 116;
+                    return (
+                      <line
+                        key={line}
+                        x1="8"
+                        y1={y}
+                        x2={Math.max(420, analytics.bars.length * 46) - 8}
+                        y2={y}
+                        stroke="currentColor"
+                        strokeDasharray="3 4"
+                        className="text-[#0E6B5C]/14 dark:text-[#FAF6F0]/10"
+                      />
+                    );
+                  })}
+
+                  {analytics.bars.map((bar, idx) => {
+                    const slotWidth = Math.max(420, analytics.bars.length * 46) / analytics.bars.length;
+                    const barW = Math.min(26, Math.max(12, slotWidth * 0.52));
+                    const x = idx * slotWidth + (slotWidth - barW) / 2;
+                    const totalH = (bar.total / analytics.maxBarTotal) * 116;
+                    const answeredH = (bar.answered / analytics.maxBarTotal) * 116;
+                    const missedH = Math.max(0, totalH - answeredH);
+                    const yAnswered = 144 - answeredH;
+                    const yMissed = yAnswered - missedH;
+                    const isActive = selectedBarIdx === idx;
+
+                    return (
+                      <g
+                        key={bar.key}
+                        className="cursor-pointer"
+                        onMouseEnter={() => setSelectedBarIdx(idx)}
+                        onClick={() => setSelectedBarIdx(idx)}
+                      >
+                        <rect
+                          x={idx * slotWidth + 2}
+                          y={16}
+                          width={slotWidth - 4}
+                          height={132}
+                          rx="8"
+                          className={
+                            isActive
+                              ? 'fill-[#E9A426]/12 dark:fill-[#E9A426]/14'
+                              : 'fill-transparent hover:fill-[#0E6B5C]/6 dark:hover:fill-[#FAF6F0]/5'
+                          }
+                        />
+                        {bar.total === 0 ? (
+                          <rect
+                            x={x}
+                            y={141}
+                            width={barW}
+                            height={3}
+                            rx="1.5"
+                            className="fill-[#0E6B5C]/20 dark:fill-[#FAF6F0]/15"
+                          />
+                        ) : (
+                          <>
+                            {answeredH > 0 && (
+                              <rect
+                                x={x}
+                                y={yAnswered}
+                                width={barW}
+                                height={answeredH}
+                                rx={missedH > 0 ? 0 : 4}
+                                className="fill-[#0E6B5C] dark:fill-[#2FBF71]"
+                              />
+                            )}
+                            {missedH > 0 && (
+                              <rect
+                                x={x}
+                                y={yMissed}
+                                width={barW}
+                                height={missedH}
+                                rx="4"
+                                className="fill-[#E4572E]"
+                              />
+                            )}
+                            <text
+                              x={x + barW / 2}
+                              y={Math.max(14, yMissed - 5)}
+                              textAnchor="middle"
+                              className="fill-[#355952] dark:fill-[#B9CFC9] text-[10px] font-bold"
+                            >
+                              {toBanglaNumber(bar.total)}
+                            </text>
+                          </>
+                        )}
+                        {bar.label && (
+                          <text
+                            x={x + barW / 2}
+                            y={166}
+                            textAnchor="middle"
+                            className="fill-[#4C7169] dark:fill-[#B9CFC9] text-[10px]"
+                          >
+                            {bar.label}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+            )}
+          </div>
+
+          {/* 24-HOUR PEAK DENSITY STRIP */}
+          <div className="lg:col-span-4 rounded-2xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#0E6B5C]/[0.025] dark:bg-[#06231E]/50 p-4 sm:p-5 flex flex-col justify-between gap-3">
             <div>
-              <CountUpNumber
-                value={todayCalls}
-                className="xona-digits text-5xl font-bold text-[#06231E] dark:text-[#FAF6F0]"
-              />
-              <p className="mt-1.5 text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-                মোট কল: {toBanglaNumber(totalCalls)}
+              <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                ২৪ ঘণ্টার কল ব্যস্ততা
+              </p>
+              <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] mt-0.5">
+                কোন সময়ে ক্রেতারা বেশি কল করেন তা দেখে স্টাফ শিফট ঠিক করুন।
               </p>
             </div>
 
-            {/* Subtle waveform motif */}
-            <div aria-hidden="true" className="flex items-end gap-1 h-12 pb-1">
-              {[12, 22, 16, 30, 18, 26, 14, 20, 10].map((h, i) => (
-                <span
-                  key={i}
-                  className={`w-1 rounded-full ${
-                    todayCalls > 0
-                      ? 'bg-gradient-to-t from-[#0E6B5C] to-[#E9A426]'
-                      : 'bg-[#0E6B5C]/22 dark:bg-[#FAF6F0]/16'
-                  }`}
-                  style={{ height: `${todayCalls > 0 ? h : Math.max(6, Math.round(h * 0.45))}px` }}
-                />
-              ))}
+            <div className="grid grid-cols-6 gap-1.5">
+              {analytics.currentStats.hourlyBuckets.map((cnt, hr) => {
+                const intensity = cnt === 0 ? 0 : Math.max(0.25, cnt / analytics.maxHourly);
+                return (
+                  <div
+                    key={hr}
+                    title={`${formatBanglaHourSlot(hr)}: ${toBanglaNumber(cnt)}টি কল`}
+                    className="rounded-lg border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 p-1.5 text-center transition-colors"
+                    style={{
+                      backgroundColor:
+                        cnt > 0
+                          ? `rgba(233, 164, 38, ${Math.min(0.65, intensity * 0.55)})`
+                          : undefined,
+                    }}
+                  >
+                    <p className="text-[10px] font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+                      {toBanglaNumber(hr.toString().padStart(2, '0'))}
+                    </p>
+                    <p className="text-[9px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                      {toBanglaNumber(cnt)}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-between text-[11px] text-[#4C7169] dark:text-[#B9CFC9] pt-1 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
+              <span>মোট উত্তরপ্রাপ্ত: {toBanglaNumber(analytics.currentStats.answered)}</span>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('reports')}
+                className="font-bold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+              >
+                পূর্ণ রিপোর্ট
+              </button>
             </div>
           </div>
+        </div>
+      </section>
 
-          <div className="mt-5 pt-4 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 text-xs text-[#4C7169] dark:text-[#B9CFC9] space-y-1">
-            <p className="xona-digits">
-              {todayCalls === 0
-                ? 'আজ এখনো কোনো কল আসেনি'
-                : `আজ মোট ${toBanglaNumber(todayCalls)}টি কল সম্পন্ন হয়েছে`}
-            </p>
-            <p className="text-[#0E6B5C] dark:text-[#E9A426] font-semibold xona-digits">
-              আজ অর্ডার কনফার্ম (ক্যাম্পেইন): {toBanglaNumber(campaignConfirmedToday)}টি
-            </p>
+      {/* BOTTOM SPLIT: RECENT CALLS (7 cols) + SETUP CHECKLIST (5 cols) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <section className="lg:col-span-7 xona-glass p-5 sm:p-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
+            <div>
+              <h2 className="font-serif-bn text-lg sm:text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                সাম্প্রতিক কল
+              </h2>
+              <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] mt-0.5 xona-digits">
+                সর্বশেষ {toBanglaNumber(Math.min(recentCalls.length || 6, 6))}টি কলের তালিকা
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('call-history', 'history')}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline self-start sm:self-auto cursor-pointer"
+            >
+              <span>সব কল দেখুন</span>
+              <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
+            </button>
           </div>
+
+          {callsLoading ? (
+            <div className="py-10 flex items-center justify-center gap-2.5 text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#0E6B5C] dark:text-[#E9A426]" />
+              <span>সাম্প্রতিক কল লোড হচ্ছে...</span>
+            </div>
+          ) : recentCalls.length === 0 ? (
+            <div className="mt-4 py-6 text-center space-y-3">
+              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/35 text-[#0E6B5C] dark:text-[#E9A426]">
+                <PhoneCall className="h-5 w-5" strokeWidth={1.8} />
+              </div>
+              <div className="space-y-1">
+                <p className="font-serif-bn text-base font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  এখনো কোনো কল রেকর্ড হয়নি
+                </p>
+                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] max-w-sm mx-auto">
+                  লাইভ টেস্ট কল করে আপনার AI রিসেপশনিস্টের উত্তর ও সারাংশ এখনই যাচাই করুন।
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('live-calls', 'live')}
+                className="xona-btn-primary px-4 py-2 text-xs cursor-pointer"
+              >
+                <PhoneCall className="h-3.5 w-3.5" strokeWidth={2} />
+                <span>প্রথম টেস্ট কল করুন</span>
+              </button>
+            </div>
+          ) : (
+            <div className="mt-1 divide-y divide-[#0E6B5C]/10 dark:divide-[#FAF6F0]/10">
+              {recentCalls.map((call) => {
+                const isOutbound =
+                  call.direction === 'outbound' ||
+                  call.source === 'campaign' ||
+                  call.source === 'sip-outbound' ||
+                  call.source === 'sip-ai-outbound';
+                const callDate = getCallDate(call);
+                const firstLine = getSummaryFirstLine(call.summary);
+
+                return (
+                  <button
+                    key={call.id}
+                    type="button"
+                    onClick={() => onNavigateTab('call-history', 'history')}
+                    className="w-full py-3 -mx-2 px-2 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-left hover:bg-[#0E6B5C]/[0.05] dark:hover:bg-[#FAF6F0]/[0.04] transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#0E6B5C]/35 dark:text-[#E9A426]">
+                        {isOutbound ? (
+                          <PhoneOutgoing className="h-3.5 w-3.5" strokeWidth={1.8} />
+                        ) : (
+                          <PhoneIncoming className="h-3.5 w-3.5" strokeWidth={1.8} />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
+                          {call.customerName?.trim() ||
+                            call.customerPhone?.trim() ||
+                            'অজানা কলার'}
+                        </p>
+                        <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] truncate">
+                          {firstLine || formatSourceLabel(call.source, call.isTest)}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 text-xs text-[#42665E] dark:text-[#B9CFC9] xona-digits shrink-0 pl-11 sm:pl-0">
+                      <span>{formatCallDuration(call.durationSeconds)}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{formatBanglaDateTimeWithSeparator(callDate)}</span>
+                      <ArrowUpRight className="h-3.5 w-3.5 opacity-65 shrink-0" />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </section>
 
-        {/* SETUP CHECKLIST TILE WITH REAL STATE TICKS & DEEP LINKS */}
-        <section className="lg:col-span-5 xona-glass p-6 flex flex-col justify-between">
-          <div className="flex items-center justify-between gap-3 pb-4 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
+        {/* COMPACT SETUP CHECKLIST */}
+        <section className="lg:col-span-5 xona-glass p-5 sm:p-6 flex flex-col justify-between">
+          <div className="flex items-center justify-between gap-3 pb-3.5 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
             <div>
               <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] xona-digits">
-                ৪ ধাপের প্রস্তুতি
+                ৪ ধাপের প্রস্তুতি ({toBanglaNumber(completedSteps)}/{toBanglaNumber(checklistRows.length)})
               </p>
-              <h2 className="mt-0.5 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              <h2 className="mt-0.5 font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
                 সেটআপ চেকলিস্ট
               </h2>
             </div>
-
-            {/* Progress Ring */}
-            <div className="relative h-14 w-14 flex items-center justify-center shrink-0">
-              <svg viewBox="0 0 56 56" className="h-14 w-14 -rotate-90" aria-hidden="true">
-                <circle
-                  cx="28"
-                  cy="28"
-                  r={checkRadius}
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="5"
-                  className="text-[#0E6B5C]/15 dark:text-[#FAF6F0]/12"
-                />
-                {completedSteps > 0 && (
-                  <circle
-                    cx="28"
-                    cy="28"
-                    r={checkRadius}
-                    fill="none"
-                    stroke="#2FBF71"
-                    strokeWidth="5"
-                    strokeLinecap="round"
-                    strokeDasharray={checkCircumference}
-                    strokeDashoffset={checkDashOffset}
-                  />
-                )}
-              </svg>
-              <span className="absolute text-xs font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
-                {toBanglaNumber(completedSteps)}/{toBanglaNumber(checklistRows.length)}
-              </span>
-            </div>
+            <span className="text-xs font-bold text-[#2FBF71] xona-digits">
+              {toBanglaNumber(Math.round((completedSteps / checklistRows.length) * 100))}%
+            </span>
           </div>
 
           <div className="mt-2 divide-y divide-[#0E6B5C]/10 dark:divide-[#FAF6F0]/8">
             {checklistRows.map((row) => {
               const Icon = row.icon;
               const staffBlocked = isStaff && (row.target === 'knowledge' || row.target === 'numbers');
-              if (staffBlocked) {
-                return (
-                  <div
-                    key={row.id}
-                    className="w-full py-3 flex items-center justify-between gap-3 text-left -mx-2 px-2 rounded-xl"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      {row.done ? (
-                        <CheckCircle2
-                          className="h-5 w-5 text-[#2FBF71] shrink-0"
-                          strokeWidth={2}
-                        />
-                      ) : (
-                        <Circle
-                          className="h-5 w-5 text-[#0E6B5C]/40 dark:text-[#B9CFC9]/45 shrink-0"
-                          strokeWidth={1.8}
-                        />
-                      )}
-                      <div className="min-w-0">
-                        <p
-                          className={`text-sm font-semibold truncate ${
-                            row.done
-                              ? 'text-[#4C7169] dark:text-[#B9CFC9] line-through'
-                              : 'text-[#06231E] dark:text-[#FAF6F0]'
-                          }`}
-                        >
-                          {row.label}
-                        </p>
-                        <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]/80 xona-digits">
-                          {row.meta}
-                        </p>
-                      </div>
-                    </div>
-                    <Icon className="h-4 w-4 text-[#0E6B5C]/65 dark:text-[#E9A426]/65 shrink-0" strokeWidth={1.8} />
-                  </div>
-                );
-              }
               return (
                 <button
                   key={row.id}
                   type="button"
-                  onClick={() => onNavigateTab(row.target, row.targetSubtab)}
-                  className="w-full py-3 flex items-center justify-between gap-3 text-left group hover:bg-[#0E6B5C]/[0.05] dark:hover:bg-[#FAF6F0]/[0.04] -mx-2 px-2 rounded-xl transition-colors cursor-pointer"
+                  disabled={staffBlocked}
+                  onClick={() => !staffBlocked && onNavigateTab(row.target, row.targetSubtab)}
+                  className={`w-full py-2.5 flex items-center justify-between gap-3 text-left -mx-2 px-2 rounded-xl transition-colors ${
+                    staffBlocked
+                      ? 'opacity-75 cursor-default'
+                      : 'group hover:bg-[#0E6B5C]/[0.05] dark:hover:bg-[#FAF6F0]/[0.04] cursor-pointer'
+                  }`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     {row.done ? (
-                      <CheckCircle2
-                        className="h-5 w-5 text-[#2FBF71] shrink-0"
-                        strokeWidth={2}
-                      />
+                      <CheckCircle2 className="h-4 w-4 text-[#2FBF71] shrink-0" strokeWidth={2.1} />
                     ) : (
-                      <Circle
-                        className="h-5 w-5 text-[#0E6B5C]/40 dark:text-[#B9CFC9]/45 shrink-0"
-                        strokeWidth={1.8}
-                      />
+                      <Circle className="h-4 w-4 text-[#0E6B5C]/40 dark:text-[#B9CFC9]/45 shrink-0" strokeWidth={1.8} />
                     )}
                     <div className="min-w-0">
                       <p
-                        className={`text-sm font-semibold truncate transition-colors ${
+                        className={`text-sm font-semibold truncate ${
                           row.done
                             ? 'text-[#4C7169] dark:text-[#B9CFC9] line-through'
                             : 'text-[#06231E] dark:text-[#FAF6F0] group-hover:text-[#0E6B5C] dark:group-hover:text-[#E9A426]'
@@ -615,9 +1188,9 @@ export function TenantDashboardBento({
                       </p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 text-[#0E6B5C] dark:text-[#E9A426] shrink-0">
+                  <div className="flex items-center gap-1 text-[#0E6B5C] dark:text-[#E9A426] shrink-0">
                     <Icon className="h-4 w-4 opacity-70" strokeWidth={1.8} />
-                    <ArrowUpRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" strokeWidth={2} />
+                    {!staffBlocked && <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />}
                   </div>
                 </button>
               );
@@ -637,161 +1210,7 @@ export function TenantDashboardBento({
             </div>
           )}
         </section>
-
-        {/* QUICK ACTIONS TILE — 3 VISUALLY DISTINCT CONTROLS */}
-        <section className="md:col-span-2 lg:col-span-3 xona-glass p-6 flex flex-col justify-between gap-3">
-          <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            দ্রুত অ্যাকশন
-          </h2>
-
-          <div className="space-y-2.5 flex-1 flex flex-col justify-center">
-            <button
-              type="button"
-              onClick={() => onNavigateTab('live-calls', 'live')}
-              className="xona-btn-primary w-full justify-between px-4 py-3 text-sm cursor-pointer"
-            >
-              <span className="inline-flex items-center gap-2.5">
-                <PhoneCall className="h-4 w-4 shrink-0" strokeWidth={2} />
-                <span>টেস্ট কল করুন</span>
-              </span>
-              <ArrowUpRight className="h-4 w-4 shrink-0" strokeWidth={2} />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigateTab(isStaff ? 'call-history' : 'knowledge')}
-              className="w-full flex items-center justify-between gap-2 rounded-2xl bg-[#0E6B5C] text-[#FAF6F0] px-4 py-3 text-sm font-semibold shadow-[0_8px_20px_-8px_rgba(14,107,92,0.75)] transition-transform duration-150 hover:-translate-y-0.5 hover:brightness-110 cursor-pointer"
-            >
-              <span className="inline-flex items-center gap-2.5">
-                <BookOpen className="h-4 w-4 shrink-0 text-[#E9A426]" strokeWidth={1.9} />
-                <span>{isStaff ? 'কল হিস্ট্রি দেখুন' : 'জ্ঞান যোগ করুন'}</span>
-              </span>
-              <ArrowUpRight className="h-4 w-4 shrink-0 opacity-80" strokeWidth={2} />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigateTab('staff')}
-              className="w-full flex items-center justify-between gap-2 rounded-2xl border border-[#0E6B5C]/25 dark:border-[#FAF6F0]/18 bg-transparent px-4 py-3 text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0] transition-colors hover:border-[#E9A426] hover:text-[#0E6B5C] dark:hover:text-[#E9A426] cursor-pointer"
-            >
-              <span className="inline-flex items-center gap-2.5">
-                <Users className="h-4 w-4 shrink-0" strokeWidth={1.8} />
-                <span>{isStaff ? 'স্টাফ বোর্ড দেখুন' : 'স্টাফ যোগ করুন'}</span>
-              </span>
-              <ArrowUpRight className="h-4 w-4 shrink-0 opacity-70" strokeWidth={2} />
-            </button>
-          </div>
-        </section>
       </div>
-
-      {/* WIDE RECENT CALLS TILE (reads real tenants/{tenantId}/calls + incomingCalls, zero skeleton duplication) */}
-      <section className="xona-glass p-6 sm:p-7">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-5 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
-          <div>
-            <h2 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              সাম্প্রতিক কল
-            </h2>
-            <p className="text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9] mt-0.5 xona-digits">
-              সর্বশেষ {toBanglaNumber(Math.min(recentCalls.length || 5, 5))}টি কলের তালিকা
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigateTab('call-history', 'history')}
-            className="inline-flex items-center gap-1 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline self-start sm:self-auto cursor-pointer"
-          >
-            <span>সব কল দেখুন</span>
-            <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
-          </button>
-        </div>
-
-        {callsLoading ? (
-          <div className="py-10 flex items-center justify-center gap-2.5 text-sm text-[#4C7169] dark:text-[#B9CFC9]">
-            <Loader2 className="h-4 w-4 animate-spin text-[#0E6B5C] dark:text-[#E9A426]" />
-            <span>সাম্প্রতিক কল লোড হচ্ছে...</span>
-          </div>
-        ) : recentCalls.length === 0 ? (
-          <div className="mt-5 py-7 text-center space-y-4">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/35 text-[#0E6B5C] dark:text-[#E9A426]">
-              <PhoneCall className="h-5 w-5" strokeWidth={1.8} />
-            </div>
-            <div className="space-y-1">
-              <p className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                এখনো কোনো কল রেকর্ড হয়নি
-              </p>
-              <p className="text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9] max-w-md mx-auto">
-                লাইভ টেস্ট কল করে আপনার AI রিসেপশনিস্টের উত্তর ও সারাংশ এখনই যাচাই করুন।
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center justify-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => onNavigateTab('live-calls', 'live')}
-                className="xona-btn-primary px-5 py-2.5 text-xs sm:text-sm cursor-pointer"
-              >
-                <PhoneCall className="h-4 w-4" strokeWidth={2} />
-                <span>প্রথম টেস্ট কল করুন</span>
-              </button>
-              {!isStaff && (
-                <button
-                  type="button"
-                  onClick={() => onNavigateTab('numbers')}
-                  className="xona-btn-secondary px-4 py-2.5 text-xs sm:text-sm cursor-pointer"
-                >
-                  <span>উইজেট ও নাম্বার সেটআপ</span>
-                </button>
-              )}
-            </div>
-          </div>
-        ) : (
-          <div className="mt-2 divide-y divide-[#0E6B5C]/10 dark:divide-[#FAF6F0]/10">
-            {recentCalls.map((call) => {
-              const isOutbound =
-                call.direction === 'outbound' ||
-                call.source === 'campaign' ||
-                call.source === 'sip-outbound' ||
-                call.source === 'sip-ai-outbound';
-              const callDate = getCallDate(call);
-              const firstLine = getSummaryFirstLine(call.summary);
-
-              return (
-                <button
-                  key={call.id}
-                  type="button"
-                  onClick={() => onNavigateTab('call-history', 'history')}
-                  className="w-full py-3.5 -mx-2 px-2 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-left hover:bg-[#0E6B5C]/[0.05] dark:hover:bg-[#FAF6F0]/[0.04] transition-colors cursor-pointer"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#0E6B5C]/35 dark:text-[#E9A426]">
-                      {isOutbound ? (
-                        <PhoneOutgoing className="h-4 w-4" strokeWidth={1.8} />
-                      ) : (
-                        <PhoneIncoming className="h-4 w-4" strokeWidth={1.8} />
-                      )}
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
-                        {call.customerName?.trim() ||
-                          call.customerPhone?.trim() ||
-                          'অজানা কলার'}
-                      </p>
-                      <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] truncate">
-                        {firstLine || formatSourceLabel(call.source, call.isTest)}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2.5 text-xs text-[#42665E] dark:text-[#B9CFC9] xona-digits shrink-0 pl-12 sm:pl-0">
-                    <span>{formatCallDuration(call.durationSeconds)}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{formatBanglaDateTimeWithSeparator(callDate)}</span>
-                    <ArrowUpRight className="h-3.5 w-3.5 opacity-65 shrink-0" />
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </section>
     </div>
   );
 }

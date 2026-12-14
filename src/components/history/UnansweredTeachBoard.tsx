@@ -26,6 +26,8 @@ interface UnansweredTeachBoardProps {
   dismissingQuestion: string | null;
   onTeach: (question: string) => void;
   onDismiss: (question: string) => Promise<void>;
+  onBulkDismiss?: (questions: string[]) => Promise<void>;
+  onBulkApprove?: (questions: string[], sharedAnswer: string) => Promise<void>;
   onInspectCall?: (callId: string) => void;
   onOpenKnowledge?: () => void;
   onStartTestCall?: () => void;
@@ -39,6 +41,8 @@ export function UnansweredTeachBoard({
   dismissingQuestion,
   onTeach,
   onDismiss,
+  onBulkDismiss,
+  onBulkApprove,
   onInspectCall,
   onOpenKnowledge,
   onStartTestCall,
@@ -46,6 +50,10 @@ export function UnansweredTeachBoard({
   const [confirmDismissQuestion, setConfirmDismissQuestion] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<SortBy>('frequency');
+  const [selectedSet, setSelectedSet] = useState<Set<string>>(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkApproveOpen, setBulkApproveOpen] = useState(false);
+  const [bulkAnswerText, setBulkAnswerText] = useState('');
 
   const totalOccurrences = useMemo(
     () => groups.reduce((acc, g) => acc + g.count, 0),
@@ -194,6 +202,74 @@ export function UnansweredTeachBoard({
             </button>
           </div>
         </div>
+
+        {/* Bulk Selection & Actions Bar */}
+        {(onBulkDismiss || onBulkApprove) && visibleGroups.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#274640] dark:text-[#D3E3DE] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={
+                  visibleGroups.length > 0 &&
+                  visibleGroups.every((g) => selectedSet.has(g.question))
+                }
+                onChange={(e) => {
+                  if (e.target.checked) {
+                    setSelectedSet(new Set(visibleGroups.map((g) => g.question)));
+                  } else {
+                    setSelectedSet(new Set());
+                  }
+                }}
+                className="h-4 w-4 accent-[#0E6B5C] rounded"
+              />
+              <span className="xona-digits">
+                সব নির্বাচন করুন ({toBanglaNumber(selectedSet.size)} নির্বাচিত)
+              </span>
+            </label>
+
+            {selectedSet.size > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                {onBulkApprove && (
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={() => {
+                      setBulkAnswerText('');
+                      setBulkApproveOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[#0E6B5C] text-[#FAF6F0] px-3.5 py-1.5 text-xs font-semibold hover:brightness-110 cursor-pointer disabled:opacity-55"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    <span>একসাথে অনুমোদন ({toBanglaNumber(selectedSet.size)})</span>
+                  </button>
+                )}
+                {onBulkDismiss && (
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={async () => {
+                      setBulkBusy(true);
+                      try {
+                        await onBulkDismiss(Array.from(selectedSet));
+                        setSelectedSet(new Set());
+                      } finally {
+                        setBulkBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[#E4572E]/45 bg-[#E4572E]/10 px-3.5 py-1.5 text-xs font-semibold text-[#B53714] dark:text-[#FCA58B] hover:bg-[#E4572E]/20 cursor-pointer disabled:opacity-55"
+                  >
+                    {bulkBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                    <span>একসাথে বাদ দিন</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Distinct Editorial Teach Cards (Clean hairline borders, no thick left bar) */}
@@ -215,18 +291,36 @@ export function UnansweredTeachBoard({
           {visibleGroups.map((item) => {
             const isBusy = dismissingQuestion === item.question;
             const firstCallId = item.callIds[0];
+            const isChecked = selectedSet.has(item.question);
 
             return (
               <article
                 key={item.question}
-                className="xona-glass xona-card-lift p-5 sm:p-6 flex flex-col justify-between gap-5 border-[#E9A426]/28"
+                className={`xona-glass xona-card-lift p-5 sm:p-6 flex flex-col justify-between gap-5 ${
+                  isChecked ? 'border-[#0E6B5C] ring-1 ring-[#0E6B5C]/40' : 'border-[#E9A426]/28'
+                }`}
               >
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="inline-flex items-center gap-1.5 font-bold text-[#8F5F09] dark:text-[#E9A426] xona-digits">
+                    <label className="inline-flex items-center gap-2 font-bold text-[#8F5F09] dark:text-[#E9A426] xona-digits cursor-pointer">
+                      {(onBulkDismiss || onBulkApprove) && (
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={(e) => {
+                            setSelectedSet((prev) => {
+                              const next = new Set(prev);
+                              if (e.target.checked) next.add(item.question);
+                              else next.delete(item.question);
+                              return next;
+                            });
+                          }}
+                          className="h-4 w-4 accent-[#0E6B5C] rounded"
+                        />
+                      )}
                       <HelpCircle className="h-3.5 w-3.5" strokeWidth={2} />
                       <span>{toBanglaNumber(item.count)}টি কলে জিজ্ঞাসিত</span>
-                    </span>
+                    </label>
                     <span className="inline-flex items-center gap-1 text-[#4C7169] dark:text-[#B9CFC9] xona-digits shrink-0">
                       <Calendar className="h-3.5 w-3.5 opacity-75" strokeWidth={1.8} />
                       <span>{formatBanglaDateTimeWithSeparator(item.latestDate)}</span>
@@ -327,6 +421,68 @@ export function UnansweredTeachBoard({
                     <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
                   )}
                   <span>হ্যাঁ, বাদ দিন</span>
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+      {/* Bulk Approve to FAQ Modal */}
+      <AnimatePresence>
+        {bulkApproveOpen && onBulkApprove && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => !bulkBusy && setBulkApproveOpen(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#06231E]/78 backdrop-blur-sm p-4"
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-[22px] border border-[#FAF6F0]/15 bg-[#FAF6F0] dark:bg-[#0A2E27] p-6 space-y-4 shadow-2xl"
+            >
+              <h3 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                একসাথে {toBanglaNumber(selectedSet.size)}টি প্রশ্ন অনুমোদন করুন
+              </h3>
+              <p className="text-xs text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
+                নির্বাচিত প্রশ্নগুলোর জন্য একটি সাধারণ উত্তর লিখুন (পরে জ্ঞানভাণ্ডার থেকে আলাদা করে সম্পাদনা করা যাবে):
+              </p>
+              <textarea
+                rows={3}
+                value={bulkAnswerText}
+                onChange={(e) => setBulkAnswerText(e.target.value)}
+                placeholder="যেমন: এই বিষয়ে বিস্তারিত জানতে আমাদের সাপোর্ট টিমের সাথে কথা বলুন অথবা কলব্যাক অনুরোধ করুন।"
+                className="xona-input text-sm"
+              />
+              <div className="flex items-center justify-end gap-3 pt-1">
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() => setBulkApproveOpen(false)}
+                  className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={async () => {
+                    setBulkBusy(true);
+                    try {
+                      await onBulkApprove(Array.from(selectedSet), bulkAnswerText);
+                      setSelectedSet(new Set());
+                      setBulkApproveOpen(false);
+                    } finally {
+                      setBulkBusy(false);
+                    }
+                  }}
+                  className="xona-btn-primary px-5 py-2 text-xs cursor-pointer disabled:opacity-55"
+                >
+                  {bulkBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>FAQ হিসেবে সংরক্ষণ করুন</span>
                 </button>
               </div>
             </motion.div>

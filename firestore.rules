@@ -121,7 +121,7 @@ service cloud.firestore {
     }
 
     function isValidTenantIntegration(data, providerId) {
-      return providerId in ['kenax', 'payverify', 'wordpress', 'shopify', 'webhook'] &&
+      return providerId in ['kenax', 'payverify', 'wordpress', 'shopify', 'pathao', 'steadfast', 'whatsapp', 'sms', 'google_sheets', 'webhook'] &&
         data.keys().hasAll(['providerId', 'enabled', 'events', 'hasSecret', 'updatedAt']) &&
         data.keys().hasOnly([
           'providerId', 'enabled', 'endpointUrl', 'storeDomain', 'events',
@@ -162,7 +162,7 @@ service cloud.firestore {
         data.label is string &&
         data.label.size() >= 1 &&
         data.label.size() <= 80 &&
-        data.provider in ['general', 'kenax', 'payverify', 'wordpress', 'shopify', 'webhook'] &&
+        data.provider in ['general', 'kenax', 'payverify', 'wordpress', 'shopify', 'pathao', 'steadfast', 'whatsapp', 'sms', 'google_sheets', 'webhook'] &&
         data.keyPrefix is string &&
         data.keyPrefix.size() >= 3 &&
         data.keyPrefix.size() <= 30 &&
@@ -192,7 +192,7 @@ service cloud.firestore {
         ]) &&
         data.logId == logId &&
         isValidId(data.logId) &&
-        data.providerId in ['kenax', 'payverify', 'wordpress', 'shopify', 'webhook'] &&
+        data.providerId in ['kenax', 'payverify', 'wordpress', 'shopify', 'pathao', 'steadfast', 'whatsapp', 'sms', 'google_sheets', 'webhook'] &&
         data.event in ['test.ping', 'call.ended', 'call.missed', 'callback.created', 'order.confirmed', 'campaign.completed'] &&
         data.targetUrl is string &&
         data.targetUrl.size() >= 8 &&
@@ -209,6 +209,164 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidKnowledgeVersion(data, tenantId) {
+      return data.keys().hasAll([
+          'tenantId', 'itemId', 'action', 'type', 'category', 'title', 'body', 'actorName', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'tenantId', 'itemId', 'action', 'type', 'category', 'title', 'body', 'actorName', 'createdAt'
+        ]) &&
+        data.tenantId == tenantId &&
+        isValidId(data.tenantId) &&
+        data.itemId is string &&
+        data.itemId.size() >= 1 &&
+        data.itemId.size() <= 128 &&
+        data.action in ['updated', 'deleted', 'restored'] &&
+        data.type in ['faq', 'block'] &&
+        data.category in ['business', 'products', 'delivery', 'returns', 'payment', 'order_process', 'other'] &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 220 &&
+        data.body is string &&
+        data.body.size() >= 1 &&
+        data.body.size() <= 4000 &&
+        data.actorName is string &&
+        data.actorName.size() >= 1 &&
+        data.actorName.size() <= 100 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTenantOrder(data, tenantId) {
+      return data.keys().hasAll([
+          'orderNumber', 'tenantId', 'customerName', 'customerPhone', 'itemsSummary',
+          'amountBdt', 'status', 'source', 'courier', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orderNumber', 'tenantId', 'customerName', 'customerPhone', 'address', 'itemsSummary',
+          'amountBdt', 'status', 'source', 'courier', 'trackingCode', 'callId', 'note',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.tenantId == tenantId &&
+        isValidId(data.tenantId) &&
+        data.orderNumber is string &&
+        data.orderNumber.size() >= 2 &&
+        data.orderNumber.size() <= 40 &&
+        data.customerName is string &&
+        data.customerName.size() >= 1 &&
+        data.customerName.size() <= 120 &&
+        data.customerPhone is string &&
+        data.customerPhone.size() >= 4 &&
+        data.customerPhone.size() <= 30 &&
+        (!('address' in data) || data.address == null || (data.address is string && data.address.size() <= 300)) &&
+        data.itemsSummary is string &&
+        data.itemsSummary.size() >= 1 &&
+        data.itemsSummary.size() <= 400 &&
+        data.amountBdt is number &&
+        data.amountBdt >= 0 &&
+        data.amountBdt <= 100000000 &&
+        data.status in ['new', 'confirmed', 'packed', 'shipped', 'delivered', 'cancelled'] &&
+        data.source in ['ai_call', 'staff_call', 'manual', 'campaign'] &&
+        data.courier in ['manual', 'pathao', 'steadfast'] &&
+        (!('trackingCode' in data) || data.trackingCode == null || (data.trackingCode is string && data.trackingCode.size() <= 80)) &&
+        (!('callId' in data) || data.callId == null || (data.callId is string && data.callId.size() <= 128)) &&
+        (!('note' in data) || data.note == null || (data.note is string && data.note.size() <= 500)) &&
+        data.createdByUid is string &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInboxTask(data, tenantId) {
+      return data.keys().hasAll([
+          'tenantId', 'title', 'channel', 'priority', 'status', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'tenantId', 'title', 'customerName', 'customerPhone', 'channel', 'priority',
+          'status', 'assigneeUid', 'assigneeName', 'note', 'dueLabel',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.tenantId == tenantId &&
+        isValidId(data.tenantId) &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 180 &&
+        (!('customerName' in data) || data.customerName == null || (data.customerName is string && data.customerName.size() <= 120)) &&
+        (!('customerPhone' in data) || data.customerPhone == null || (data.customerPhone is string && data.customerPhone.size() <= 30)) &&
+        data.channel in ['call', 'callback', 'whatsapp', 'order'] &&
+        data.priority in ['high', 'normal', 'low'] &&
+        data.status in ['open', 'done'] &&
+        (!('assigneeUid' in data) || data.assigneeUid == null || (data.assigneeUid is string && data.assigneeUid.size() <= 128)) &&
+        (!('assigneeName' in data) || data.assigneeName == null || (data.assigneeName is string && data.assigneeName.size() <= 120)) &&
+        (!('note' in data) || data.note == null || (data.note is string && data.note.size() <= 600)) &&
+        (!('dueLabel' in data) || data.dueLabel == null || (data.dueLabel is string && data.dueLabel.size() <= 60)) &&
+        data.createdByUid is string &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAiAgentProfile(data, tenantId) {
+      return data.keys().hasAll([
+          'tenantId', 'name', 'roleTitle', 'voice', 'tone', 'greeting',
+          'instructions', 'channelScope', 'active', 'isDefault', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'tenantId', 'name', 'roleTitle', 'voice', 'tone', 'greeting',
+          'instructions', 'channelScope', 'active', 'isDefault', 'createdAt', 'updatedAt'
+        ]) &&
+        data.tenantId == tenantId &&
+        isValidId(data.tenantId) &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 80 &&
+        data.roleTitle is string &&
+        data.roleTitle.size() >= 1 &&
+        data.roleTitle.size() <= 100 &&
+        data.voice in ['female', 'male'] &&
+        data.tone in ['friendly', 'formal', 'sales'] &&
+        data.greeting is string &&
+        data.greeting.size() <= 500 &&
+        data.instructions is string &&
+        data.instructions.size() <= 2000 &&
+        data.channelScope in ['all', 'widget', '096', 'outbound'] &&
+        data.active is bool &&
+        data.isDefault is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAutomationRule(data, tenantId) {
+      return data.keys().hasAll([
+          'tenantId', 'name', 'trigger', 'action', 'templateText',
+          'delayMinutes', 'enabled', 'runCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'tenantId', 'name', 'trigger', 'action', 'channelTarget', 'templateText',
+          'delayMinutes', 'enabled', 'runCount', 'lastRunAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.tenantId == tenantId &&
+        isValidId(data.tenantId) &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 120 &&
+        data.trigger in ['call_missed', 'order_confirmed', 'callback_created', 'after_hours_call', 'low_balance'] &&
+        data.action in ['whatsapp_template', 'sms_template', 'create_callback', 'courier_webhook', 'google_sheet_sync', 'owner_alert'] &&
+        (!('channelTarget' in data) || data.channelTarget == null || (data.channelTarget is string && data.channelTarget.size() <= 200)) &&
+        data.templateText is string &&
+        data.templateText.size() >= 1 &&
+        data.templateText.size() <= 1000 &&
+        data.delayMinutes is number &&
+        data.delayMinutes >= 0 &&
+        data.delayMinutes <= 1440 &&
+        data.enabled is bool &&
+        data.runCount is number &&
+        data.runCount >= 0 &&
+        data.runCount <= 10000000 &&
+        (!('lastRunAt' in data) || data.lastRunAt == null || data.lastRunAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidSuperAdminSettings(data) {
       return data.keys().hasAll(['emails']) &&
         data.keys().hasOnly(['emails']) &&
@@ -220,7 +378,9 @@ service cloud.firestore {
     function isValidLaunchSettings(data) {
       return data.keys().hasOnly([
           'heroTitle', 'heroSubtitle', 'heroCtaLabel',
-          'demoCapMinutes', 'demoTenantId', 'demoWidgetKey',
+          'demoEnabled', 'demoCapMinutes', 'demoTenantId', 'demoWidgetKey',
+          'demoBudgetMinutes', 'demoDailyCapMinutes', 'demoMaxCallsPerVisitorPerDay',
+          'demoAllowedOrigins',
           'trialMinutes', 'announcementActive', 'announcementText',
           'maintenanceMode', 'maintenanceText',
           'faqs', 'contact', 'policies', 'updatedAt'
@@ -228,9 +388,18 @@ service cloud.firestore {
         (!('heroTitle' in data) || (data.heroTitle is string && data.heroTitle.size() <= 200)) &&
         (!('heroSubtitle' in data) || (data.heroSubtitle is string && data.heroSubtitle.size() <= 600)) &&
         (!('heroCtaLabel' in data) || (data.heroCtaLabel is string && data.heroCtaLabel.size() <= 100)) &&
+        (!('demoEnabled' in data) || data.demoEnabled is bool) &&
         (!('demoCapMinutes' in data) || (data.demoCapMinutes is number && data.demoCapMinutes >= 1 && data.demoCapMinutes <= 15)) &&
         (!('demoTenantId' in data) || (data.demoTenantId is string && data.demoTenantId.size() <= 128)) &&
         (!('demoWidgetKey' in data) || (data.demoWidgetKey is string && data.demoWidgetKey.size() <= 128)) &&
+        (!('demoBudgetMinutes' in data) || (data.demoBudgetMinutes is number && data.demoBudgetMinutes >= 1 && data.demoBudgetMinutes <= 100000)) &&
+        (!('demoDailyCapMinutes' in data) || (data.demoDailyCapMinutes is number && data.demoDailyCapMinutes >= 1 && data.demoDailyCapMinutes <= 10000)) &&
+        (!('demoMaxCallsPerVisitorPerDay' in data) || (data.demoMaxCallsPerVisitorPerDay is number && data.demoMaxCallsPerVisitorPerDay >= 1 && data.demoMaxCallsPerVisitorPerDay <= 20)) &&
+        (!('demoAllowedOrigins' in data) || (
+          data.demoAllowedOrigins is list &&
+          data.demoAllowedOrigins.size() <= 10 &&
+          (data.demoAllowedOrigins.size() == 0 || (data.demoAllowedOrigins[0] is string && data.demoAllowedOrigins[0].size() >= 8 && data.demoAllowedOrigins[0].size() <= 200))
+        )) &&
         (!('trialMinutes' in data) || (data.trialMinutes is number && data.trialMinutes >= 0 && data.trialMinutes <= 60)) &&
         (!('announcementActive' in data) || data.announcementActive is bool) &&
         (!('announcementText' in data) || (data.announcementText is string && data.announcementText.size() <= 300)) &&
@@ -240,6 +409,191 @@ service cloud.firestore {
         (!('contact' in data) || (data.contact is map && data.contact.keys().hasOnly(['phone', 'whatsapp', 'email', 'address', 'hours']))) &&
         (!('policies' in data) || (data.policies is map && data.policies.keys().hasOnly(['privacy', 'terms', 'refund']))) &&
         (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidDemoUsage(data) {
+      return data.keys().hasAll([
+          'totalCalls', 'totalMinutesUsed', 'todayCalls', 'todayMinutesUsed', 'todayDateKey'
+        ]) &&
+        data.keys().hasOnly([
+          'totalCalls', 'totalMinutesUsed', 'todayCalls', 'todayMinutesUsed', 'todayDateKey', 'updatedAt'
+        ]) &&
+        data.totalCalls is number &&
+        data.totalCalls >= 0 &&
+        data.totalCalls <= 10000000 &&
+        data.totalMinutesUsed is number &&
+        data.totalMinutesUsed >= 0 &&
+        data.totalMinutesUsed <= 10000000 &&
+        data.todayCalls is number &&
+        data.todayCalls >= 0 &&
+        data.todayCalls <= 100000 &&
+        data.todayMinutesUsed is number &&
+        data.todayMinutesUsed >= 0 &&
+        data.todayMinutesUsed <= 100000 &&
+        data.todayDateKey is string &&
+        data.todayDateKey.size() >= 8 &&
+        data.todayDateKey.size() <= 16 &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidAdminAuditLog(data) {
+      return data.keys().hasAll([
+          'action', 'category', 'targetType', 'targetId', 'targetLabel',
+          'details', 'actorUid', 'actorEmail', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'action', 'category', 'targetType', 'targetId', 'targetLabel',
+          'details', 'actorUid', 'actorEmail', 'createdAt'
+        ]) &&
+        data.action is string &&
+        data.action.size() >= 1 &&
+        data.action.size() <= 80 &&
+        data.category in ['tenant', 'impersonation', 'billing', 'plans', 'launch', 'demo', 'security', 'incident', 'ticket', 'settings'] &&
+        data.targetType is string &&
+        data.targetType.size() >= 1 &&
+        data.targetType.size() <= 40 &&
+        data.targetId is string &&
+        data.targetId.size() >= 1 &&
+        data.targetId.size() <= 128 &&
+        data.targetLabel is string &&
+        data.targetLabel.size() >= 1 &&
+        data.targetLabel.size() <= 160 &&
+        data.details is string &&
+        data.details.size() >= 1 &&
+        data.details.size() <= 600 &&
+        data.actorUid is string &&
+        data.actorUid.size() >= 1 &&
+        data.actorUid.size() <= 128 &&
+        data.actorEmail is string &&
+        data.actorEmail.size() >= 3 &&
+        data.actorEmail.size() <= 254 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidLaunchHistory(data) {
+      return data.keys().hasAll([
+          'section', 'sectionLabel', 'summary', 'actorUid', 'actorEmail', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'section', 'sectionLabel', 'summary', 'actorUid', 'actorEmail', 'createdAt'
+        ]) &&
+        data.section in ['demo_hero', 'announcement_maintenance', 'faqs', 'contact', 'policies'] &&
+        data.sectionLabel is string &&
+        data.sectionLabel.size() >= 1 &&
+        data.sectionLabel.size() <= 100 &&
+        data.summary is string &&
+        data.summary.size() >= 1 &&
+        data.summary.size() <= 400 &&
+        data.actorUid is string &&
+        data.actorUid.size() >= 1 &&
+        data.actorUid.size() <= 128 &&
+        data.actorEmail is string &&
+        data.actorEmail.size() >= 3 &&
+        data.actorEmail.size() <= 254 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSystemIncident(data) {
+      return data.keys().hasAll([
+          'title', 'component', 'severity', 'status', 'details', 'actorEmail', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'component', 'severity', 'status', 'details', 'resolutionNote',
+          'actorEmail', 'createdAt', 'updatedAt', 'resolvedAt'
+        ]) &&
+        data.title is string &&
+        data.title.size() >= 2 &&
+        data.title.size() <= 180 &&
+        data.component in ['worker', 'firestore', 'billing', 'widget', 'telephony', 'platform'] &&
+        data.severity in ['minor', 'major', 'critical'] &&
+        data.status in ['investigating', 'identified', 'monitoring', 'resolved'] &&
+        data.details is string &&
+        data.details.size() >= 2 &&
+        data.details.size() <= 1500 &&
+        (!('resolutionNote' in data) || data.resolutionNote == null || (data.resolutionNote is string && data.resolutionNote.size() <= 1000)) &&
+        data.actorEmail is string &&
+        data.actorEmail.size() >= 3 &&
+        data.actorEmail.size() <= 254 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        (!('resolvedAt' in data) || data.resolvedAt == null || data.resolvedAt is timestamp);
+    }
+
+    function isValidSupportTicket(data) {
+      return data.keys().hasAll([
+          'ticketCode', 'requesterName', 'requesterEmail', 'subject', 'message',
+          'category', 'priority', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ticketCode', 'tenantId', 'tenantName', 'requesterName', 'requesterEmail',
+          'subject', 'message', 'category', 'priority', 'status',
+          'adminNotes', 'assignedToEmail', 'createdByUid',
+          'createdAt', 'updatedAt', 'resolvedAt'
+        ]) &&
+        data.ticketCode is string &&
+        data.ticketCode.size() >= 4 &&
+        data.ticketCode.size() <= 32 &&
+        (!('tenantId' in data) || data.tenantId == null || (data.tenantId is string && data.tenantId.size() <= 128)) &&
+        (!('tenantName' in data) || data.tenantName == null || (data.tenantName is string && data.tenantName.size() <= 120)) &&
+        data.requesterName is string &&
+        data.requesterName.size() >= 1 &&
+        data.requesterName.size() <= 100 &&
+        data.requesterEmail is string &&
+        data.requesterEmail.size() >= 3 &&
+        data.requesterEmail.size() <= 254 &&
+        data.subject is string &&
+        data.subject.size() >= 2 &&
+        data.subject.size() <= 200 &&
+        data.message is string &&
+        data.message.size() >= 2 &&
+        data.message.size() <= 2500 &&
+        data.category in ['billing', 'technical', 'telephony', 'account', 'other'] &&
+        data.priority in ['low', 'normal', 'high', 'urgent'] &&
+        data.status in ['open', 'in_progress', 'resolved'] &&
+        (!('adminNotes' in data) || data.adminNotes == null || (data.adminNotes is string && data.adminNotes.size() <= 2000)) &&
+        (!('assignedToEmail' in data) || data.assignedToEmail == null || (data.assignedToEmail is string && data.assignedToEmail.size() <= 254)) &&
+        (!('createdByUid' in data) || data.createdByUid == null || (data.createdByUid is string && data.createdByUid.size() <= 128)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        (!('resolvedAt' in data) || data.resolvedAt == null || data.resolvedAt is timestamp);
+    }
+
+    function isValidDemoSession(data, sessionId) {
+      return data.keys().hasAll([
+          'sessionId', 'visitorId', 'widgetKey', 'tenantId', 'origin', 'status',
+          'durationSeconds', 'minutesUsed', 'endedByCap', 'privacyAccepted', 'dateKey', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sessionId', 'visitorId', 'widgetKey', 'tenantId', 'origin', 'status',
+          'durationSeconds', 'minutesUsed', 'endedByCap', 'privacyAccepted', 'dateKey',
+          'convertedToSignup', 'convertedAt', 'createdAt', 'endedAt'
+        ]) &&
+        data.sessionId == sessionId &&
+        isValidId(data.sessionId) &&
+        data.visitorId is string &&
+        isValidId(data.visitorId) &&
+        data.widgetKey is string &&
+        isValidId(data.widgetKey) &&
+        data.tenantId is string &&
+        data.tenantId == 'xona_public_demo' &&
+        data.origin is string &&
+        data.origin.size() <= 200 &&
+        data.status in ['started', 'completed', 'capped', 'blocked', 'failed'] &&
+        data.durationSeconds is number &&
+        data.durationSeconds >= 0 &&
+        data.durationSeconds <= 900 &&
+        data.minutesUsed is number &&
+        data.minutesUsed >= 0 &&
+        data.minutesUsed <= 15 &&
+        data.endedByCap is bool &&
+        data.privacyAccepted is bool &&
+        data.dateKey is string &&
+        data.dateKey.size() >= 8 &&
+        data.dateKey.size() <= 16 &&
+        (!('convertedToSignup' in data) || data.convertedToSignup is bool) &&
+        (!('convertedAt' in data) || data.convertedAt == null || data.convertedAt is timestamp) &&
+        data.createdAt is timestamp &&
+        (!('endedAt' in data) || data.endedAt == null || data.endedAt is timestamp);
     }
 
     function isValidTenantSetup(setup) {
@@ -458,6 +812,7 @@ service cloud.firestore {
           'aiRules', 'liveData', 'widgetKey', 'allowedOrigins', 'widgetSettings',
           'alertSettings', 'recordingConsentEnabled', 'crmSettings',
           'securitySettings', 'abuseSettings', 'billingPreferences',
+          'language', 'timezone',
           'trialGranted', 'trialGrantedAt', 'trialMinutesCredited',
           'plan', 'minutesBalance', 'status', 'statusReason', 'todayCalls', 'totalCalls',
           'createdAt', 'updatedAt', 'lastCallAt'
@@ -498,6 +853,8 @@ service cloud.firestore {
         (!('securitySettings' in data) || isValidTenantSecuritySettings(data.securitySettings)) &&
         (!('abuseSettings' in data) || isValidTenantAbuseSettings(data.abuseSettings)) &&
         (!('billingPreferences' in data) || isValidBillingPreferences(data.billingPreferences)) &&
+        (!('language' in data) || (data.language is string && data.language in ['bn', 'bn-en'])) &&
+        (!('timezone' in data) || (data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 60)) &&
         (!('trialGranted' in data) || data.trialGranted is bool) &&
         (!('trialGrantedAt' in data) || data.trialGrantedAt == null || data.trialGrantedAt is timestamp) &&
         (!('trialMinutesCredited' in data) || (data.trialMinutesCredited is number && data.trialMinutesCredited >= 0 && data.trialMinutesCredited <= 60)) &&
@@ -546,6 +903,8 @@ service cloud.firestore {
         (!diffKeys.hasAny(['securitySettings']) || isValidTenantSecuritySettings(data.securitySettings)) &&
         (!diffKeys.hasAny(['abuseSettings']) || isValidTenantAbuseSettings(data.abuseSettings)) &&
         (!diffKeys.hasAny(['billingPreferences']) || isValidBillingPreferences(data.billingPreferences)) &&
+        (!diffKeys.hasAny(['language']) || (data.language is string && data.language in ['bn', 'bn-en'])) &&
+        (!diffKeys.hasAny(['timezone']) || (data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 60)) &&
         (!diffKeys.hasAny(['updatedAt']) || data.updatedAt == request.time);
     }
 
@@ -1595,6 +1954,159 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Settings: Public Demo Usage Counters (strictly non-PII numeric budget/daily cap counters)
+    match /settings/demoUsage {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isValidDemoUsage(incoming()) &&
+        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time) &&
+        (
+          isSuperAdmin() ||
+          (
+            incoming().totalCalls <= 1 &&
+            incoming().todayCalls <= 1 &&
+            incoming().totalMinutesUsed <= 3 &&
+            incoming().todayMinutesUsed <= 3
+          )
+        );
+      allow update: if isValidDemoUsage(incoming()) &&
+        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time) &&
+        (
+          isSuperAdmin() ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'totalCalls', 'totalMinutesUsed', 'todayCalls', 'todayMinutesUsed', 'todayDateKey', 'updatedAt'
+            ]) &&
+            incoming().totalCalls >= existing().totalCalls &&
+            incoming().totalCalls <= existing().totalCalls + 1 &&
+            incoming().totalMinutesUsed >= existing().totalMinutesUsed &&
+            incoming().totalMinutesUsed <= existing().totalMinutesUsed + 3 &&
+            (
+              (
+                incoming().todayDateKey == existing().todayDateKey &&
+                incoming().todayCalls >= existing().todayCalls &&
+                incoming().todayCalls <= existing().todayCalls + 1 &&
+                incoming().todayMinutesUsed >= existing().todayMinutesUsed &&
+                incoming().todayMinutesUsed <= existing().todayMinutesUsed + 3
+              ) ||
+              (
+                incoming().todayDateKey != existing().todayDateKey &&
+                incoming().todayCalls <= 1 &&
+                incoming().todayMinutesUsed <= 3
+              )
+            )
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Super Admin Unified Audit Trail (immutable)
+    match /adminAuditLogs/{logId} {
+      allow get: if isValidId(logId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isSignedIn() &&
+        isValidId(logId) &&
+        isValidAdminAuditLog(incoming()) &&
+        incoming().createdAt == request.time &&
+        isSuperAdmin();
+      allow update, delete: if false;
+    }
+
+    // Launch Control Change History (immutable)
+    match /launchHistory/{historyId} {
+      allow get: if isValidId(historyId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isSignedIn() &&
+        isValidId(historyId) &&
+        isValidLaunchHistory(incoming()) &&
+        incoming().createdAt == request.time &&
+        isSuperAdmin();
+      allow update, delete: if false;
+    }
+
+    // Platform System Incidents (Super Admin managed, public readable for status page)
+    match /systemIncidents/{incidentId} {
+      allow get: if isValidId(incidentId);
+      allow list: if true;
+      allow create: if isSignedIn() &&
+        isValidId(incidentId) &&
+        isValidSystemIncident(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isSuperAdmin();
+      allow update: if isSignedIn() &&
+        isValidId(incidentId) &&
+        isValidSystemIncident(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'component', 'severity', 'status', 'details', 'resolutionNote', 'actorEmail', 'updatedAt', 'resolvedAt'
+        ]) &&
+        isSuperAdmin();
+      allow delete: if isValidId(incidentId) && isSuperAdmin();
+    }
+
+    // Platform Support Tickets (Super Admin full access; authenticated tenant member can create/view own)
+    match /supportTickets/{ticketId} {
+      allow get: if isSignedIn() &&
+        isValidId(ticketId) &&
+        (
+          isSuperAdmin() ||
+          (resource != null && 'createdByUid' in existing() && existing().createdByUid == request.auth.uid)
+        );
+      allow list: if isSignedIn() &&
+        (
+          isSuperAdmin() ||
+          resource.data.createdByUid == request.auth.uid
+        );
+      allow create: if isSignedIn() &&
+        isValidId(ticketId) &&
+        isValidSupportTicket(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isSuperAdmin() ||
+          (
+            incoming().createdByUid == request.auth.uid &&
+            incoming().status == 'open'
+          )
+        );
+      allow update: if isSignedIn() &&
+        isValidId(ticketId) &&
+        isValidSupportTicket(incoming()) &&
+        incoming().ticketCode == existing().ticketCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'priority', 'adminNotes', 'assignedToEmail', 'updatedAt', 'resolvedAt'
+        ]) &&
+        isSuperAdmin();
+      allow delete: if isValidId(ticketId) && isSuperAdmin();
+    }
+
+    // Public Live Demo Sessions (zero PII; Super Admin analytics read; public write strictly bounded to own session)
+    match /demoSessions/{sessionId} {
+      allow get: if isValidId(sessionId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(sessionId) &&
+        isValidDemoSession(incoming(), sessionId) &&
+        incoming().createdAt == request.time &&
+        incoming().privacyAccepted == true;
+      allow update: if isValidId(sessionId) &&
+        isValidDemoSession(incoming(), sessionId) &&
+        incoming().sessionId == existing().sessionId &&
+        incoming().visitorId == existing().visitorId &&
+        incoming().widgetKey == existing().widgetKey &&
+        incoming().tenantId == existing().tenantId &&
+        incoming().dateKey == existing().dateKey &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'durationSeconds', 'minutesUsed', 'endedByCap', 'endedAt',
+          'convertedToSignup', 'convertedAt'
+        ]);
+      allow delete: if isValidId(sessionId) && isSuperAdmin();
+    }
+
     // Billing Plans Catalog (active plans public-read with public fields only; Super Admin allow-list write only)
     match /plans/{planId} {
       allow get: if isValidId(planId) && (resource == null || resource.data.isActive == true);
@@ -1710,7 +2222,7 @@ service cloud.firestore {
               'setup', 'aiSettings', 'officeHours', 'aiRules', 'liveData',
               'widgetKey', 'allowedOrigins', 'widgetSettings',
               'alertSettings', 'recordingConsentEnabled', 'crmSettings',
-              'securitySettings', 'abuseSettings', 'billingPreferences',
+              'securitySettings', 'abuseSettings', 'billingPreferences', 'language', 'timezone',
               'trialGranted', 'trialGrantedAt', 'trialMinutesCredited',
               'plan', 'minutesBalance', 'status', 'statusReason', 'todayCalls', 'totalCalls',
               'updatedAt'
@@ -1735,7 +2247,7 @@ service cloud.firestore {
               'setup', 'aiSettings', 'officeHours', 'aiRules', 'liveData',
               'widgetKey', 'allowedOrigins', 'widgetSettings',
               'alertSettings', 'recordingConsentEnabled', 'crmSettings',
-              'securitySettings', 'abuseSettings', 'billingPreferences', 'updatedAt'
+              'securitySettings', 'abuseSettings', 'billingPreferences', 'language', 'timezone', 'updatedAt'
             ]) &&
             isValidTenantEditableChanges(incoming(), incoming().diff(existing()).affectedKeys())
           ) ||
@@ -1776,7 +2288,7 @@ service cloud.firestore {
           isValidKnowledgeItem(incoming(), tenantId) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
-          isTenantOwner(tenantId);
+          (isTenantOwner(tenantId) || (isSuperAdmin() && tenantId == 'xona_public_demo'));
 
         allow update: if isSignedIn() &&
           isValidId(tenantId) &&
@@ -2632,7 +3144,7 @@ service cloud.firestore {
 
         allow delete: if isSignedIn() &&
           isValidId(tenantId) &&
-          providerId in ['kenax', 'payverify', 'wordpress', 'shopify', 'webhook'] &&
+          providerId in ['kenax', 'payverify', 'wordpress', 'shopify', 'pathao', 'steadfast', 'whatsapp', 'sms', 'google_sheets', 'webhook'] &&
           (isActiveTenantMember(tenantId) || isSuperAdmin());
       }
 
@@ -2688,6 +3200,147 @@ service cloud.firestore {
         allow delete: if isSignedIn() &&
           isValidId(tenantId) &&
           isValidId(logId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+      }
+
+      // Knowledge Base Version Snapshots (tenant owner write, member/superAdmin read)
+      match /knowledgeVersions/{versionId} {
+        allow get, list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(versionId) &&
+          isValidKnowledgeVersion(incoming(), tenantId) &&
+          incoming().createdAt == request.time &&
+          isTenantOwner(tenantId);
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(versionId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+      }
+
+      // Merchant Orders Pipeline (tenant owner/staff CRUD, Super Admin read-only)
+      match /orders/{orderId} {
+        allow get, list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(orderId) &&
+          isActiveTenantMember(tenantId) &&
+          isValidTenantOrder(incoming(), tenantId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(orderId) &&
+          isActiveTenantMember(tenantId) &&
+          isValidTenantOrder(incoming(), tenantId) &&
+          incoming().tenantId == existing().tenantId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time;
+
+        allow delete: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(orderId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+      }
+
+      // Unified Follow-up Inbox Tasks (tenant owner/staff CRUD, Super Admin read-only)
+      match /inboxTasks/{taskId} {
+        allow get, list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(taskId) &&
+          isActiveTenantMember(tenantId) &&
+          isValidInboxTask(incoming(), tenantId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(taskId) &&
+          isActiveTenantMember(tenantId) &&
+          isValidInboxTask(incoming(), tenantId) &&
+          incoming().tenantId == existing().tenantId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time;
+
+        allow delete: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(taskId) &&
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
+      }
+
+      // Multiple AI Voice Agents & Personas (tenant owner CRUD, active staff & Super Admin read)
+      match /aiAgents/{agentId} {
+        allow get, list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(agentId) &&
+          isTenantOwner(tenantId) &&
+          isValidAiAgentProfile(incoming(), tenantId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(agentId) &&
+          isTenantOwner(tenantId) &&
+          isValidAiAgentProfile(incoming(), tenantId) &&
+          incoming().tenantId == existing().tenantId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time;
+
+        allow delete: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(agentId) &&
+          (isTenantOwner(tenantId) || isSuperAdmin());
+      }
+
+      // No-Code Automation Triggers & Rules (tenant owner CRUD, active staff & Super Admin read)
+      match /automations/{ruleId} {
+        allow get, list: if isSignedIn() &&
+          isValidId(tenantId) &&
+          (isActiveTenantMember(tenantId) || isSuperAdmin());
+
+        allow create: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(ruleId) &&
+          isTenantOwner(tenantId) &&
+          isValidAutomationRule(incoming(), tenantId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(ruleId) &&
+          isTenantOwner(tenantId) &&
+          isValidAutomationRule(incoming(), tenantId) &&
+          incoming().tenantId == existing().tenantId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time;
+
+        allow delete: if isSignedIn() &&
+          isValidId(tenantId) &&
+          isValidId(ruleId) &&
           (isTenantOwner(tenantId) || isSuperAdmin());
       }
     }

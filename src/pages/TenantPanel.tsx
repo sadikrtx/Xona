@@ -2,14 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  AlertTriangle,
   ArrowUpRight,
   BarChart3,
   BookOpen,
   BookUser,
+  Bot,
   Check,
   ChevronDown,
   History,
+  Inbox,
   LayoutDashboard,
   LogOut,
   Megaphone,
@@ -19,9 +20,11 @@ import {
   Radio,
   Settings,
   ShieldAlert,
+  ShoppingBag,
   Users,
   Wallet,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   collection,
@@ -35,14 +38,18 @@ import {
   where,
 } from 'firebase/firestore';
 import { BrandWordmark } from '../components/BrandWordmark';
+import { AiAgentsTab } from '../components/agents/AiAgentsTab';
 import { OwnerAlertsCenter } from '../components/alerts/OwnerAlertsCenter';
+import { AutomationsTab } from '../components/automations/AutomationsTab';
 import { TenantBillingTab } from '../components/billing/TenantBillingTab';
 import { TenantLiveCallTab } from '../components/call/TenantLiveCallTab';
 import { CampaignControlRoomTab } from '../components/campaigns/CampaignControlRoomTab';
 import { CustomersTabView } from '../components/customers/CustomersTabView';
 import { CallHistoryTabView } from '../components/history/CallHistoryTabView';
+import { UnifiedInboxTab } from '../components/inbox/UnifiedInboxTab';
 import { TenantIntegrationsTab } from '../components/integrations/TenantIntegrationsTab';
 import { KnowledgeTabView } from '../components/knowledge/KnowledgeTabView';
+import { OrdersPipelineTab } from '../components/orders/OrdersPipelineTab';
 import { ReportsAnalyticsTab } from '../components/reports/ReportsAnalyticsTab';
 import { IncomingCallOverlay } from '../components/staff/IncomingCallOverlay';
 import { StaffBoardTabView } from '../components/staff/StaffBoardTabView';
@@ -52,7 +59,6 @@ import { WidgetSetupStudio } from '../components/widget/WidgetSetupStudio';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
-import { formatEnNumber, LOW_BALANCE_THRESHOLD_MINUTES } from '../lib/billingUtils';
 import { lookupCustomerRecognition, syncCustomerFromCall } from '../lib/customerCrmUtils';
 import { db } from '../lib/firebase';
 import { evaluateSimGatewayStatus } from '../lib/simGatewayUtils';
@@ -91,11 +97,15 @@ const TENANT_TABS: {
 }[] = [
   { id: 'dashboard', label: 'ড্যাশবোর্ড', mobileLabel: 'ড্যাশবোর্ড', icon: LayoutDashboard },
   { id: 'live-calls', label: 'লাইভ কল', mobileLabel: 'লাইভ কল', icon: Radio },
+  { id: 'inbox', label: 'ইনবক্স', mobileLabel: 'ইনবক্স', icon: Inbox },
   { id: 'call-history', label: 'কল হিস্ট্রি', mobileLabel: 'হিস্ট্রি', icon: History },
   { id: 'customers', label: 'কাস্টমার', mobileLabel: 'কাস্টমার', icon: BookUser },
+  { id: 'orders', label: 'অর্ডার', mobileLabel: 'অর্ডার', icon: ShoppingBag },
   { id: 'campaigns', label: 'ক্যাম্পেইন', mobileLabel: 'ক্যাম্পেইন', icon: Megaphone, ownerOnly: true },
   { id: 'knowledge', label: 'জ্ঞান', mobileLabel: 'জ্ঞান', icon: BookOpen, ownerOnly: true },
+  { id: 'agents', label: 'AI এজেন্ট', mobileLabel: 'AI এজেন্ট', icon: Bot, ownerOnly: true },
   { id: 'integrations', label: 'ইন্টিগ্রেশন', mobileLabel: 'ইন্টিগ্রেশন', icon: Plug, ownerOnly: true },
+  { id: 'automations', label: 'অটোমেশন', mobileLabel: 'অটোমেশন', icon: Zap, ownerOnly: true },
   { id: 'staff', label: 'স্টাফ', mobileLabel: 'স্টাফ', icon: Users },
   { id: 'numbers', label: 'নাম্বার', mobileLabel: 'নাম্বার', icon: Phone, ownerOnly: true },
   { id: 'billing', label: 'বিলিং', mobileLabel: 'বিলিং', icon: Wallet, ownerOnly: true },
@@ -113,8 +123,10 @@ const OWNER_PRIMARY_MOBILE_IDS: TenantTabId[] = [
 const STAFF_ALLOWED_TABS: TenantTabId[] = [
   'dashboard',
   'live-calls',
+  'inbox',
   'call-history',
   'customers',
+  'orders',
   'staff',
 ];
 
@@ -697,12 +709,8 @@ export function TenantPanel() {
   const minutesBalance = tenant?.minutesBalance ?? 0;
   const activeTabObj = visibleTabs.find((t) => t.id === activeTab) ?? visibleTabs[0];
 
-  const primaryMobileTabs = isStaff
-    ? visibleTabs
-    : visibleTabs.filter((t) => OWNER_PRIMARY_MOBILE_IDS.includes(t.id));
-  const secondaryMobileTabs = isStaff
-    ? []
-    : visibleTabs.filter((t) => !OWNER_PRIMARY_MOBILE_IDS.includes(t.id));
+  const primaryMobileTabs = visibleTabs.filter((t) => OWNER_PRIMARY_MOBILE_IDS.includes(t.id));
+  const secondaryMobileTabs = visibleTabs.filter((t) => !OWNER_PRIMARY_MOBILE_IDS.includes(t.id));
   const isSecondaryActive = secondaryMobileTabs.some((t) => t.id === activeTab);
 
   // Mini circular gauge math for sidebar bottom (r = 16 -> circ ≈ 100.53)
@@ -777,7 +785,7 @@ export function TenantPanel() {
 
         {/* Nav Items: Marigold left indicator bar + soft glow on active */}
         <nav
-          className="flex-1 overflow-y-auto px-3 py-3 space-y-1"
+          className="flex-1 overflow-y-auto xona-scroll-clean px-3 py-2.5 space-y-0.5"
           aria-label="টেন্যান্ট নেভিগেশন"
         >
           {visibleTabs.map((item) => {
@@ -788,7 +796,7 @@ export function TenantPanel() {
                 key={item.id}
                 type="button"
                 onClick={() => selectTab(item.id)}
-                className={`relative w-full flex items-center gap-3 rounded-2xl px-4 py-2.5 text-sm transition-all cursor-pointer whitespace-nowrap ${
+                className={`relative w-full flex items-center gap-3 rounded-2xl px-4 py-2 text-sm transition-colors cursor-pointer whitespace-nowrap ${
                   isActive
                     ? 'bg-[#E9A426]/14 dark:bg-[#E9A426]/14 text-[#06231E] dark:text-[#FAF6F0] font-semibold shadow-[inset_0_0_24px_rgba(233,164,38,0.12)]'
                     : 'text-[#2C4E47] hover:bg-[#0E6B5C]/[0.08] dark:text-[#B9CFC9] dark:hover:bg-[#FAF6F0]/[0.05] dark:hover:text-[#FAF6F0] font-medium'
@@ -797,7 +805,7 @@ export function TenantPanel() {
                 {isActive && (
                   <span
                     aria-hidden="true"
-                    className="absolute left-0 top-2 bottom-2 w-[3.5px] rounded-r-full bg-[#E9A426] shadow-[0_0_12px_rgba(233,164,38,0.85)]"
+                    className="absolute left-0 top-1.5 bottom-1.5 w-[3.5px] rounded-r-full bg-[#E9A426] shadow-[0_0_12px_rgba(233,164,38,0.85)]"
                   />
                 )}
                 <Icon
@@ -983,8 +991,8 @@ export function TenantPanel() {
           </div>
         </header>
 
-        {/* Main Viewport with Gentle Fade/Slide Page Transition */}
-        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 sm:py-8 pb-24 lg:pb-12 max-w-7xl w-full mx-auto">
+        {/* Main Viewport — instant tab switching without exit ghosting */}
+        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 sm:py-8 pb-24 lg:pb-12 max-w-[1440px] w-full mx-auto">
           {tenant?.status === 'suspended' && (
             <div
               role="alert"
@@ -1026,47 +1034,7 @@ export function TenantPanel() {
             </div>
           )}
 
-          {!isStaff &&
-            tenant &&
-            activeTab !== 'billing' &&
-            minutesBalance > 0 &&
-            minutesBalance < LOW_BALANCE_THRESHOLD_MINUTES && (
-              <div className="mb-5 rounded-2xl border border-[#E9A426]/50 bg-[#E9A426]/14 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-[#704A03] dark:text-[#FBE2A8]">
-                <div className="flex items-start gap-2.5">
-                  <AlertTriangle
-                    className="h-5 w-5 shrink-0 text-[#D99117] dark:text-[#E9A426] mt-0.5"
-                    strokeWidth={2}
-                  />
-                  <div>
-                    <p className="font-bold">
-                      মিনিট ব্যালান্স কম ({toBanglaNumber(minutesBalance)} মিনিট বাকি)
-                    </p>
-                    <p className="opacity-90">
-                      {hasActivePlans === false
-                        ? 'বর্তমানে কোনো অনলাইন প্যাকেজ সক্রিয় নেই — প্রয়োজনে বিলিং ট্যাব থেকে অবস্থা দেখুন।'
-                        : 'কল নিরবচ্ছিন্ন রাখতে ব্যালান্স শেষ হওয়ার আগেই রিচার্জ করুন।'}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => selectTab('billing')}
-                  className="xona-btn-primary px-4 py-2 text-xs cursor-pointer shrink-0"
-                >
-                  <Wallet className="h-3.5 w-3.5" strokeWidth={2} />
-                  <span>{hasActivePlans === false ? 'বিলিং দেখুন' : 'রিচার্জ করুন'}</span>
-                </button>
-              </div>
-            )}
-
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={activeTab}
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            >
+          <div key={activeTab}>
               {activeTab === 'dashboard' && (
                 <TenantDashboardBento
                   tenant={tenant}
@@ -1093,6 +1061,18 @@ export function TenantPanel() {
                   urlSubtab={subtab}
                   onSelectSubtab={(nextSub) => selectTab('live-calls', nextSub)}
                   isStaff={isStaff}
+                />
+              )}
+              {activeTab === 'inbox' && (
+                <UnifiedInboxTab
+                  tenant={tenant}
+                  currentUid={user?.uid ?? ''}
+                  staffList={staffList}
+                  onDialInApp={(phone) => {
+                    setPrefillDial({ phone, nonce: Date.now() });
+                    selectTab('live-calls', 'dialer');
+                  }}
+                  onSavedToast={showToast}
                 />
               )}
               {activeTab === 'call-history' && (
@@ -1128,6 +1108,17 @@ export function TenantPanel() {
                   }}
                 />
               )}
+              {activeTab === 'orders' && (
+                <OrdersPipelineTab
+                  tenant={tenant}
+                  currentUid={user?.uid ?? ''}
+                  onDialInApp={(phone) => {
+                    setPrefillDial({ phone, nonce: Date.now() });
+                    selectTab('live-calls', 'dialer');
+                  }}
+                  onSavedToast={showToast}
+                />
+              )}
               {!isStaff && activeTab === 'campaigns' && (
                 <CampaignControlRoomTab
                   tenant={tenant}
@@ -1144,6 +1135,9 @@ export function TenantPanel() {
                   onSelectSubtab={(nextSub) => selectTab('knowledge', nextSub)}
                 />
               )}
+              {!isStaff && activeTab === 'agents' && (
+                <AiAgentsTab tenant={tenant} onSavedToast={showToast} />
+              )}
               {!isStaff && activeTab === 'integrations' && (
                 <TenantIntegrationsTab
                   tenant={tenant}
@@ -1154,6 +1148,9 @@ export function TenantPanel() {
                   }
                   onSavedToast={showToast}
                 />
+              )}
+              {!isStaff && activeTab === 'automations' && (
+                <AutomationsTab tenant={tenant} onSavedToast={showToast} />
               )}
               {activeTab === 'staff' && (
                 <StaffBoardTabView
@@ -1192,9 +1189,16 @@ export function TenantPanel() {
                   onSelectRange={(nextRange) => selectTab('reports', nextRange)}
                 />
               )}
-              {!isStaff && activeTab === 'settings' && <TenantSettingsView tenant={tenant} />}
-            </motion.div>
-          </AnimatePresence>
+              {!isStaff && activeTab === 'settings' && (
+                <TenantSettingsView
+                  tenant={tenant}
+                  urlSubtab={subtab}
+                  onSelectSubtab={(nextSub) =>
+                    selectTab('settings', nextSub === 'business' ? undefined : nextSub)
+                  }
+                />
+              )}
+          </div>
         </main>
       </div>
 
@@ -1235,7 +1239,7 @@ export function TenantPanel() {
             );
           })}
 
-          {!isStaff && (
+          {secondaryMobileTabs.length > 0 && (
             <button
               type="button"
               onClick={() => setMoreDrawerOpen(true)}
@@ -1263,9 +1267,9 @@ export function TenantPanel() {
         </div>
       </nav>
 
-      {/* ANIMATED MOBILE "আরও" SHEET (Owner only) */}
+      {/* ANIMATED MOBILE "আরও" SHEET */}
       <AnimatePresence>
-        {moreDrawerOpen && !isStaff && (
+        {moreDrawerOpen && secondaryMobileTabs.length > 0 && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -1280,7 +1284,7 @@ export function TenantPanel() {
               exit={{ y: '100%' }}
               transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full rounded-t-[24px] border-t border-[#FAF6F0]/15 bg-[#FAF6F0] dark:bg-[#0A2E27] p-5 pb-8 space-y-5"
+              className="w-full max-h-[82vh] overflow-y-auto xona-scroll-clean rounded-t-[24px] border-t border-[#FAF6F0]/15 bg-[#FAF6F0] dark:bg-[#0A2E27] p-5 pb-8 space-y-5"
             >
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3 min-w-0">
@@ -1291,10 +1295,12 @@ export function TenantPanel() {
                     <p className="font-serif-bn text-base font-bold text-[#06231E] dark:text-[#FAF6F0] truncate">
                       {businessName}
                     </p>
-                    <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] tabular-nums">
-                      {toBanglaNumber(minutesBalance)} মিনিট বাকি
-                      {tenant?.plan === 'trial' || tenant?.trialGranted ? ' · ট্রায়াল' : ''}
-                    </p>
+                    {!isStaff && (
+                      <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] tabular-nums">
+                        {toBanglaNumber(minutesBalance)} মিনিট বাকি
+                        {tenant?.plan === 'trial' || tenant?.trialGranted ? ' · ট্রায়াল' : ''}
+                      </p>
+                    )}
                   </div>
                 </div>
                 <button

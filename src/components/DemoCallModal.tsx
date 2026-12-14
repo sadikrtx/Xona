@@ -15,11 +15,15 @@ import { doc, getDoc, runTransaction, serverTimestamp, setDoc } from 'firebase/f
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
 import { DEMO_TENANT_ID } from '../lib/adminOpsUtils';
 import { formatBnNumber } from '../lib/billingUtils';
+import {
+  buildDemoSalesGreetingInstruction,
+  getSellableDemoPlans,
+} from '../lib/demoSalesUtils';
 import { db } from '../lib/firebase';
 import { evaluatePublicDemoAvailability, getDhakaDateKey } from '../lib/launchDefaults';
 import { resolveEffectiveDurationCapSeconds } from '../lib/securityUtils';
 import { toBanglaNumber, type PublicWidgetRecord } from '../types/xona';
-import { CallStage } from './call/CallStage';
+import { CallStage, type DemoSalesStageConfig } from './call/CallStage';
 import { VoiceOrb } from './VoiceOrb';
 
 interface DemoCallModalProps {
@@ -90,6 +94,7 @@ export function DemoCallModal({ open, onClose }: DemoCallModalProps) {
     launchSettings,
     demoUsage,
     trialMinutes,
+    activePlans,
     settingsLoaded,
   } = useSiteSettings();
 
@@ -334,6 +339,16 @@ export function DemoCallModal({ open, onClose }: DemoCallModalProps) {
       !visitorQuotaExceeded,
   );
 
+  const demoSalesConfig = useMemo<DemoSalesStageConfig>(() => {
+    const sellablePlans = getSellableDemoPlans(activePlans);
+    return {
+      enabled: true,
+      demoTenantId: launchSettings.demoTenantId.trim() || DEMO_TENANT_ID,
+      plans: sellablePlans,
+      greetingInstruction: buildDemoSalesGreetingInstruction(sellablePlans, siteName),
+    };
+  }, [activePlans, launchSettings.demoTenantId, siteName]);
+
   const remainingVisitorCalls = Math.max(0, maxCallsPerVisitor - visitorCallsToday);
 
   return (
@@ -369,6 +384,7 @@ export function DemoCallModal({ open, onClose }: DemoCallModalProps) {
               }
               mode="customer-widget"
               demoMode
+              demoSalesConfig={demoSalesConfig}
               maxCapSeconds={
                 resolveEffectiveDurationCapSeconds(
                   widgetConfig.maxCallDurationMinutes,

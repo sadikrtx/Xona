@@ -26,6 +26,7 @@ import {
 import { BrandWordmark } from '../components/BrandWordmark';
 import { PlanPricingCard } from '../components/billing/PlanPricingCard';
 import { DemoCallModal } from '../components/DemoCallModal';
+import { LandingChatWidget } from '../components/landing/LandingChatWidget';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { VoiceOrb } from '../components/VoiceOrb';
 import { useAuth } from '../contexts/AuthContext';
@@ -1122,6 +1123,7 @@ export function LandingPage() {
       </footer>
 
       <DemoCallModal open={demoOpen} onClose={() => setDemoOpen(false)} />
+      <LandingChatWidget />
     </div>
   );
 }

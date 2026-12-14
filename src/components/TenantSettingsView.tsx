@@ -66,7 +66,7 @@ import {
   getPlanLabel,
   getStatusLabel,
   toBanglaNumber,
-  type AiVoiceOption,
+  type GeminiVoiceName,
   type TenantRecord,
   type WeekdayKey,
 } from '../types/xona';
@@ -96,6 +96,40 @@ const TIMEZONE_OPTIONS = [
   { value: 'Asia/Dubai', label: 'দুবাই (Asia/Dubai · UTC+4)' },
   { value: 'UTC', label: 'আন্তর্জাতিক মান (UTC)' },
 ];
+
+const DEFAULT_AI_VOICE: GeminiVoiceName = 'Aoede';
+
+interface VoiceCardOption {
+  value: GeminiVoiceName;
+  labelBn: string;
+  gender: 'female' | 'male';
+  isDefault?: boolean;
+}
+
+const GEMINI_VOICE_OPTIONS: readonly VoiceCardOption[] = [
+  { value: 'Aoede', labelBn: 'নরম মিষ্টি নারী', gender: 'female', isDefault: true },
+  { value: 'Kore', labelBn: 'স্পষ্ট নারী', gender: 'female' },
+  { value: 'Leda', labelBn: 'তরুণ নারী', gender: 'female' },
+  { value: 'Zephyr', labelBn: 'উজ্জ্বল নারী', gender: 'female' },
+  { value: 'Charon', labelBn: 'গম্ভীর পুরুষ', gender: 'male' },
+  { value: 'Puck', labelBn: 'প্রাণবন্ত পুরুষ', gender: 'male' },
+  { value: 'Fenrir', labelBn: 'ভারী পুরুষ', gender: 'male' },
+  { value: 'Orus', labelBn: 'শান্ত পুরুষ', gender: 'male' },
+] as const;
+
+const FEMALE_VOICE_OPTIONS = GEMINI_VOICE_OPTIONS.filter((v) => v.gender === 'female');
+const MALE_VOICE_OPTIONS = GEMINI_VOICE_OPTIONS.filter((v) => v.gender === 'male');
+
+function normalizeAiVoice(raw?: string | null): GeminiVoiceName {
+  const cleaned = typeof raw === 'string' ? raw.trim() : '';
+  if (!cleaned) return DEFAULT_AI_VOICE;
+  const matched = GEMINI_VOICE_OPTIONS.find(
+    (opt) => opt.value.toLowerCase() === cleaned.toLowerCase(),
+  );
+  if (matched) return matched.value;
+  if (cleaned.toLowerCase() === 'male') return 'Charon';
+  return DEFAULT_AI_VOICE;
+}
 
 interface TenantSettingsViewProps {
   tenant: TenantRecord | null;
@@ -170,7 +204,9 @@ export function TenantSettingsView({
     tenant?.aiSettings?.greeting ??
       'আসসালামু আলাইকুম! আমি আপনার ব্যবসার AI সহকারী, কীভাবে সাহায্য করতে পারি?',
   );
-  const [voice, setVoice] = useState<AiVoiceOption>(tenant?.aiSettings?.voice ?? 'female');
+  const [voice, setVoice] = useState<GeminiVoiceName>(() =>
+    normalizeAiVoice(tenant?.aiSettings?.voice),
+  );
   const [savingAi, setSavingAi] = useState(false);
 
   // Section 3: অফিস সময়
@@ -298,8 +334,8 @@ export function TenantSettingsView({
     if (typeof savedGreeting === 'string') {
       setGreeting(savedGreeting);
     }
-    if (savedVoice === 'female' || savedVoice === 'male') {
-      setVoice(savedVoice);
+    if (typeof savedVoice === 'string' && savedVoice.trim()) {
+      setVoice(normalizeAiVoice(savedVoice));
     }
   }, [savedBotName, savedGreeting, savedVoice, defaultBotName]);
 
@@ -479,7 +515,7 @@ export function TenantSettingsView({
 
     setSavingAi(true);
     try {
-      const cleanVoice: AiVoiceOption = voice === 'male' ? 'male' : 'female';
+      const cleanVoice: GeminiVoiceName = normalizeAiVoice(voice);
       await updateDoc(doc(db, 'tenants', tenant.tenantId), {
         aiSettings: {
           botName: cleanBotName,
@@ -1407,68 +1443,130 @@ export function TenantSettingsView({
                 </p>
               </div>
 
-              {/* Voice Choice: Two Selectable Cards */}
-              <div>
-                <span className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-2.5">
-                  কণ্ঠ নির্বাচন
-                </span>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  {(
-                    [
-                      {
-                        value: 'female' as AiVoiceOption,
-                        title: 'নারী কণ্ঠ',
-                        desc: 'সৌজন্যমূলক, কোমল ও স্পষ্ট বাংলা উচ্চারণ',
-                        icon: Mic,
-                      },
-                      {
-                        value: 'male' as AiVoiceOption,
-                        title: 'পুরুষ কণ্ঠ',
-                        desc: 'আত্মবিশ্বাসী, গম্ভীর ও পেশাদার বাংলা কণ্ঠ',
-                        icon: UserRound,
-                      },
-                    ] as const
-                  ).map((option) => {
-                    const Icon = option.icon;
-                    const selected = voice === option.value;
+              {/* Voice Choice: 8 Selectable Cards (4 Female + 4 Male) */}
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-sm font-medium text-[#274640] dark:text-[#FAF6F0]">
+                    কণ্ঠ নির্বাচন
+                  </span>
+                  {(() => {
+                    const activeOpt =
+                      GEMINI_VOICE_OPTIONS.find((opt) => opt.value === voice) ??
+                      GEMINI_VOICE_OPTIONS[0];
                     return (
-                      <button
-                        key={option.value}
-                        type="button"
-                        onClick={() => setVoice(option.value)}
-                        aria-pressed={selected}
-                        className={`relative rounded-2xl p-4 text-left border transition-all cursor-pointer ${
-                          selected
-                            ? 'border-[#E9A426] bg-[#E9A426]/12 dark:bg-[#E9A426]/14 shadow-[0_12px_30px_-14px_rgba(233,164,38,0.45)]'
-                            : 'border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 hover:border-[#0E6B5C]/45 dark:hover:border-[#FAF6F0]/30'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div
-                            className={`flex h-9 w-9 items-center justify-center rounded-xl ${
-                              selected
-                                ? 'bg-[#E9A426] text-[#06231E]'
-                                : 'bg-[#0E6B5C]/10 text-[#0E6B5C] dark:bg-[#FAF6F0]/10 dark:text-[#FAF6F0]'
-                            }`}
-                          >
-                            <Icon className="h-4 w-4" strokeWidth={1.9} />
-                          </div>
-                          {selected && (
-                            <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#E9A426] text-[#06231E]">
-                              <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
-                            </span>
-                          )}
-                        </div>
-                        <p className="mt-3.5 text-base font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                          {option.title}
-                        </p>
-                        <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
-                          {option.desc}
-                        </p>
-                      </button>
+                      <span className="text-xs font-medium text-[#0E6B5C] dark:text-[#E9A426]">
+                        নির্বাচিত: {activeOpt.labelBn}{' '}
+                        <span className="font-mono text-[11px] opacity-80">
+                          ({activeOpt.value})
+                        </span>
+                      </span>
                     );
-                  })}
+                  })()}
                 </div>
+
+                {/* Female Voices (4 cards) */}
+                <div>
+                  <p className="text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9] mb-2">
+                    নারী কণ্ঠ
+                  </p>
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    {FEMALE_VOICE_OPTIONS.map((option) => {
+                      const selected = voice === option.value;
+                      return (
+                        <button
+                          key={option.value}
+                          type="button"
+                          onClick={() => setVoice(option.value)}
+                          aria-pressed={selected}
+                          className={`relative rounded-2xl p-3.5 text-left border transition-all cursor-pointer ${
+                            selected
+                              ? 'border-[#E9A426] ring-1 ring-[#E9A426]/45 bg-[#E9A426]/12 dark:bg-[#E9A426]/15 shadow-[0_10px_26px_-14px_rgba(233,164,38,0.55)]'
+                              : 'border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 hover:border-[#0E6B5C]/45 dark:hover:border-[#FAF6F0]/30 bg-white/50 dark:bg-[#06231E]/40'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div
+                              className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
+                                selected
+                                  ? 'bg-[#E9A426] text-[#06231E]'
+                                  : 'bg-[#0E6B5C]/10 text-[#0E6B5C] dark:bg-[#FAF6F0]/10 dark:text-[#FAF6F0]'
+                              }`}
+                            >
+                              <Mic className="h-3.5 w-3.5" strokeWidth={2} />
+                            </div>
+                            {selected ? (
+                              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#E9A426] text-[#06231E]">
+                                <Check className="h-3.5 w-3.5" strokeWidth={2.6} />
+                              </span>
+                            ) : option.isDefault ? (
+                              <span className="text-[10px] font-semibold text-[#0E6B5C] dark:text-[#7CE8AB]">
+                                ডিফল্ট
+                              </span>
+                            ) : null}
+                          </div>
+                          <p className="mt-3 text-sm font-bold text-[#06231E] dark:text-[#FAF6F0] leading-snug">
+                            {option.labelBn}
+                          </p>
+                          <p className="mt-0.5 font-mono text-[11px] text-[#4C7169] dark:text-[#B9CFC9]/80">
+                            {option.value}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Male Voices (4 cards) */}
+                <div>
+                  <p className="text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9] mb-2">
+                    পুরুষ কণ্ঠ
+                  </p>
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    {MALE_VOICE_OPTIONS.map((option) => {
+                      const selected = voice === option.value;
+                      return (
+                        <button
+                          key={option.value}
+                          type="button"
+                          onClick={() => setVoice(option.value)}
+                          aria-pressed={selected}
+                          className={`relative rounded-2xl p-3.5 text-left border transition-all cursor-pointer ${
+                            selected
+                              ? 'border-[#E9A426] ring-1 ring-[#E9A426]/45 bg-[#E9A426]/12 dark:bg-[#E9A426]/15 shadow-[0_10px_26px_-14px_rgba(233,164,38,0.55)]'
+                              : 'border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 hover:border-[#0E6B5C]/45 dark:hover:border-[#FAF6F0]/30 bg-white/50 dark:bg-[#06231E]/40'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div
+                              className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
+                                selected
+                                  ? 'bg-[#E9A426] text-[#06231E]'
+                                  : 'bg-[#0E6B5C]/10 text-[#0E6B5C] dark:bg-[#FAF6F0]/10 dark:text-[#FAF6F0]'
+                              }`}
+                            >
+                              <UserRound className="h-3.5 w-3.5" strokeWidth={2} />
+                            </div>
+                            {selected && (
+                              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#E9A426] text-[#06231E]">
+                                <Check className="h-3.5 w-3.5" strokeWidth={2.6} />
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-3 text-sm font-bold text-[#06231E] dark:text-[#FAF6F0] leading-snug">
+                            {option.labelBn}
+                          </p>
+                          <p className="mt-0.5 font-mono text-[11px] text-[#4C7169] dark:text-[#B9CFC9]/80">
+                            {option.value}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]/75">
+                  কণ্ঠ সেভ করার পর লাইভ কল ট্যাবে টেস্ট কল করে নতুন কণ্ঠ সরাসরি শুনতে পারবেন।
+                </p>
               </div>
 
               <div className="pt-1">

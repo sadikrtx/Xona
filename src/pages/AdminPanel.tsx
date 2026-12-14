@@ -50,6 +50,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import { AdminAbuseMonitorView } from '../components/admin/AdminAbuseMonitorView';
 import { AdminAuditLogView } from '../components/admin/AdminAuditLogView';
@@ -59,6 +60,7 @@ import { AdminDemoAnalyticsView } from '../components/admin/AdminDemoAnalyticsVi
 import { AdminLaunchControlsView } from '../components/admin/AdminLaunchControlsView';
 import { AdminPlansView } from '../components/admin/AdminPlansView';
 import { AdminSettingsView } from '../components/admin/AdminSettingsView';
+import { AdminSupportCallCenter, getCallKey } from '../components/admin/AdminSupportCallCenter';
 import { AdminSupportTicketsView } from '../components/admin/AdminSupportTicketsView';
 import { AdminSystemHealthView } from '../components/admin/AdminSystemHealthView';
 import { AdminTenantReadOnlyView } from '../components/admin/AdminTenantReadOnlyView';
@@ -74,6 +76,7 @@ import {
 import {
   buildTenantsCsv,
   computeChurnMetrics,
+  DEMO_TENANT_ID,
   downloadCsvFile,
   logAdminAudit,
 } from '../lib/adminOpsUtils';
@@ -89,6 +92,17 @@ import {
 } from '../lib/billingUtils';
 import { evaluatePublicDemoAvailability } from '../lib/launchDefaults';
 import { DEFAULT_TRIAL_MINUTES } from '../lib/securityUtils';
+import {
+  answerIncomingCallTx,
+  declineIncomingCallTx,
+  endAnsweredCallTx,
+  getTimestampMs,
+  INCOMING_RING_TIMEOUT_MS,
+  releaseAnsweredCallLockTx,
+  timeoutIncomingCallTx,
+} from '../lib/staffUtils';
+import { createMerchantSupportTicket } from '../lib/supportAssistantUtils';
+import { SUPPORT_TENANT_ID } from '../lib/supportKnowledge';
 import {
   formatDurationDigits,
   getCallTimestampMs,
@@ -107,6 +121,7 @@ import {
   toBanglaNumber,
   type AdminTabId,
   type BillingOrderRecord,
+  type IncomingCallRecord,
   type TenantCallRecord,
   type TenantRecord,
 } from '../types/xona';
@@ -273,6 +288,26 @@ export function AdminPanel() {
   const [savingMinutesAdjust, setSavingMinutesAdjust] = useState(false);
 
   const [readOnlyPreviewTenant, setReadOnlyPreviewTenant] = useState<TenantRecord | null>(null);
+
+  // Live Handoff Ringing: Landing Demo (answerable in Super Admin) + All-Tenants Monitor (read-only)
+  const demoTenantId = launchSettings.demoTenantId?.trim() || DEMO_TENANT_ID;
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [demoIncomingCalls, setDemoIncomingCalls] = useState<IncomingCallRecord[]>([]);
+  const [supportTenantId, setSupportTenantId] = useState<string>(SUPPORT_TENANT_ID);
+  const [supportIncomingCalls, setSupportIncomingCalls] = useState<IncomingCallRecord[]>([]);
+  const [cgLiveRingingCalls, setCgLiveRingingCalls] = useState<IncomingCallRecord[]>([]);
+  const [answeringCallKey, setAnsweringCallKey] = useState<string | null>(null);
+  const [decliningCallKey, setDecliningCallKey] = useState<string | null>(null);
+  const [endingCallKey, setEndingCallKey] = useState<string | null>(null);
+  const answeringDemoCall = answeringCallKey !== null;
+  const decliningDemoCall = decliningCallKey !== null;
+
+  const prevRingingKeysRef = useRef<Set<string>>(new Set());
+  const prevAnsweredKeysRef = useRef<Set<string>>(new Set());
+  const endingLocallyKeysRef = useRef<Set<string>>(new Set());
+  const micReleasingKeysRef = useRef<Set<string>>(new Set());
+  const demoTimeoutHandledRef = useRef<Set<string>>(new Set());
+  const supportTimeoutHandledRef = useRef<Set<string>>(new Set());
 
   const showToast = (msg: string) => {
     setAdminToast(msg);
@@ -924,6 +959,468 @@ export function AdminPanel() {
     showToast(`${formatBnNumber(filteredTenants.length)}টি ব্যবসার CSV ডাউনলোড হয়েছে।`);
   };
 
+  // Clock tick every 5s so 45s ring expiration stays accurate in Super Admin
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 5000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Realtime Listener A: Landing Demo tenant incomingCalls (dedicated ringing + recent 25)
+  // Landing demo belongs to Xona itself — rings & is answerable globally in Super Admin only.
+  useEffect(() => {
+    if (!authReady || !user || !isSuperAdmin || !demoTenantId) {
+      setDemoIncomingCalls([]);
+      return;
+    }
+
+    const ringingMap = new Map<string, IncomingCallRecord>();
+    const recentMap = new Map<string, IncomingCallRecord>();
+
+    const syncMerged = () => {
+      const merged = new Map<string, IncomingCallRecord>();
+      for (const [id, rec] of recentMap) merged.set(id, rec);
+      for (const [id, rec] of ringingMap) merged.set(id, rec);
+      const list = Array.from(merged.values()).sort(
+        (a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt),
+      );
+      setDemoIncomingCalls(list);
+    };
+
+    const unsubRinging = onSnapshot(
+      query(
+        collection(db, 'tenants', demoTenantId, 'incomingCalls'),
+        where('status', '==', 'ringing'),
+      ),
+      (snap) => {
+        ringingMap.clear();
+        for (const d of snap.docs) {
+          ringingMap.set(d.id, {
+            id: d.id,
+            tenantId: demoTenantId,
+            ...(d.data() as Omit<IncomingCallRecord, 'id' | 'tenantId'>),
+          });
+        }
+        syncMerged();
+      },
+      (err) => {
+        console.warn('Demo ringing incomingCalls listener warning:', err);
+      },
+    );
+
+    const unsubRecent = onSnapshot(
+      query(
+        collection(db, 'tenants', demoTenantId, 'incomingCalls'),
+        orderBy('createdAt', 'desc'),
+        limit(25),
+      ),
+      (snap) => {
+        recentMap.clear();
+        for (const d of snap.docs) {
+          recentMap.set(d.id, {
+            id: d.id,
+            tenantId: demoTenantId,
+            ...(d.data() as Omit<IncomingCallRecord, 'id' | 'tenantId'>),
+          });
+        }
+        syncMerged();
+      },
+      (err) => {
+        console.warn('Demo recent incomingCalls listener warning:', err);
+      },
+    );
+
+    return () => {
+      unsubRinging();
+      unsubRecent();
+    };
+  }, [authReady, demoTenantId, isSuperAdmin, user]);
+
+  // Resolve active supportTenantId from settings/supportStatus (defaults to SUPPORT_TENANT_ID)
+  useEffect(() => {
+    if (!authReady || !user || !isSuperAdmin) return;
+    const unsub = onSnapshot(
+      doc(db, 'settings', 'supportStatus'),
+      (snap) => {
+        const tid = snap.exists() ? String(snap.data()?.supportTenantId || '').trim() : '';
+        setSupportTenantId(tid || SUPPORT_TENANT_ID);
+      },
+      () => {
+        setSupportTenantId(SUPPORT_TENANT_ID);
+      },
+    );
+    return () => unsub();
+  }, [authReady, isSuperAdmin, user]);
+
+  // Realtime Listener A2: Merchant Support Assistant tenant incomingCalls (dedicated ringing + recent 25)
+  useEffect(() => {
+    if (!authReady || !user || !isSuperAdmin || !supportTenantId) {
+      setSupportIncomingCalls([]);
+      return;
+    }
+
+    const ringingMap = new Map<string, IncomingCallRecord>();
+    const recentMap = new Map<string, IncomingCallRecord>();
+
+    const syncMerged = () => {
+      const merged = new Map<string, IncomingCallRecord>();
+      for (const [id, rec] of recentMap) merged.set(id, rec);
+      for (const [id, rec] of ringingMap) merged.set(id, rec);
+      const list = Array.from(merged.values()).sort(
+        (a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt),
+      );
+      setSupportIncomingCalls(list);
+    };
+
+    const unsubRinging = onSnapshot(
+      query(
+        collection(db, 'tenants', supportTenantId, 'incomingCalls'),
+        where('status', '==', 'ringing'),
+      ),
+      (snap) => {
+        ringingMap.clear();
+        for (const d of snap.docs) {
+          ringingMap.set(d.id, {
+            id: d.id,
+            tenantId: supportTenantId,
+            isSupportCall: true,
+            ...(d.data() as Omit<IncomingCallRecord, 'id' | 'tenantId'>),
+          });
+        }
+        syncMerged();
+      },
+      (err) => {
+        console.warn('Support ringing incomingCalls listener warning:', err);
+      },
+    );
+
+    const unsubRecent = onSnapshot(
+      query(
+        collection(db, 'tenants', supportTenantId, 'incomingCalls'),
+        orderBy('createdAt', 'desc'),
+        limit(25),
+      ),
+      (snap) => {
+        recentMap.clear();
+        for (const d of snap.docs) {
+          recentMap.set(d.id, {
+            id: d.id,
+            tenantId: supportTenantId,
+            isSupportCall: true,
+            ...(d.data() as Omit<IncomingCallRecord, 'id' | 'tenantId'>),
+          });
+        }
+        syncMerged();
+      },
+      (err) => {
+        console.warn('Support recent incomingCalls listener warning:', err);
+      },
+    );
+
+    return () => {
+      unsubRinging();
+      unsubRecent();
+    };
+  }, [authReady, isSuperAdmin, supportTenantId, user]);
+
+  // Realtime Listener B: Cross-tenant live ringing monitor for Admin Calls tab & badge
+  // Uses plain collectionGroup(db, 'incomingCalls') + client-side status filter so no custom index is required.
+  useEffect(() => {
+    if (!authReady || !user || !isSuperAdmin) {
+      setCgLiveRingingCalls([]);
+      return;
+    }
+
+    const unsub = onSnapshot(
+      query(collectionGroup(db, 'incomingCalls'), limit(100)),
+      (snap) => {
+        const items: IncomingCallRecord[] = [];
+        for (const d of snap.docs) {
+          const parentCol = d.ref.parent.parent?.parent?.id;
+          const parentTenantId =
+            parentCol === 'tenants' ? d.ref.parent.parent?.id : undefined;
+          if (!parentTenantId) continue;
+          const data = d.data() as Omit<IncomingCallRecord, 'id' | 'tenantId'>;
+          if (data.status !== 'ringing') continue;
+          items.push({
+            id: d.id,
+            tenantId: parentTenantId,
+            ...data,
+          });
+        }
+        items.sort((a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt));
+        setCgLiveRingingCalls(items);
+      },
+      (err) => {
+        console.warn('All-tenant ringing monitor listener warning:', err);
+      },
+    );
+
+    return () => unsub();
+  }, [authReady, isSuperAdmin, user]);
+
+  // Unified Super Admin-handled call pool (Support + Demo)
+  const adminHandledIncomingPool = useMemo(() => {
+    const map = new Map<string, IncomingCallRecord>();
+    for (const c of demoIncomingCalls) map.set(getCallKey(c), c);
+    for (const c of supportIncomingCalls) map.set(getCallKey(c), c);
+    return Array.from(map.values()).sort(
+      (a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt),
+    );
+  }, [demoIncomingCalls, supportIncomingCalls]);
+
+  // ALL simultaneously answered calls owned by this Super Admin (supports multi-call Hold/Switch)
+  const myAnsweredAdminCalls = useMemo(() => {
+    if (!user?.uid) return [];
+    return adminHandledIncomingPool.filter(
+      (c) => c.status === 'answered' && c.answeredBy === user.uid,
+    );
+  }, [adminHandledIncomingPool, user?.uid]);
+
+  // ALL simultaneously ringing Support + Demo calls for this Super Admin's ringing queue
+  const activeAdminRingingQueue = useMemo(() => {
+    if (!user?.uid) return [];
+    return adminHandledIncomingPool.filter((call) => {
+      if (call.status !== 'ringing') return false;
+      if (Array.isArray(call.declinedBy) && call.declinedBy.includes(user.uid)) return false;
+      const createdMs = getTimestampMs(call.createdAt);
+      if (createdMs > 0 && nowTick - createdMs >= INCOMING_RING_TIMEOUT_MS + 1500) {
+        return false;
+      }
+      return true;
+    });
+  }, [adminHandledIncomingPool, nowTick, user?.uid]);
+
+  // Merged live ringing list across all tenants (always includes support + demo rings even if CG lags)
+  const liveRingingCalls = useMemo(() => {
+    const map = new Map<string, IncomingCallRecord>();
+    const addIfFresh = (call: IncomingCallRecord) => {
+      if (call.status !== 'ringing') return;
+      const createdMs = getTimestampMs(call.createdAt);
+      if (createdMs > 0 && nowTick - createdMs >= INCOMING_RING_TIMEOUT_MS + 5000) {
+        return;
+      }
+      map.set(getCallKey(call), call);
+    };
+    for (const c of cgLiveRingingCalls) addIfFresh(c);
+    for (const c of demoIncomingCalls) addIfFresh(c);
+    for (const c of supportIncomingCalls) addIfFresh(c);
+    return Array.from(map.values()).sort(
+      (a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt),
+    );
+  }, [cgLiveRingingCalls, demoIncomingCalls, supportIncomingCalls, nowTick]);
+
+  const adminRingingBadgeCount = liveRingingCalls.length;
+
+  // Notify loser if another Super Admin answers any ringing support/demo call first
+  useEffect(() => {
+    if (!user?.uid) return;
+    const currentRingingKeys = new Set(activeAdminRingingQueue.map(getCallKey));
+    for (const prevKey of prevRingingKeysRef.current) {
+      if (currentRingingKeys.has(prevKey)) continue;
+      const latest = adminHandledIncomingPool.find((c) => getCallKey(c) === prevKey);
+      if (
+        latest &&
+        latest.status === 'answered' &&
+        latest.answeredBy &&
+        latest.answeredBy !== user.uid
+      ) {
+        const winnerName = latest.answeredByName?.trim() || 'অন্য অ্যাডমিন';
+        showToast(`কলটি ${winnerName} ধরেছেন`);
+      }
+    }
+    prevRingingKeysRef.current = currentRingingKeys;
+  }, [activeAdminRingingQueue, adminHandledIncomingPool, user?.uid]);
+
+  // Toast if caller hangs up while Super Admin is talking on any answered call
+  useEffect(() => {
+    const currentAnsweredKeys = new Set(myAnsweredAdminCalls.map(getCallKey));
+    for (const prevKey of prevAnsweredKeysRef.current) {
+      if (currentAnsweredKeys.has(prevKey)) continue;
+      if (endingLocallyKeysRef.current.has(prevKey) || micReleasingKeysRef.current.has(prevKey)) {
+        continue;
+      }
+      const latest = adminHandledIncomingPool.find((c) => getCallKey(c) === prevKey);
+      if (latest && (latest.status === 'ended' || latest.status === 'missed')) {
+        showToast('কলার কলটি কেটেছেন');
+      }
+    }
+    prevAnsweredKeysRef.current = currentAnsweredKeys;
+  }, [adminHandledIncomingPool, myAnsweredAdminCalls]);
+
+  // 45-second timeout -> auto mark unanswered demo ringing call as missed
+  useEffect(() => {
+    if (!demoTenantId || !isSuperAdmin) return;
+    const timers: number[] = [];
+    for (const call of demoIncomingCalls) {
+      if (call.status !== 'ringing') continue;
+      if (demoTimeoutHandledRef.current.has(call.id)) continue;
+      const createdMs = getTimestampMs(call.createdAt);
+      if (createdMs <= 0) continue;
+      const msLeft = Math.max(0, createdMs + INCOMING_RING_TIMEOUT_MS - Date.now());
+      const timerId = window.setTimeout(() => {
+        if (demoTimeoutHandledRef.current.has(call.id)) return;
+        demoTimeoutHandledRef.current.add(call.id);
+        void timeoutIncomingCallTx(db, demoTenantId, call.id).catch((err) => {
+          console.warn('Could not mark timed-out demo call as missed:', err);
+          demoTimeoutHandledRef.current.delete(call.id);
+        });
+      }, msLeft);
+      timers.push(timerId);
+    }
+    return () => {
+      for (const id of timers) window.clearTimeout(id);
+    };
+  }, [demoIncomingCalls, demoTenantId, isSuperAdmin]);
+
+  // 45-second timeout -> auto mark unanswered support ringing call as missed AND create callback ticket
+  useEffect(() => {
+    if (!supportTenantId || !isSuperAdmin || !user?.uid) return;
+    const timers: number[] = [];
+    for (const call of supportIncomingCalls) {
+      if (call.status !== 'ringing') continue;
+      if (supportTimeoutHandledRef.current.has(call.id)) continue;
+      const createdMs = getTimestampMs(call.createdAt);
+      if (createdMs <= 0) continue;
+      const msLeft = Math.max(0, createdMs + INCOMING_RING_TIMEOUT_MS - Date.now());
+      const timerId = window.setTimeout(() => {
+        if (supportTimeoutHandledRef.current.has(call.id)) return;
+        supportTimeoutHandledRef.current.add(call.id);
+        void (async () => {
+          try {
+            const marked = await timeoutIncomingCallTx(db, supportTenantId, call.id);
+            if (marked) {
+              const matchedTenant = call.merchantTenantId
+                ? tenants.find((t) => t.tenantId === call.merchantTenantId)
+                : undefined;
+              const businessName =
+                call.merchantBusinessName || matchedTenant?.businessName || call.customerName;
+              const ownerName =
+                call.merchantOwnerName || matchedTenant?.ownerName || call.customerName;
+              const email =
+                call.merchantEmail ||
+                matchedTenant?.ownerEmail ||
+                user.email ||
+                'merchant@xonacall.web.app';
+              const phone = call.merchantPhone || matchedTenant?.phone || call.customerPhone || '';
+
+              await createMerchantSupportTicket(db, {
+                tenantId: call.merchantTenantId || null,
+                tenantName: businessName,
+                requesterName: ownerName,
+                requesterEmail: email,
+                subject: `মিসড সাপোর্ট কল — ${businessName}`,
+                message: [
+                  `মার্চেন্ট সাপোর্ট কলটি ৪৫ সেকেন্ডে ধরা যায়নি (স্বয়ংক্রিয় কলব্যাক টিকেট)।`,
+                  phone ? `মোবাইল: ${phone}` : '',
+                  call.reason ? `কারণ: ${call.reason}` : '',
+                  call.summary ? `সারাংশ: ${call.summary}` : '',
+                ]
+                  .filter(Boolean)
+                  .join('\n'),
+                transcript: call.transcriptSoFar || null,
+                category: 'technical',
+                priority: 'high',
+                source: 'support-call-missed',
+                createdByUid: user.uid,
+              });
+              showToast(`মিসড সাপোর্ট কল (${businessName}) থেকে স্বয়ংক্রিয় কলব্যাক টিকেট তৈরি হয়েছে`);
+            }
+          } catch (err) {
+            console.warn('Could not mark timed-out support call as missed:', err);
+            supportTimeoutHandledRef.current.delete(call.id);
+          }
+        })();
+      }, msLeft);
+      timers.push(timerId);
+    }
+    return () => {
+      for (const id of timers) window.clearTimeout(id);
+    };
+  }, [isSuperAdmin, supportIncomingCalls, supportTenantId, tenants, user?.email, user?.uid]);
+
+  const isAdminHandledCall = (call: IncomingCallRecord) =>
+    (Boolean(demoTenantId) && call.tenantId === demoTenantId) ||
+    (Boolean(supportTenantId) && call.tenantId === supportTenantId);
+
+  const handleAnswerDemoCall = async (call: IncomingCallRecord) => {
+    if (!isAdminHandledCall(call) || !user?.uid || answeringCallKey !== null) return;
+    const key = getCallKey(call);
+    setAnsweringCallKey(key);
+    try {
+      const myName = user.displayName?.trim() || user.email?.split('@')[0] || 'সুপার অ্যাডমিন';
+      const result = await answerIncomingCallTx(db, call.tenantId, call.id, user.uid, myName, {
+        skipStaffDocUpdate: true,
+        isOwner: true,
+      });
+      if (!result.won) {
+        if (result.status === 'answered') {
+          showToast(`কলটি ${result.answeredByName || 'অন্য অ্যাডমিন'} ধরেছেন`);
+        } else if (result.status === 'missed') {
+          showToast('কলটি মিস হয়েছে');
+        }
+      }
+    } catch (err) {
+      console.error('Admin answer call lock transaction error:', err);
+      showToast('কলটি ধরা যায়নি। আবার চেষ্টা করুন।');
+    } finally {
+      setAnsweringCallKey(null);
+    }
+  };
+
+  const handleDeclineDemoCall = async (call: IncomingCallRecord) => {
+    if (!isAdminHandledCall(call) || !user?.uid || decliningCallKey !== null) return;
+    const key = getCallKey(call);
+    setDecliningCallKey(key);
+    try {
+      await declineIncomingCallTx(db, call.tenantId, call.id, user.uid, [], Date.now());
+    } catch (err) {
+      console.error('Admin decline call transaction error:', err);
+      showToast('কল এড়াতে সমস্যা হয়েছে');
+    } finally {
+      setDecliningCallKey(null);
+    }
+  };
+
+  const handleEndDemoCall = async (call: IncomingCallRecord, durationSeconds: number) => {
+    if (!isAdminHandledCall(call) || !user?.uid || endingCallKey !== null) return;
+    const key = getCallKey(call);
+    setEndingCallKey(key);
+    endingLocallyKeysRef.current.add(key);
+    try {
+      await endAnsweredCallTx(db, call.tenantId, call.id, user.uid, durationSeconds, {
+        skipStaffDocUpdate: true,
+      });
+      showToast(call.tenantId === supportTenantId ? 'সাপোর্ট কল শেষ হয়েছে' : 'ডেমো কল শেষ হয়েছে');
+    } catch (err) {
+      console.error('Admin end call transaction error:', err);
+      showToast('কল শেষ করতে সমস্যা হয়েছে');
+    } finally {
+      setEndingCallKey(null);
+      window.setTimeout(() => {
+        endingLocallyKeysRef.current.delete(key);
+      }, 600);
+    }
+  };
+
+  const handleDemoMicDeniedRelease = async (call: IncomingCallRecord) => {
+    const key = getCallKey(call);
+    if (!isAdminHandledCall(call) || !user?.uid || micReleasingKeysRef.current.has(key)) return;
+    micReleasingKeysRef.current.add(key);
+    try {
+      await releaseAnsweredCallLockTx(db, call.tenantId, call.id, user.uid, [], Date.now(), {
+        skipStaffDocUpdate: true,
+      });
+      showToast('মাইক্রোফোনের অনুমতি না পাওয়ায় কলটি মিসড হয়েছে');
+    } catch (err) {
+      console.warn('Could not release admin call lock after mic denied:', err);
+      showToast('মাইক্রোফোনের অনুমতি মেলেনি');
+    } finally {
+      window.setTimeout(() => {
+        micReleasingKeysRef.current.delete(key);
+      }, 600);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-[#FAF6F0] text-[#06231E] dark:bg-[#06231E] dark:text-[#FAF6F0] flex">
       {/* DESIGNED DESKTOP SIDEBAR */}
@@ -985,6 +1482,15 @@ export function AdminPanel() {
                   strokeWidth={1.8}
                 />
                 <span className="truncate">{item.label}</span>
+                {item.id === 'calls' && adminRingingBadgeCount > 0 && (
+                  <span
+                    aria-label={`${toBanglaNumber(adminRingingBadgeCount)}টি কল রিং হচ্ছে`}
+                    className="ml-auto inline-flex items-center gap-1 rounded-full bg-[#E4572E] px-2 py-0.5 text-[11px] font-bold text-white tabular-nums shadow-[0_0_12px_rgba(228,87,46,0.65)] animate-pulse"
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                    {toBanglaNumber(adminRingingBadgeCount)}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -2213,6 +2719,12 @@ export function AdminPanel() {
                   urlSubtab={subtab}
                   onSelectSubtab={(nextSub) => selectTab('calls', nextSub === 'all' ? undefined : nextSub)}
                   onInspectTenant={(tid) => selectTab('customers', tid)}
+                  liveRingingCalls={liveRingingCalls}
+                  demoTenantId={demoTenantId}
+                  onAnswerDemoCall={handleAnswerDemoCall}
+                  onDeclineDemoCall={handleDeclineDemoCall}
+                  answeringDemoCall={answeringDemoCall}
+                  decliningDemoCall={decliningDemoCall}
                 />
               )}
               {activeTab === 'billing' && (
@@ -2272,12 +2784,22 @@ export function AdminPanel() {
                     : 'text-[#4C7169] dark:text-[#B9CFC9]'
                 }`}
               >
-                <Icon
-                  className={`h-5 w-5 shrink-0 ${
-                    isActive ? 'text-[#E9A426] fill-[#E9A426]/22' : ''
-                  }`}
-                  strokeWidth={isActive ? 2.1 : 1.75}
-                />
+                <span className="relative inline-flex">
+                  <Icon
+                    className={`h-5 w-5 shrink-0 ${
+                      isActive ? 'text-[#E9A426] fill-[#E9A426]/22' : ''
+                    }`}
+                    strokeWidth={isActive ? 2.1 : 1.75}
+                  />
+                  {item.id === 'calls' && adminRingingBadgeCount > 0 && (
+                    <span
+                      aria-label={`${toBanglaNumber(adminRingingBadgeCount)}টি কল রিং হচ্ছে`}
+                      className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#E4572E] text-[10px] font-bold text-white flex items-center justify-center tabular-nums animate-pulse"
+                    >
+                      {toBanglaNumber(adminRingingBadgeCount)}
+                    </span>
+                  )}
+                </span>
                 <span className="truncate max-w-full leading-tight">{item.mobileLabel}</span>
                 <span
                   aria-hidden="true"
@@ -2728,6 +3250,22 @@ export function AdminPanel() {
           />
         )}
       </AnimatePresence>
+
+      {/* GLOBAL SUPER ADMIN MULTI-CALL SUPPORT & DEMO CALL CENTRE (HOLD / SWITCH + QUEUE) */}
+      <AdminSupportCallCenter
+        firestoreDb={db}
+        supportTenantId={supportTenantId}
+        ringingCalls={activeAdminRingingQueue}
+        answeredCalls={myAnsweredAdminCalls}
+        tenants={tenants}
+        answeringKey={answeringCallKey}
+        decliningKey={decliningCallKey}
+        endingKey={endingCallKey}
+        onAnswer={handleAnswerDemoCall}
+        onIgnore={handleDeclineDemoCall}
+        onEndCall={handleEndDemoCall}
+        onMicDeniedReleaseLock={handleDemoMicDeniedRelease}
+      />
 
       {/* GLOBAL ADMIN TOAST (e.g. wrong-portal redirect notice) */}
       <AnimatePresence>

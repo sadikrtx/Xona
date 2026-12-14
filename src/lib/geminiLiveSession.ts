@@ -48,6 +48,24 @@ export interface HandoffToolCallPayload {
   };
 }
 
+export type DemoSalesToolName =
+  | 'show_package_card'
+  | 'create_pending_order'
+  | 'open_payment_session';
+
+export interface DemoSalesToolCallPayload {
+  id: string;
+  name: DemoSalesToolName;
+  args: {
+    packageId?: string;
+    packageName?: string;
+    name?: string;
+    mobile?: string;
+    email?: string;
+    orderId?: string;
+  };
+}
+
 export interface AudioLevels {
   customer: number;
   ai: number;
@@ -59,6 +77,7 @@ export interface GeminiLiveCallbacks {
   onTranscriptUpdate: (entries: TranscriptEntry[]) => void;
   onAudioLevels: (levels: AudioLevels) => void;
   onToolCall?: (toolCall: HandoffToolCallPayload) => void;
+  onSalesToolCall?: (toolCall: DemoSalesToolCallPayload) => void;
   onRemoteClose: (
     reasonBangla?: string,
     closeInfo?: { code: number; reason: string },
@@ -643,8 +662,9 @@ export class GeminiLiveCallController {
 
     if (toolCall && Array.isArray(toolCall.functionCalls)) {
       for (const fnCall of toolCall.functionCalls) {
-        if (fnCall?.id && fnCall.name === 'request_human_handoff') {
-          const rawArgs = fnCall.args ?? {};
+        if (!fnCall?.id || !fnCall.name) continue;
+        const rawArgs = fnCall.args ?? {};
+        if (fnCall.name === 'request_human_handoff') {
           this.callbacks.onToolCall?.({
             id: fnCall.id,
             name: fnCall.name,
@@ -655,6 +675,48 @@ export class GeminiLiveCallController {
                 typeof rawArgs.customerName === 'string' ? rawArgs.customerName : undefined,
               customerPhone:
                 typeof rawArgs.customerPhone === 'string' ? rawArgs.customerPhone : undefined,
+              orderId: typeof rawArgs.orderId === 'string' ? rawArgs.orderId : undefined,
+            },
+          });
+        } else if (
+          fnCall.name === 'show_package_card' ||
+          fnCall.name === 'create_pending_order' ||
+          fnCall.name === 'open_payment_session'
+        ) {
+          this.callbacks.onSalesToolCall?.({
+            id: fnCall.id,
+            name: fnCall.name,
+            args: {
+              packageId:
+                typeof rawArgs.packageId === 'string'
+                  ? rawArgs.packageId
+                  : typeof rawArgs.planId === 'string'
+                    ? rawArgs.planId
+                    : typeof rawArgs.package === 'string'
+                      ? rawArgs.package
+                      : undefined,
+              packageName:
+                typeof rawArgs.packageName === 'string' ? rawArgs.packageName : undefined,
+              name:
+                typeof rawArgs.name === 'string'
+                  ? rawArgs.name
+                  : typeof rawArgs.customerName === 'string'
+                    ? rawArgs.customerName
+                    : undefined,
+              mobile:
+                typeof rawArgs.mobile === 'string'
+                  ? rawArgs.mobile
+                  : typeof rawArgs.phone === 'string'
+                    ? rawArgs.phone
+                    : typeof rawArgs.customerPhone === 'string'
+                      ? rawArgs.customerPhone
+                      : undefined,
+              email:
+                typeof rawArgs.email === 'string'
+                  ? rawArgs.email
+                  : typeof rawArgs.customerEmail === 'string'
+                    ? rawArgs.customerEmail
+                    : undefined,
               orderId: typeof rawArgs.orderId === 'string' ? rawArgs.orderId : undefined,
             },
           });
@@ -1196,7 +1258,13 @@ export class GeminiLiveCallController {
     }
   }
 
-  public async end(): Promise<{
+  public async end(metadata?: {
+    customerName?: string;
+    customerPhone?: string;
+    summary?: string;
+    handoffStaffName?: string;
+    outcome?: string;
+  }): Promise<{
     durationSeconds: number;
     response: WorkerEndResponse | null;
   }> {
@@ -1215,15 +1283,24 @@ export class GeminiLiveCallController {
     this.hasSentEnd = true;
     const endUrl = `${this.workerUrl}/v1/session/end`;
 
+    const payload: Record<string, unknown> = {
+      sessionReceipt: receipt,
+      durationSeconds,
+      transcript,
+    };
+    if (metadata?.customerName?.trim()) payload.customerName = metadata.customerName.trim();
+    if (metadata?.customerPhone?.trim()) payload.customerPhone = metadata.customerPhone.trim();
+    if (metadata?.summary?.trim()) payload.summary = metadata.summary.trim();
+    if (metadata?.handoffStaffName?.trim()) {
+      payload.handoffStaffName = metadata.handoffStaffName.trim();
+    }
+    if (metadata?.outcome?.trim()) payload.outcome = metadata.outcome.trim();
+
     try {
       const res = await fetch(endUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sessionReceipt: receipt,
-          durationSeconds,
-          transcript,
-        }),
+        body: JSON.stringify(payload),
         keepalive: true,
       });
       const data = (await res.json()) as WorkerEndResponse;

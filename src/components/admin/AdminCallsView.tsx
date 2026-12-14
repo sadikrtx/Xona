@@ -10,7 +10,10 @@ import {
   HelpCircle,
   Loader2,
   PhoneCall,
+  PhoneIncoming,
+  PhoneOff,
   ShieldAlert,
+  UserCheck,
 } from 'lucide-react';
 import {
   collection,
@@ -35,8 +38,15 @@ import {
   getCallDate,
   getCallTimestampMs,
   getSummaryFirstLine,
+  mergeCallTimelines,
 } from '../../lib/callHistoryUtils';
-import { toBanglaNumber, type TenantCallRecord, type TenantRecord } from '../../types/xona';
+import { getTimestampMs } from '../../lib/staffUtils';
+import {
+  toBanglaNumber,
+  type IncomingCallRecord,
+  type TenantCallRecord,
+  type TenantRecord,
+} from '../../types/xona';
 import { CallDetailPanel } from '../history/CallDetailPanel';
 
 type CallsSubTab = 'all' | 'unanswered' | 'abuse';
@@ -46,6 +56,12 @@ interface AdminCallsViewProps {
   urlSubtab?: string;
   onSelectSubtab?: (sub: CallsSubTab) => void;
   onInspectTenant?: (tenantId: string) => void;
+  liveRingingCalls?: IncomingCallRecord[];
+  demoTenantId?: string;
+  onAnswerDemoCall?: (call: IncomingCallRecord) => Promise<void>;
+  onDeclineDemoCall?: (call: IncomingCallRecord) => Promise<void>;
+  answeringDemoCall?: boolean;
+  decliningDemoCall?: boolean;
 }
 
 export function AdminCallsView({
@@ -53,13 +69,21 @@ export function AdminCallsView({
   urlSubtab,
   onSelectSubtab,
   onInspectTenant,
+  liveRingingCalls = [],
+  demoTenantId,
+  onAnswerDemoCall,
+  onDeclineDemoCall,
+  answeringDemoCall = false,
+  decliningDemoCall = false,
 }: AdminCallsViewProps) {
   const [selectedTenantId, setSelectedTenantId] = useState<string>('all');
   const [localSubTab, setLocalSubTab] = useState<CallsSubTab>('all');
-  const [calls, setCalls] = useState<TenantCallRecord[]>([]);
+  const [workerCalls, setWorkerCalls] = useState<TenantCallRecord[]>([]);
+  const [incomingHistory, setIncomingHistory] = useState<IncomingCallRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [selectedCallId, setSelectedCallId] = useState<string | null>(null);
+  const [ringNowMs, setRingNowMs] = useState(() => Date.now());
 
   const activeSubTab: CallsSubTab =
     urlSubtab === 'unanswered' || urlSubtab === 'abuse' || urlSubtab === 'all'
@@ -120,6 +144,15 @@ export function AdminCallsView({
           typeof data.customerPhone === 'string' ? data.customerPhone : null,
         recordingUrl:
           typeof data.recordingUrl === 'string' ? data.recordingUrl : null,
+        answeredByName:
+          typeof data.answeredByName === 'string'
+            ? data.answeredByName
+            : typeof data.handoffStaffName === 'string'
+              ? data.handoffStaffName
+              : null,
+        handoffStaffName:
+          typeof data.handoffStaffName === 'string' ? data.handoffStaffName : null,
+        outcome: typeof data.outcome === 'string' ? data.outcome : null,
       };
     };
 
@@ -137,13 +170,13 @@ export function AdminCallsView({
             .map((d) => parseDoc(d.id, d.data() as Record<string, unknown>, selectedTenantId))
             .filter((item): item is TenantCallRecord => item !== null)
             .sort((a, b) => getCallTimestampMs(b) - getCallTimestampMs(a));
-          setCalls(items);
+          setWorkerCalls(items);
           setLoading(false);
         },
         () => {
           if (!active) return;
           setErrorMsg('এই ব্যবসার কল তালিকা লোড করা যায়নি।');
-          setCalls([]);
+          setWorkerCalls([]);
           setLoading(false);
         },
       );
@@ -169,7 +202,7 @@ export function AdminCallsView({
           if (parsed) items.push(parsed);
         }
         items.sort((a, b) => getCallTimestampMs(b) - getCallTimestampMs(a));
-        setCalls(items);
+        setWorkerCalls(items);
         setLoading(false);
       },
       async () => {
@@ -190,12 +223,12 @@ export function AdminCallsView({
             .flat()
             .sort((a, b) => getCallTimestampMs(b) - getCallTimestampMs(a))
             .slice(0, 150);
-          setCalls(merged);
+          setWorkerCalls(merged);
           setLoading(false);
         } catch {
           if (!active) return;
           setErrorMsg('কল তালিকা লোড করা যায়নি। Firestore rules যাচাই করুন।');
-          setCalls([]);
+          setWorkerCalls([]);
           setLoading(false);
         }
       },
@@ -206,6 +239,110 @@ export function AdminCallsView({
       unsub();
     };
   }, [selectedTenantId, tenantIdsKey]);
+
+  // Also load finished handoff calls (incomingCalls) so every answered/missed handoff is visible in Admin Calls
+  useEffect(() => {
+    let active = true;
+
+    const parseIncoming = (
+      id: string,
+      data: Record<string, unknown>,
+      parentTenantId?: string,
+    ): IncomingCallRecord | null => {
+      const tid =
+        (typeof data.tenantId === 'string' && data.tenantId) || parentTenantId || '';
+      if (!tid) return null;
+      return {
+        id,
+        tenantId: tid,
+        ...(data as Omit<IncomingCallRecord, 'id' | 'tenantId'>),
+      };
+    };
+
+    if (selectedTenantId !== 'all') {
+      const unsub = onSnapshot(
+        query(
+          collection(db, 'tenants', selectedTenantId, 'incomingCalls'),
+          orderBy('createdAt', 'desc'),
+          limit(60),
+        ),
+        (snap) => {
+          if (!active) return;
+          const items = snap.docs
+            .map((d) => parseIncoming(d.id, d.data() as Record<string, unknown>, selectedTenantId))
+            .filter((item): item is IncomingCallRecord => item !== null);
+          setIncomingHistory(items);
+        },
+        () => {
+          if (!active) return;
+          setIncomingHistory([]);
+        },
+      );
+      return () => {
+        active = false;
+        unsub();
+      };
+    }
+
+    const unsub = onSnapshot(
+      query(collectionGroup(db, 'incomingCalls'), limit(120)),
+      (snap) => {
+        if (!active) return;
+        const items: IncomingCallRecord[] = [];
+        for (const d of snap.docs) {
+          const parentCol = d.ref.parent.parent?.parent?.id;
+          const parentTenantId =
+            parentCol === 'tenants' ? d.ref.parent.parent?.id : undefined;
+          if (!parentTenantId) continue;
+          const parsed = parseIncoming(d.id, d.data() as Record<string, unknown>, parentTenantId);
+          if (parsed) items.push(parsed);
+        }
+        setIncomingHistory(items);
+      },
+      async () => {
+        try {
+          const ids = tenantIdsKey ? tenantIdsKey.split(',').filter(Boolean) : [];
+          const batches = await Promise.all(
+            ids.slice(0, 30).map(async (tid) => {
+              const snap = await getDocs(
+                query(collection(db, 'tenants', tid, 'incomingCalls'), limit(25)),
+              );
+              return snap.docs
+                .map((d) => parseIncoming(d.id, d.data() as Record<string, unknown>, tid))
+                .filter((item): item is IncomingCallRecord => item !== null);
+            }),
+          );
+          if (!active) return;
+          setIncomingHistory(batches.flat());
+        } catch {
+          if (!active) return;
+          setIncomingHistory([]);
+        }
+      },
+    );
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [selectedTenantId, tenantIdsKey]);
+
+  const calls = useMemo(
+    () => mergeCallTimelines(workerCalls, incomingHistory),
+    [workerCalls, incomingHistory],
+  );
+
+  const visibleRingingCalls = useMemo(() => {
+    if (selectedTenantId === 'all') return liveRingingCalls;
+    return liveRingingCalls.filter((c) => c.tenantId === selectedTenantId);
+  }, [liveRingingCalls, selectedTenantId]);
+
+  useEffect(() => {
+    if (visibleRingingCalls.length === 0) return;
+    setRingNowMs(Date.now());
+    const id = window.setInterval(() => setRingNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [visibleRingingCalls.length]);
 
   const abuseMap = useMemo(() => detectCallAbuseFlags(calls, tenantMap), [calls, tenantMap]);
   const flaggedCalls = useMemo(
@@ -305,6 +442,132 @@ export function AdminCallsView({
           })()}
         </div>
       </div>
+
+      {/* LIVE RINGING HANDOFFS SECTION (All tenants read-only monitor; Landing Demo answerable) */}
+      {visibleRingingCalls.length > 0 && (
+        <section
+          aria-label="লাইভ রিং হচ্ছে"
+          className="rounded-[24px] border-2 border-[#E4572E]/55 bg-[#E4572E]/[0.07] dark:bg-[#0A2E27]/95 p-4 sm:p-5 space-y-3 shadow-[0_14px_38px_-14px_rgba(228,87,46,0.35)]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <span className="relative flex h-3 w-3">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#E4572E] opacity-75" />
+                <span className="relative inline-flex rounded-full h-3 w-3 bg-[#E4572E]" />
+              </span>
+              <h2 className="font-serif-bn text-base sm:text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                লাইভ রিং হচ্ছে ({formatBnNumber(visibleRingingCalls.length)}টি)
+              </h2>
+            </div>
+            <span className="text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9]">
+              রিয়েল-টাইম হ্যান্ডঅফ মনিটর
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {visibleRingingCalls.map((ring) => {
+              const bizName =
+                tenantMap.get(ring.tenantId)?.businessName || ring.tenantId;
+              const isDemoRing = Boolean(demoTenantId && ring.tenantId === demoTenantId);
+              const createdMs = getTimestampMs(ring.createdAt);
+              const waitSec =
+                createdMs > 0 ? Math.max(0, Math.floor((ringNowMs - createdMs) / 1000)) : 0;
+
+              return (
+                <div
+                  key={`${ring.tenantId}_${ring.id}`}
+                  className="rounded-2xl border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 bg-[#FAF6F0] dark:bg-[#06231E]/85 p-4 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <PhoneIncoming
+                        className="h-4 w-4 text-[#E4572E] shrink-0 animate-pulse"
+                        strokeWidth={2}
+                      />
+                      <span className="font-serif-bn text-sm sm:text-base font-bold text-[#06231E] dark:text-[#FAF6F0] truncate">
+                        {bizName}
+                      </span>
+                      {isDemoRing && (
+                        <span className="rounded-full bg-[#E9A426]/20 border border-[#E9A426]/45 px-2 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#F6CB73] shrink-0">
+                          পাবলিক ডেমো
+                        </span>
+                      )}
+                    </div>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#E4572E]/14 px-2.5 py-0.5 text-xs font-bold text-[#C23E1A] dark:text-[#FFB09A] xona-digits tabular-nums shrink-0">
+                      <Clock className="h-3 w-3" strokeWidth={2} />
+                      <span>অপেক্ষা {toBanglaNumber(formatDurationDigits(waitSec))}</span>
+                    </span>
+                  </div>
+
+                  <div className="text-xs sm:text-sm text-[#06231E] dark:text-[#FAF6F0] flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span className="font-semibold">
+                      {ring.customerName?.trim() || 'কাস্টমার'}
+                    </span>
+                    {ring.customerPhone && (
+                      <>
+                        <span aria-hidden="true" className="opacity-45">·</span>
+                        <span className="font-mono text-xs text-[#0E6B5C] dark:text-[#E9A426]">
+                          {ring.customerPhone}
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  {(ring.reason?.trim() || ring.summary?.trim()) && (
+                    <div className="rounded-xl bg-[#0E6B5C]/[0.06] dark:bg-[#0A2E27]/80 px-3 py-2 text-xs text-[#274640] dark:text-[#FAF6F0]/88 space-y-0.5">
+                      {ring.reason?.trim() && (
+                        <p className="font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                          কারণ: {ring.reason.trim()}
+                        </p>
+                      )}
+                      {ring.summary?.trim() && (
+                        <p className="line-clamp-2 leading-relaxed">{ring.summary.trim()}</p>
+                      )}
+                    </div>
+                  )}
+
+                  {isDemoRing && onAnswerDemoCall && onDeclineDemoCall ? (
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={answeringDemoCall || decliningDemoCall}
+                        onClick={() => void onAnswerDemoCall(ring)}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-full bg-[#2FBF71] px-3 py-2 text-xs font-bold text-[#06231E] hover:brightness-105 cursor-pointer disabled:opacity-60"
+                      >
+                        <PhoneCall className="h-3.5 w-3.5" strokeWidth={2.2} />
+                        <span>{answeringDemoCall ? 'ধরছে...' : 'কল ধরুন'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={answeringDemoCall || decliningDemoCall}
+                        onClick={() => void onDeclineDemoCall(ring)}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-full border border-[#E4572E]/50 bg-[#E4572E]/12 px-3 py-2 text-xs font-bold text-[#C23E1A] dark:text-[#FFB09A] hover:bg-[#E4572E]/20 cursor-pointer disabled:opacity-60"
+                      >
+                        <PhoneOff className="h-3.5 w-3.5" strokeWidth={2.2} />
+                        <span>{decliningDemoCall ? 'কাটছে...' : 'কাটুন'}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="pt-1 flex items-center justify-between gap-2 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                      <span>মার্চেন্ট প্যানেলে রিং হচ্ছে (শুধু মনিটর ভিউ)</span>
+                      {onInspectTenant && (
+                        <button
+                          type="button"
+                          onClick={() => onInspectTenant(ring.tenantId)}
+                          className="inline-flex items-center gap-1 font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+                        >
+                          <span>ব্যবসা দেখুন</span>
+                          <ArrowUpRight className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* URL-Synced Sub-tabs: All Calls / Unanswered Aggregate / Abuse Flags */}
       <div className="flex flex-wrap items-center gap-2 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 pb-3">
@@ -473,9 +736,23 @@ export function AdminCallsView({
                       </div>
                     </div>
 
-                    <p className="mt-1.5 text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits tabular-nums">
-                      {formatBanglaWeekdayDate(date)} · {toBanglaNumber(formatCallTime(date))}
-                      {call.customerPhone ? ` · ${call.customerPhone}` : ''}
+                    <p className="mt-1.5 text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                      <span>
+                        {formatBanglaWeekdayDate(date)} · {toBanglaNumber(formatCallTime(date))}
+                      </span>
+                      {call.customerName && <span>· {call.customerName}</span>}
+                      {call.customerPhone && <span>· {call.customerPhone}</span>}
+                      {(call.answeredByName || call.handoffStaffName) && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[#2FBF71]/14 px-2 py-0.5 text-[11px] font-semibold text-[#177442] dark:text-[#7CE8AB]">
+                          <UserCheck className="h-3 w-3" strokeWidth={2} />
+                          <span>ধরেছেন: {call.answeredByName || call.handoffStaffName}</span>
+                        </span>
+                      )}
+                      {call.status === 'missed' && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[#E4572E]/14 px-2 py-0.5 text-[11px] font-semibold text-[#C23E1A] dark:text-[#FFB09A]">
+                          মিসড হ্যান্ডঅফ
+                        </span>
+                      )}
                     </p>
 
                     <p className="mt-2.5 text-sm text-[#274640] dark:text-[#FAF6F0]/90 line-clamp-2 leading-relaxed">

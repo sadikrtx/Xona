@@ -61,6 +61,29 @@ service cloud.firestore {
       return isTenantOwner(tenantId) || isActiveTenantStaff(tenantId);
     }
 
+    // Landing-page public demo belongs to Xona itself (never a merchant account)
+    function isDemoTenant(tenantId) {
+      return tenantId == 'xona_public_demo' || tenantId == 'demo_xona_public' || (
+        exists(/databases/$(database)/documents/settings/launch) &&
+        'demoTenantId' in get(/databases/$(database)/documents/settings/launch).data &&
+        get(/databases/$(database)/documents/settings/launch).data.demoTenantId == tenantId
+      );
+    }
+
+    // Dedicated Xona Merchant Support Voice Tenant (belongs to Xona itself; handled by Super Admin)
+    function isSupportTenant(tenantId) {
+      return tenantId == 'xona_support_assistant' || (
+        exists(/databases/$(database)/documents/settings/supportStatus) &&
+        'supportTenantId' in get(/databases/$(database)/documents/settings/supportStatus).data &&
+        get(/databases/$(database)/documents/settings/supportStatus).data.supportTenantId == tenantId
+      );
+    }
+
+    // Tenant members handle their own tenant's handoffs; Super Admin handles landing demo & merchant support tenants
+    function canHandleIncomingCall(tenantId) {
+      return isActiveTenantMember(tenantId) || ((isDemoTenant(tenantId) || isSupportTenant(tenantId)) && isSuperAdmin());
+    }
+
     function staffHasCrmExportPermission(tenantId) {
       return isActiveTenantStaff(tenantId) &&
         'permissions' in get(/databases/$(database)/documents/tenants/$(tenantId)/staff/$(request.auth.uid)).data &&
@@ -322,7 +345,7 @@ service cloud.firestore {
         data.roleTitle is string &&
         data.roleTitle.size() >= 1 &&
         data.roleTitle.size() <= 100 &&
-        data.voice in ['female', 'male'] &&
+        data.voice in ['Aoede', 'Kore', 'Leda', 'Zephyr', 'Charon', 'Puck', 'Fenrir', 'Orus', 'female', 'male'] &&
         data.tone in ['friendly', 'formal', 'sales'] &&
         data.greeting is string &&
         data.greeting.size() <= 500 &&
@@ -527,6 +550,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'ticketCode', 'tenantId', 'tenantName', 'requesterName', 'requesterEmail',
           'subject', 'message', 'category', 'priority', 'status',
+          'source', 'transcript',
           'adminNotes', 'assignedToEmail', 'createdByUid',
           'createdAt', 'updatedAt', 'resolvedAt'
         ]) &&
@@ -550,12 +574,118 @@ service cloud.firestore {
         data.category in ['billing', 'technical', 'telephony', 'account', 'other'] &&
         data.priority in ['low', 'normal', 'high', 'urgent'] &&
         data.status in ['open', 'in_progress', 'resolved'] &&
+        (!('source' in data) || data.source == null || data.source in ['admin', 'xadik-chat', 'support-call-missed', 'landing-chat']) &&
+        (!('transcript' in data) || data.transcript == null || (data.transcript is string && data.transcript.size() <= 15000)) &&
         (!('adminNotes' in data) || data.adminNotes == null || (data.adminNotes is string && data.adminNotes.size() <= 2000)) &&
         (!('assignedToEmail' in data) || data.assignedToEmail == null || (data.assignedToEmail is string && data.assignedToEmail.size() <= 254)) &&
         (!('createdByUid' in data) || data.createdByUid == null || (data.createdByUid is string && data.createdByUid.size() <= 128)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp &&
         (!('resolvedAt' in data) || data.resolvedAt == null || data.resolvedAt is timestamp);
+    }
+
+    function isValidXadikSupportSettings(data) {
+      return data.keys().hasAll([
+          'enabled', 'xadikApiUrl', 'xadikWidgetKey', 'xadikApiKey',
+          'supportTenantId', 'supportWidgetKey', 'supportCallCapMinutes', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'enabled', 'xadikApiUrl', 'xadikWidgetKey', 'xadikApiKey',
+          'supportTenantId', 'supportWidgetKey', 'supportCallCapMinutes',
+          'updatedAt', 'updatedByEmail'
+        ]) &&
+        data.enabled is bool &&
+        data.xadikApiUrl is string &&
+        data.xadikApiUrl.size() <= 400 &&
+        data.xadikWidgetKey is string &&
+        data.xadikWidgetKey.size() <= 200 &&
+        data.xadikApiKey is string &&
+        data.xadikApiKey.size() <= 300 &&
+        data.supportTenantId is string &&
+        data.supportTenantId.size() >= 1 &&
+        data.supportTenantId.size() <= 128 &&
+        data.supportWidgetKey is string &&
+        data.supportWidgetKey.size() <= 128 &&
+        data.supportCallCapMinutes is number &&
+        data.supportCallCapMinutes >= 1 &&
+        data.supportCallCapMinutes <= 15 &&
+        (!('updatedByEmail' in data) || data.updatedByEmail == null || (data.updatedByEmail is string && data.updatedByEmail.size() <= 254)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSupportPublicStatus(data) {
+      return data.keys().hasAll([
+          'chatEnabled', 'voiceEnabled', 'supportTenantId', 'supportWidgetKey', 'callCapMinutes', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'chatEnabled', 'voiceEnabled', 'supportTenantId', 'supportWidgetKey', 'callCapMinutes', 'updatedAt'
+        ]) &&
+        data.chatEnabled is bool &&
+        data.voiceEnabled is bool &&
+        data.supportTenantId is string &&
+        data.supportTenantId.size() >= 1 &&
+        data.supportTenantId.size() <= 128 &&
+        data.supportWidgetKey is string &&
+        data.supportWidgetKey.size() <= 128 &&
+        data.callCapMinutes is number &&
+        data.callCapMinutes >= 1 &&
+        data.callCapMinutes <= 15 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSupportUsage(data) {
+      return data.keys().hasAll([
+          'totalCalls', 'totalMinutesUsed', 'todayCalls', 'todayMinutesUsed', 'todayDateKey'
+        ]) &&
+        data.keys().hasOnly([
+          'totalCalls', 'totalMinutesUsed', 'todayCalls', 'todayMinutesUsed', 'todayDateKey', 'updatedAt'
+        ]) &&
+        data.totalCalls is number &&
+        data.totalCalls >= 0 &&
+        data.totalCalls <= 100000000 &&
+        data.totalMinutesUsed is number &&
+        data.totalMinutesUsed >= 0 &&
+        data.totalMinutesUsed <= 100000000 &&
+        data.todayCalls is number &&
+        data.todayCalls >= 0 &&
+        data.todayCalls <= 1000000 &&
+        data.todayMinutesUsed is number &&
+        data.todayMinutesUsed >= 0 &&
+        data.todayMinutesUsed <= 1000000 &&
+        data.todayDateKey is string &&
+        data.todayDateKey.size() <= 20 &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidSupportCallSession(data, sessionId) {
+      return data.keys().hasAll([
+          'sessionId', 'merchantTenantId', 'merchantBusinessName', 'ownerUid',
+          'durationSeconds', 'minutesUsed', 'endedByCap', 'escalatedToStaff', 'dateKey', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sessionId', 'merchantTenantId', 'merchantBusinessName', 'ownerUid', 'ownerEmail',
+          'durationSeconds', 'minutesUsed', 'endedByCap', 'escalatedToStaff', 'dateKey', 'createdAt', 'endedAt'
+        ]) &&
+        data.sessionId == sessionId &&
+        data.merchantTenantId is string &&
+        data.merchantTenantId.size() <= 128 &&
+        data.merchantBusinessName is string &&
+        data.merchantBusinessName.size() <= 120 &&
+        data.ownerUid is string &&
+        isValidId(data.ownerUid) &&
+        (!('ownerEmail' in data) || data.ownerEmail == null || (data.ownerEmail is string && data.ownerEmail.size() <= 254)) &&
+        data.durationSeconds is number &&
+        data.durationSeconds >= 0 &&
+        data.durationSeconds <= 1800 &&
+        data.minutesUsed is number &&
+        data.minutesUsed >= 0 &&
+        data.minutesUsed <= 15 &&
+        data.endedByCap is bool &&
+        data.escalatedToStaff is bool &&
+        data.dateKey is string &&
+        data.dateKey.size() <= 20 &&
+        data.createdAt is timestamp &&
+        (!('endedAt' in data) || data.endedAt == null || data.endedAt is timestamp);
     }
 
     function isValidDemoSession(data, sessionId) {
@@ -609,7 +739,7 @@ service cloud.firestore {
         ai.keys().hasOnly(['botName', 'greeting', 'voice']) &&
         (!('botName' in ai) || (ai.botName is string && ai.botName.size() >= 1 && ai.botName.size() <= 80)) &&
         (!('greeting' in ai) || (ai.greeting is string && ai.greeting.size() <= 500)) &&
-        (!('voice' in ai) || (ai.voice is string && ai.voice in ['female', 'male']));
+        (!('voice' in ai) || (ai.voice is string && ai.voice in ['Aoede', 'Kore', 'Leda', 'Zephyr', 'Charon', 'Puck', 'Fenrir', 'Orus', 'female', 'male']));
     }
 
     function isValidOfficeHours(oh) {
@@ -1124,7 +1254,10 @@ service cloud.firestore {
           'status', 'source', 'customerName', 'customerPhone', 'summary', 'reason', 'officeClosed', 'orderId',
           'createdAt', 'answeredBy', 'answeredByName', 'answeredAt', 'endedAt', 'durationSeconds',
           'declinedBy', 'isTest', 'customerOffer', 'customerIce', 'staffAnswer', 'staffIce',
-          'supervisorWhisper', 'supervisorWhisperAt', 'supervisorWhisperBy'
+          'supervisorWhisper', 'supervisorWhisperAt', 'supervisorWhisperBy',
+          'isSupportCall', 'merchantTenantId', 'merchantBusinessName', 'merchantOwnerName',
+          'merchantPhone', 'merchantEmail', 'merchantPlan', 'merchantMinutesBalance',
+          'merchantWidgetStatus', 'merchantRecentCallsSummary', 'transcriptSoFar'
         ]) &&
         data.status is string &&
         data.status in ['ringing', 'answered', 'missed', 'ended'] &&
@@ -1155,7 +1288,18 @@ service cloud.firestore {
         (!('staffIce' in data) || (data.staffIce is list && data.staffIce.size() <= 80)) &&
         (!('supervisorWhisper' in data) || data.supervisorWhisper == null || (data.supervisorWhisper is string && data.supervisorWhisper.size() <= 500)) &&
         (!('supervisorWhisperAt' in data) || data.supervisorWhisperAt == null || data.supervisorWhisperAt is timestamp) &&
-        (!('supervisorWhisperBy' in data) || data.supervisorWhisperBy == null || (data.supervisorWhisperBy is string && data.supervisorWhisperBy.size() <= 100));
+        (!('supervisorWhisperBy' in data) || data.supervisorWhisperBy == null || (data.supervisorWhisperBy is string && data.supervisorWhisperBy.size() <= 100)) &&
+        (!('isSupportCall' in data) || data.isSupportCall is bool) &&
+        (!('merchantTenantId' in data) || data.merchantTenantId == null || (data.merchantTenantId is string && data.merchantTenantId.size() <= 128)) &&
+        (!('merchantBusinessName' in data) || data.merchantBusinessName == null || (data.merchantBusinessName is string && data.merchantBusinessName.size() <= 120)) &&
+        (!('merchantOwnerName' in data) || data.merchantOwnerName == null || (data.merchantOwnerName is string && data.merchantOwnerName.size() <= 100)) &&
+        (!('merchantPhone' in data) || data.merchantPhone == null || (data.merchantPhone is string && data.merchantPhone.size() <= 40)) &&
+        (!('merchantEmail' in data) || data.merchantEmail == null || (data.merchantEmail is string && data.merchantEmail.size() <= 254)) &&
+        (!('merchantPlan' in data) || data.merchantPlan == null || (data.merchantPlan is string && data.merchantPlan.size() <= 80)) &&
+        (!('merchantMinutesBalance' in data) || data.merchantMinutesBalance == null || (data.merchantMinutesBalance is number && data.merchantMinutesBalance >= 0)) &&
+        (!('merchantWidgetStatus' in data) || data.merchantWidgetStatus == null || (data.merchantWidgetStatus is string && data.merchantWidgetStatus.size() <= 120)) &&
+        (!('merchantRecentCallsSummary' in data) || data.merchantRecentCallsSummary == null || (data.merchantRecentCallsSummary is string && data.merchantRecentCallsSummary.size() <= 400)) &&
+        (!('transcriptSoFar' in data) || data.transcriptSoFar == null || (data.transcriptSoFar is string && data.transcriptSoFar.size() <= 12000));
     }
 
     function isValidSipSettings(data) {
@@ -1657,6 +1801,64 @@ service cloud.firestore {
         snap.totalMinutes == snap.minutes + snap.bonusMinutes;
     }
 
+    function isValidDemoOrder(data, orderId) {
+      return data.keys().hasAll([
+          'orderId', 'callSessionId', 'source', 'planId', 'planSnapshot',
+          'amountBdt', 'customerName', 'customerPhone', 'status',
+          'paymentVerified', 'creditedMinutes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orderId', 'callSessionId', 'source', 'planId', 'planSnapshot',
+          'amountBdt', 'customerName', 'customerPhone', 'customerEmail',
+          'transcript', 'summary', 'status', 'paymentVerified', 'paymentRef',
+          'customerTrxNote', 'paymentMethod', 'paymentWallet',
+          'paymentSessionId', 'paymentSessionExpiresAt', 'creditedMinutes',
+          'linkedTenantId', 'adminNote', 'reviewedByUid', 'reviewedByEmail',
+          'reviewedAt', 'paidAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.orderId is string &&
+        data.orderId == orderId &&
+        data.orderId.matches('^XND-[A-Z0-9]{11}$') &&
+        data.callSessionId is string &&
+        data.callSessionId.size() >= 3 &&
+        data.callSessionId.size() <= 128 &&
+        data.source in ['landing-demo-call', 'landing-chat'] &&
+        data.planId is string &&
+        isValidId(data.planId) &&
+        isValidPlanSnapshot(data.planSnapshot) &&
+        data.amountBdt is number &&
+        data.amountBdt >= 1 &&
+        data.amountBdt == data.planSnapshot.priceBdt &&
+        data.customerName is string &&
+        data.customerName.size() >= 2 &&
+        data.customerName.size() <= 120 &&
+        data.customerPhone is string &&
+        data.customerPhone.matches('^01[3-9][0-9]{8}$') &&
+        (!('customerEmail' in data) || data.customerEmail == null || (data.customerEmail is string && data.customerEmail.size() <= 254)) &&
+        (!('transcript' in data) || data.transcript == null || (data.transcript is string && data.transcript.size() <= 30000)) &&
+        (!('summary' in data) || data.summary == null || (data.summary is string && data.summary.size() <= 2000)) &&
+        data.status is string &&
+        data.status in ['pending', 'paid', 'confirmed', 'cancelled'] &&
+        data.paymentVerified is bool &&
+        (!('paymentRef' in data) || data.paymentRef == null || (data.paymentRef is string && data.paymentRef.size() <= 160)) &&
+        (!('customerTrxNote' in data) || data.customerTrxNote == null || (data.customerTrxNote is string && data.customerTrxNote.size() <= 160)) &&
+        (!('paymentMethod' in data) || data.paymentMethod == null || (data.paymentMethod is string && data.paymentMethod.size() <= 80)) &&
+        (!('paymentWallet' in data) || data.paymentWallet == null || (data.paymentWallet is string && data.paymentWallet.size() <= 80)) &&
+        (!('paymentSessionId' in data) || data.paymentSessionId == null || (data.paymentSessionId is string && data.paymentSessionId.size() <= 160)) &&
+        (!('paymentSessionExpiresAt' in data) || data.paymentSessionExpiresAt == null || (data.paymentSessionExpiresAt is string && data.paymentSessionExpiresAt.size() <= 60)) &&
+        data.creditedMinutes is number &&
+        data.creditedMinutes >= 0 &&
+        data.creditedMinutes <= 10000000 &&
+        (!('linkedTenantId' in data) || data.linkedTenantId == null || (data.linkedTenantId is string && isValidId(data.linkedTenantId))) &&
+        (!('adminNote' in data) || data.adminNote == null || (data.adminNote is string && data.adminNote.size() <= 500)) &&
+        (!('reviewedByUid' in data) || data.reviewedByUid == null || (data.reviewedByUid is string && isValidId(data.reviewedByUid))) &&
+        (!('reviewedByEmail' in data) || data.reviewedByEmail == null || (data.reviewedByEmail is string && data.reviewedByEmail.size() <= 254)) &&
+        (!('reviewedAt' in data) || data.reviewedAt == null || data.reviewedAt is timestamp) &&
+        (!('paidAt' in data) || data.paidAt == null || data.paidAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidBillingOrder(data, tenantId, orderId) {
       return data.keys().hasAll([
           'orderId', 'tenantId', 'createdByUid', 'planId', 'planSnapshot',
@@ -2000,6 +2202,89 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Settings: Private XADIK AI Support Connection (Super Admin ONLY — ZERO merchant read access)
+    match /settings/xadikSupport {
+      allow get: if isSuperAdmin();
+      allow list: if false;
+      allow create, update: if isSignedIn() &&
+        isValidXadikSupportSettings(incoming()) &&
+        incoming().updatedAt == request.time &&
+        isSuperAdmin();
+      allow delete: if false;
+    }
+
+    // Settings: Merchant- & Landing-Safe Support Assistant Status (zero API keys, zero XADIK URLs)
+    match /settings/supportStatus {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isSignedIn() &&
+        isValidSupportPublicStatus(incoming()) &&
+        incoming().updatedAt == request.time &&
+        isSuperAdmin();
+      allow delete: if false;
+    }
+
+    // Settings: Separate Support Voice Call Usage Counters (Super Admin read; bounded increment by signed-in merchant)
+    match /settings/supportUsage {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        isValidSupportUsage(incoming()) &&
+        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time) &&
+        (
+          isSuperAdmin() ||
+          (
+            incoming().totalCalls <= 1 &&
+            incoming().todayCalls <= 1 &&
+            incoming().totalMinutesUsed <= 6 &&
+            incoming().todayMinutesUsed <= 6
+          )
+        );
+      allow update: if isSignedIn() &&
+        isValidSupportUsage(incoming()) &&
+        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time) &&
+        (
+          isSuperAdmin() ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'totalCalls', 'totalMinutesUsed', 'todayCalls', 'todayMinutesUsed', 'todayDateKey', 'updatedAt'
+            ]) &&
+            incoming().totalCalls >= existing().totalCalls &&
+            incoming().totalCalls <= existing().totalCalls + 1 &&
+            incoming().totalMinutesUsed >= existing().totalMinutesUsed &&
+            incoming().totalMinutesUsed <= existing().totalMinutesUsed + 6 &&
+            (
+              (
+                incoming().todayDateKey == existing().todayDateKey &&
+                incoming().todayCalls >= existing().todayCalls &&
+                incoming().todayCalls <= existing().todayCalls + 1 &&
+                incoming().todayMinutesUsed >= existing().todayMinutesUsed &&
+                incoming().todayMinutesUsed <= existing().todayMinutesUsed + 6
+              ) ||
+              (
+                incoming().todayDateKey != existing().todayDateKey &&
+                incoming().todayCalls <= 1 &&
+                incoming().todayMinutesUsed <= 6
+              )
+            )
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Merchant Support Voice Call Sessions (Super Admin cost/usage tracking; merchant writes own session only)
+    match /supportCallSessions/{sessionId} {
+      allow get: if isSignedIn() && isValidId(sessionId) && (isSuperAdmin() || (resource != null && existing().ownerUid == request.auth.uid));
+      allow list: if isSuperAdmin();
+      allow create: if isSignedIn() &&
+        isValidId(sessionId) &&
+        isValidSupportCallSession(incoming(), sessionId) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(sessionId) && isSuperAdmin();
+    }
+
     // Super Admin Unified Audit Trail (immutable)
     match /adminAuditLogs/{logId} {
       allow get: if isValidId(logId) && isSuperAdmin();
@@ -2059,16 +2344,26 @@ service cloud.firestore {
           isSuperAdmin() ||
           resource.data.createdByUid == request.auth.uid
         );
-      allow create: if isSignedIn() &&
-        isValidId(ticketId) &&
+      allow create: if isValidId(ticketId) &&
         isValidSupportTicket(incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
-          isSuperAdmin() ||
+          (isSignedIn() && isSuperAdmin()) ||
           (
+            isSignedIn() &&
             incoming().createdByUid == request.auth.uid &&
             incoming().status == 'open'
+          ) ||
+          (
+            // Public Landing Chat Staff Callback Ticket (strictly bounded, zero read/update access)
+            incoming().source == 'landing-chat' &&
+            incoming().status == 'open' &&
+            (!('tenantId' in incoming()) || incoming().tenantId == null) &&
+            (!('adminNotes' in incoming()) || incoming().adminNotes == null) &&
+            (!('assignedToEmail' in incoming()) || incoming().assignedToEmail == null) &&
+            (!('resolvedAt' in incoming()) || incoming().resolvedAt == null) &&
+            (!('createdByUid' in incoming()) || incoming().createdByUid == null || (isSignedIn() && incoming().createdByUid == request.auth.uid))
           )
         );
       allow update: if isSignedIn() &&
@@ -2105,6 +2400,70 @@ service cloud.firestore {
           'convertedToSignup', 'convertedAt'
         ]);
       allow delete: if isValidId(sessionId) && isSuperAdmin();
+    }
+
+    // Landing Demo Call Package Orders (Super Admin reads/reviews; unauthenticated visitor creates pending order matching live plan price & never mutates status/paymentVerified)
+    match /demoOrders/{orderId} {
+      allow get: if isValidId(orderId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(orderId) &&
+        isValidDemoOrder(incoming(), orderId) &&
+        incoming().source in ['landing-demo-call', 'landing-chat'] &&
+        incoming().status == 'pending' &&
+        incoming().paymentVerified == false &&
+        incoming().creditedMinutes == 0 &&
+        incoming().paymentRef == null &&
+        incoming().linkedTenantId == null &&
+        incoming().adminNote == null &&
+        incoming().reviewedByUid == null &&
+        incoming().reviewedByEmail == null &&
+        incoming().reviewedAt == null &&
+        incoming().paidAt == null &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/plans/$(incoming().planId)) &&
+        get(/databases/$(database)/documents/plans/$(incoming().planId)).data.isActive == true &&
+        incoming().amountBdt == get(/databases/$(database)/documents/plans/$(incoming().planId)).data.priceBdt &&
+        incoming().planSnapshot.minutes == get(/databases/$(database)/documents/plans/$(incoming().planId)).data.minutes &&
+        incoming().planSnapshot.bonusMinutes == get(/databases/$(database)/documents/plans/$(incoming().planId)).data.bonusMinutes;
+
+      allow update: if isValidId(orderId) &&
+        isValidDemoOrder(incoming(), orderId) &&
+        incoming().orderId == existing().orderId &&
+        incoming().callSessionId == existing().callSessionId &&
+        incoming().source == existing().source &&
+        incoming().planId == existing().planId &&
+        incoming().amountBdt == existing().amountBdt &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isSignedIn() &&
+            isSuperAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'paymentVerified', 'paymentRef', 'creditedMinutes',
+              'linkedTenantId', 'adminNote', 'reviewedByUid', 'reviewedByEmail',
+              'reviewedAt', 'paidAt', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().status == 'pending' &&
+            incoming().status == 'pending' &&
+            incoming().paymentVerified == false &&
+            incoming().creditedMinutes == 0 &&
+            incoming().planSnapshot == existing().planSnapshot &&
+            incoming().customerName == existing().customerName &&
+            incoming().customerPhone == existing().customerPhone &&
+            incoming().customerEmail == existing().customerEmail &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'customerTrxNote', 'paymentMethod', 'paymentWallet',
+              'paymentSessionId', 'paymentSessionExpiresAt',
+              'transcript', 'summary', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(orderId) && isSuperAdmin();
     }
 
     // Billing Plans Catalog (active plans public-read with public fields only; Super Admin allow-list write only)
@@ -2524,112 +2883,154 @@ service cloud.firestore {
         allow update: if isSignedIn() &&
           isValidId(tenantId) &&
           isValidId(callId) &&
-          isValidIncomingCall(incoming()) &&
-          isActiveTenantMember(tenantId) &&
-          incoming().source == existing().source &&
-          incoming().customerName == existing().customerName &&
-          incoming().summary == existing().summary &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().isTest == existing().isTest &&
           (
-            // 1) Server-side Call Lock: ringing -> answered
             (
-              existing().status == 'ringing' &&
-              incoming().status == 'answered' &&
-              incoming().answeredBy == request.auth.uid &&
-              incoming().answeredAt == request.time &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'status', 'answeredBy', 'answeredByName', 'answeredAt'
-              ])
-            ) ||
-            // 2) Reject (keeps ringing for others)
-            (
-              existing().status == 'ringing' &&
-              incoming().status == 'ringing' &&
-              incoming().declinedBy.hasAll(existing().declinedBy) &&
-              request.auth.uid in incoming().declinedBy &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['declinedBy'])
-            ) ||
-            // 3) Reject as last member OR 45s timeout -> missed
-            (
-              existing().status == 'ringing' &&
-              incoming().status == 'missed' &&
-              incoming().endedAt == request.time &&
+              canHandleIncomingCall(tenantId) &&
               (
+                // 1) Server-side Call Lock: ringing -> answered (first-answer-wins)
                 (
-                  incoming().declinedBy.hasAll(existing().declinedBy) &&
-                  request.auth.uid in incoming().declinedBy &&
-                  incoming().diff(existing()).affectedKeys().hasOnly(['status', 'declinedBy', 'endedAt'])
-                ) ||
-                (
-                  request.time >= existing().createdAt + duration.value(40, 's') &&
-                  incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt'])
-                )
-              )
-            ) ||
-            // 4) Winning staff WebRTC signaling (staffAnswer & staffIce only)
-            (
-              existing().status == 'answered' &&
-              existing().answeredBy == request.auth.uid &&
-              incoming().status == 'answered' &&
-              incoming().answeredBy == existing().answeredBy &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['staffAnswer', 'staffIce'])
-            ) ||
-            // 5) Winning staff mic-denied lock release (answered -> ringing or missed)
-            (
-              existing().status == 'answered' &&
-              existing().answeredBy == request.auth.uid &&
-              incoming().declinedBy.hasAll(existing().declinedBy) &&
-              request.auth.uid in incoming().declinedBy &&
-              (!('answeredBy' in incoming()) || incoming().answeredBy == null) &&
-              (!('answeredByName' in incoming()) || incoming().answeredByName == null) &&
-              (!('answeredAt' in incoming()) || incoming().answeredAt == null) &&
-              (!('staffAnswer' in incoming()) || incoming().staffAnswer == null) &&
-              (
-                (
-                  incoming().status == 'ringing' &&
+                  existing().status == 'ringing' &&
+                  incoming().status == 'answered' &&
+                  incoming().answeredBy == request.auth.uid &&
+                  incoming().answeredByName is string &&
+                  incoming().answeredByName.size() >= 1 &&
+                  incoming().answeredByName.size() <= 100 &&
+                  incoming().answeredAt == request.time &&
                   incoming().diff(existing()).affectedKeys().hasOnly([
-                    'status', 'answeredBy', 'answeredByName', 'answeredAt', 'staffAnswer', 'declinedBy'
+                    'status', 'answeredBy', 'answeredByName', 'answeredAt'
                   ])
                 ) ||
+                // 2) Reject (keeps ringing for others)
                 (
+                  existing().status == 'ringing' &&
+                  incoming().status == 'ringing' &&
+                  incoming().declinedBy is list &&
+                  incoming().declinedBy.size() <= 50 &&
+                  (!('declinedBy' in existing()) || !(existing().declinedBy is list) || incoming().declinedBy.hasAll(existing().declinedBy)) &&
+                  request.auth.uid in incoming().declinedBy &&
+                  incoming().diff(existing()).affectedKeys().hasOnly(['declinedBy'])
+                ) ||
+                // 3) Reject as last member OR 45s timeout -> missed
+                (
+                  existing().status == 'ringing' &&
                   incoming().status == 'missed' &&
                   incoming().endedAt == request.time &&
+                  (
+                    (
+                      incoming().declinedBy is list &&
+                      incoming().declinedBy.size() <= 50 &&
+                      (!('declinedBy' in existing()) || !(existing().declinedBy is list) || incoming().declinedBy.hasAll(existing().declinedBy)) &&
+                      request.auth.uid in incoming().declinedBy &&
+                      incoming().diff(existing()).affectedKeys().hasOnly(['status', 'declinedBy', 'endedAt'])
+                    ) ||
+                    (
+                      (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || request.time >= existing().createdAt + duration.value(40, 's')) &&
+                      incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt'])
+                    )
+                  )
+                ) ||
+                // 4) Winning staff/demo-admin WebRTC signaling (staffAnswer & staffIce only)
+                (
+                  existing().status == 'answered' &&
+                  existing().answeredBy == request.auth.uid &&
+                  incoming().status == 'answered' &&
+                  incoming().answeredBy == existing().answeredBy &&
+                  (!('staffAnswer' in incoming()) || incoming().staffAnswer == null || (incoming().staffAnswer is string && incoming().staffAnswer.size() <= 20000)) &&
+                  (!('staffIce' in incoming()) || (incoming().staffIce is list && incoming().staffIce.size() <= 80)) &&
+                  incoming().diff(existing()).affectedKeys().hasOnly(['staffAnswer', 'staffIce'])
+                ) ||
+                // 5) Winning staff mic-denied lock release (answered -> ringing or missed)
+                (
+                  existing().status == 'answered' &&
+                  existing().answeredBy == request.auth.uid &&
+                  incoming().declinedBy is list &&
+                  incoming().declinedBy.size() <= 50 &&
+                  (!('declinedBy' in existing()) || !(existing().declinedBy is list) || incoming().declinedBy.hasAll(existing().declinedBy)) &&
+                  request.auth.uid in incoming().declinedBy &&
+                  (!('answeredBy' in incoming()) || incoming().answeredBy == null) &&
+                  (!('answeredByName' in incoming()) || incoming().answeredByName == null) &&
+                  (!('answeredAt' in incoming()) || incoming().answeredAt == null) &&
+                  (!('staffAnswer' in incoming()) || incoming().staffAnswer == null) &&
+                  (
+                    (
+                      incoming().status == 'ringing' &&
+                      incoming().diff(existing()).affectedKeys().hasOnly([
+                        'status', 'answeredBy', 'answeredByName', 'answeredAt', 'staffAnswer', 'declinedBy'
+                      ])
+                    ) ||
+                    (
+                      incoming().status == 'missed' &&
+                      incoming().endedAt == request.time &&
+                      incoming().diff(existing()).affectedKeys().hasOnly([
+                        'status', 'answeredBy', 'answeredByName', 'answeredAt', 'staffAnswer', 'declinedBy', 'endedAt'
+                      ])
+                    )
+                  )
+                ) ||
+                // 6) End answered or ringing call (frees lock; owner or demo/support super admin can end)
+                (
+                  (
+                    (existing().status == 'answered' && (existing().answeredBy == request.auth.uid || isTenantOwner(tenantId) || ((isDemoTenant(tenantId) || isSupportTenant(tenantId)) && isSuperAdmin()))) ||
+                    (existing().status == 'ringing' && (isTenantOwner(tenantId) || ((isDemoTenant(tenantId) || isSupportTenant(tenantId)) && isSuperAdmin())))
+                  ) &&
+                  incoming().status == 'ended' &&
+                  incoming().endedAt == request.time &&
+                  (!('durationSeconds' in incoming()) || incoming().durationSeconds == null || (incoming().durationSeconds is number && incoming().durationSeconds >= 0 && incoming().durationSeconds <= 86400)) &&
+                  incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt', 'durationSeconds'])
+                ) ||
+                // 7) Owner Supervisor Whisper (private cue visible only to active staff member)
+                (
+                  existing().status == 'answered' &&
+                  isTenantOwner(tenantId) &&
+                  incoming().status == 'answered' &&
+                  incoming().supervisorWhisperAt == request.time &&
+                  (!('supervisorWhisper' in incoming()) || incoming().supervisorWhisper == null || (incoming().supervisorWhisper is string && incoming().supervisorWhisper.size() <= 500)) &&
+                  (!('supervisorWhisperBy' in incoming()) || incoming().supervisorWhisperBy == null || (incoming().supervisorWhisperBy is string && incoming().supervisorWhisperBy.size() <= 100)) &&
                   incoming().diff(existing()).affectedKeys().hasOnly([
-                    'status', 'answeredBy', 'answeredByName', 'answeredAt', 'staffAnswer', 'declinedBy', 'endedAt'
+                    'supervisorWhisper', 'supervisorWhisperAt', 'supervisorWhisperBy'
+                  ])
+                ) ||
+                // 8) Owner Supervisor Takeover (atomic lock reassignment to owner)
+                (
+                  existing().status == 'answered' &&
+                  isTenantOwner(tenantId) &&
+                  incoming().status == 'answered' &&
+                  incoming().answeredBy == request.auth.uid &&
+                  incoming().answeredByName is string &&
+                  incoming().answeredByName.size() >= 1 &&
+                  incoming().answeredByName.size() <= 100 &&
+                  incoming().answeredAt == request.time &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'answeredBy', 'answeredByName', 'answeredAt'
                   ])
                 )
               )
             ) ||
-            // 6) End answered or ringing call (frees lock; owner can end any live call)
+            // 9) Merchant Support Call Metadata Enrichment (own tenant snapshot + transcript only)
             (
-              (
-                (existing().status == 'answered' && (existing().answeredBy == request.auth.uid || isTenantOwner(tenantId))) ||
-                (existing().status == 'ringing' && isTenantOwner(tenantId))
-              ) &&
-              incoming().status == 'ended' &&
-              incoming().endedAt == request.time &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt', 'durationSeconds'])
-            ) ||
-            // 7) Owner Supervisor Whisper (private cue visible only to active staff member)
-            (
-              existing().status == 'answered' &&
-              isTenantOwner(tenantId) &&
-              incoming().status == 'answered' &&
-              incoming().supervisorWhisperAt == request.time &&
+              isSupportTenant(tenantId) &&
+              existing().status == 'ringing' &&
+              incoming().status == 'ringing' &&
+              incoming().isSupportCall == true &&
+              incoming().merchantTenantId is string &&
+              isValidId(incoming().merchantTenantId) &&
+              isActiveTenantMember(incoming().merchantTenantId) &&
+              (!('customerName' in incoming()) || (incoming().customerName is string && incoming().customerName.size() <= 120)) &&
+              (!('customerPhone' in incoming()) || incoming().customerPhone == null || (incoming().customerPhone is string && incoming().customerPhone.size() <= 40)) &&
+              (!('merchantBusinessName' in incoming()) || incoming().merchantBusinessName == null || (incoming().merchantBusinessName is string && incoming().merchantBusinessName.size() <= 120)) &&
+              (!('merchantOwnerName' in incoming()) || incoming().merchantOwnerName == null || (incoming().merchantOwnerName is string && incoming().merchantOwnerName.size() <= 100)) &&
+              (!('merchantPhone' in incoming()) || incoming().merchantPhone == null || (incoming().merchantPhone is string && incoming().merchantPhone.size() <= 40)) &&
+              (!('merchantEmail' in incoming()) || incoming().merchantEmail == null || (incoming().merchantEmail is string && incoming().merchantEmail.size() <= 254)) &&
+              (!('merchantPlan' in incoming()) || incoming().merchantPlan == null || (incoming().merchantPlan is string && incoming().merchantPlan.size() <= 80)) &&
+              (!('merchantMinutesBalance' in incoming()) || incoming().merchantMinutesBalance == null || (incoming().merchantMinutesBalance is number && incoming().merchantMinutesBalance >= 0 && incoming().merchantMinutesBalance <= 100000000)) &&
+              (!('merchantWidgetStatus' in incoming()) || incoming().merchantWidgetStatus == null || (incoming().merchantWidgetStatus is string && incoming().merchantWidgetStatus.size() <= 120)) &&
+              (!('merchantRecentCallsSummary' in incoming()) || incoming().merchantRecentCallsSummary == null || (incoming().merchantRecentCallsSummary is string && incoming().merchantRecentCallsSummary.size() <= 400)) &&
+              (!('transcriptSoFar' in incoming()) || incoming().transcriptSoFar == null || (incoming().transcriptSoFar is string && incoming().transcriptSoFar.size() <= 12000)) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'supervisorWhisper', 'supervisorWhisperAt', 'supervisorWhisperBy'
-              ])
-            ) ||
-            // 8) Owner Supervisor Takeover (atomic lock reassignment to owner)
-            (
-              existing().status == 'answered' &&
-              isTenantOwner(tenantId) &&
-              incoming().status == 'answered' &&
-              incoming().answeredBy == request.auth.uid &&
-              incoming().answeredAt == request.time &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'answeredBy', 'answeredByName', 'answeredAt'
+                'isSupportCall', 'customerName', 'customerPhone',
+                'merchantTenantId', 'merchantBusinessName', 'merchantOwnerName',
+                'merchantPhone', 'merchantEmail', 'merchantPlan', 'merchantMinutesBalance',
+                'merchantWidgetStatus', 'merchantRecentCallsSummary', 'transcriptSoFar'
               ])
             )
           );
@@ -3458,6 +3859,11 @@ service cloud.firestore {
 
     // Super Admin read-only collectionGroup access across tenants/{tenantId}/billingOrders
     match /{path=**}/billingOrders/{orderId} {
+      allow get, list: if isSuperAdmin();
+    }
+
+    // Super Admin read-only collectionGroup access across tenants/{tenantId}/incomingCalls
+    match /{path=**}/incomingCalls/{callId} {
       allow get, list: if isSuperAdmin();
     }
 

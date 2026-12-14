@@ -53,12 +53,15 @@ import { OrdersPipelineTab } from '../components/orders/OrdersPipelineTab';
 import { ReportsAnalyticsTab } from '../components/reports/ReportsAnalyticsTab';
 import { IncomingCallOverlay } from '../components/staff/IncomingCallOverlay';
 import { StaffBoardTabView } from '../components/staff/StaffBoardTabView';
+import { MerchantSupportAssistant } from '../components/support/MerchantSupportAssistant';
 import { TenantDashboardBento } from '../components/TenantDashboardBento';
 import { TenantSettingsView } from '../components/TenantSettingsView';
 import { WidgetSetupStudio } from '../components/widget/WidgetSetupStudio';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
+import { DEMO_TENANT_ID } from '../lib/adminOpsUtils';
+import { SUPPORT_TENANT_ID } from '../lib/supportKnowledge';
 import { lookupCustomerRecognition, syncCustomerFromCall } from '../lib/customerCrmUtils';
 import { db } from '../lib/firebase';
 import { evaluateSimGatewayStatus } from '../lib/simGatewayUtils';
@@ -145,7 +148,7 @@ export function TenantPanel() {
   const navigate = useNavigate();
   const { user, tenant, userLink, staffProfile, isStaff, wrongPortalNotice, clearWrongPortalNotice, logOut } =
     useAuth();
-  const { activePlans, plansLoaded, trialMinutes } = useSiteSettings();
+  const { activePlans, plansLoaded, trialMinutes, launchSettings } = useSiteSettings();
   const loadingSiteSettings = !plansLoaded;
 
   const [moreDrawerOpen, setMoreDrawerOpen] = useState(false);
@@ -203,6 +206,15 @@ export function TenantPanel() {
   }, [wrongPortalNotice, clearWrongPortalNotice]);
 
   const tenantId = tenant?.tenantId ?? '';
+  const isDemoTenantAccount = useMemo(() => {
+    if (!tenantId) return false;
+    const configuredDemoId = launchSettings.demoTenantId?.trim();
+    return (
+      tenantId === DEMO_TENANT_ID ||
+      tenantId === 'demo_xona_public' ||
+      Boolean(configuredDemoId && tenantId === configuredDemoId)
+    );
+  }, [launchSettings.demoTenantId, tenantId]);
 
   // Clock tick every 5s to keep 60s presence & 45s ring expiration accurate
   useEffect(() => {
@@ -235,36 +247,77 @@ export function TenantPanel() {
     return () => unsubscribe();
   }, [tenantId]);
 
-  // Subscribe to tenants/{tenantId}/incomingCalls
+  // Subscribe to tenants/{tenantId}/incomingCalls (dedicated ringing listener + recent 25 listener)
   useEffect(() => {
-    if (!tenantId) {
+    if (!tenantId || isDemoTenantAccount) {
       setIncomingCalls([]);
       return;
     }
 
-    const callsQuery = query(
+    const ringingMap = new Map<string, IncomingCallRecord>();
+    const recentMap = new Map<string, IncomingCallRecord>();
+
+    const syncMerged = () => {
+      const merged = new Map<string, IncomingCallRecord>();
+      for (const [id, rec] of recentMap) merged.set(id, rec);
+      for (const [id, rec] of ringingMap) merged.set(id, rec);
+      const list = Array.from(merged.values()).sort(
+        (a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt),
+      );
+      setIncomingCalls(list);
+    };
+
+    const ringingQuery = query(
+      collection(db, 'tenants', tenantId, 'incomingCalls'),
+      where('status', '==', 'ringing'),
+    );
+    const recentQuery = query(
       collection(db, 'tenants', tenantId, 'incomingCalls'),
       orderBy('createdAt', 'desc'),
       limit(25),
     );
 
-    const unsubscribe = onSnapshot(
-      callsQuery,
+    const unsubRinging = onSnapshot(
+      ringingQuery,
       (snapshot) => {
-        const list = snapshot.docs.map((d) => ({
-          id: d.id,
-          tenantId,
-          ...(d.data() as Omit<IncomingCallRecord, 'id' | 'tenantId'>),
-        }));
-        setIncomingCalls(list);
+        ringingMap.clear();
+        for (const d of snapshot.docs) {
+          ringingMap.set(d.id, {
+            id: d.id,
+            tenantId,
+            ...(d.data() as Omit<IncomingCallRecord, 'id' | 'tenantId'>),
+          });
+        }
+        syncMerged();
       },
       (err) => {
-        console.warn('Incoming calls listener warning:', err);
+        console.warn('Ringing incomingCalls listener warning:', err);
       },
     );
 
-    return () => unsubscribe();
-  }, [tenantId]);
+    const unsubRecent = onSnapshot(
+      recentQuery,
+      (snapshot) => {
+        recentMap.clear();
+        for (const d of snapshot.docs) {
+          recentMap.set(d.id, {
+            id: d.id,
+            tenantId,
+            ...(d.data() as Omit<IncomingCallRecord, 'id' | 'tenantId'>),
+          });
+        }
+        syncMerged();
+      },
+      (err) => {
+        console.warn('Recent incomingCalls listener warning:', err);
+      },
+    );
+
+    return () => {
+      unsubRinging();
+      unsubRecent();
+    };
+  }, [isDemoTenantAccount, tenantId]);
 
   // Subscribe to tenants/{tenantId}/private/sipSettings (owner & active staff only; never logged)
   useEffect(() => {
@@ -435,25 +488,32 @@ export function TenantPanel() {
     return () => window.clearInterval(id);
   }, [staffProfile?.active, tenantId, user?.uid]);
 
-  // Active answered call currently held by me
+  // Active answered call currently held by me (never for landing demo tenant)
   const myActiveCall = useMemo(() => {
-    if (!user?.uid) return null;
+    if (!user?.uid || isDemoTenantAccount) return null;
     return (
       incomingCalls.find(
         (c) => c.status === 'answered' && c.answeredBy === user.uid,
       ) ?? null
     );
-  }, [incomingCalls, user?.uid]);
+  }, [incomingCalls, isDemoTenantAccount, user?.uid]);
 
-  // Ringing call eligible to pop up for me
-  const activeRingingCall = useMemo(() => {
-    if (!staffProfile) return null;
-    return (
-      incomingCalls.find((call) =>
-        shouldShowIncomingPopup(call, staffProfile, myActiveCall !== null, nowTick),
-      ) ?? null
+  // All ringing calls eligible for this merchant user (for Live tab badge + global popup)
+  const eligibleRingingCalls = useMemo(() => {
+    if (isDemoTenantAccount) return [];
+    const ownerOpts = { isOwner: !isStaff, currentUid: user?.uid ?? null };
+    return incomingCalls.filter((call) =>
+      shouldShowIncomingPopup(call, staffProfile, false, nowTick, ownerOpts),
     );
-  }, [incomingCalls, myActiveCall, nowTick, staffProfile]);
+  }, [incomingCalls, isDemoTenantAccount, isStaff, nowTick, staffProfile, user?.uid]);
+
+  // Ringing call eligible to pop up for me right now (suppressed only while already holding a call)
+  const activeRingingCall = useMemo(() => {
+    if (myActiveCall !== null) return null;
+    return eligibleRingingCalls[0] ?? null;
+  }, [eligibleRingingCalls, myActiveCall]);
+
+  const ringingBadgeCount = eligibleRingingCalls.length;
 
   // Lookup repeat-caller recognition for active incoming or answered call overlay
   const activeOverlayPhone = (myActiveCall || activeRingingCall)?.customerPhone || '';
@@ -519,7 +579,7 @@ export function TenantPanel() {
 
   // 45-second timeout -> auto mark unanswered ringing call as missed
   useEffect(() => {
-    if (!tenantId) return;
+    if (!tenantId || isDemoTenantAccount) return;
 
     const timers: number[] = [];
     for (const call of incomingCalls) {
@@ -544,7 +604,7 @@ export function TenantPanel() {
     return () => {
       for (const id of timers) window.clearTimeout(id);
     };
-  }, [incomingCalls, tenantId]);
+  }, [incomingCalls, isDemoTenantAccount, tenantId]);
 
   const handleSetAvailability = async (nextAvail: StaffAvailability) => {
     if (!tenantId || !user?.uid || !staffProfile || !staffProfile.active || updatingAvail) {
@@ -570,12 +630,15 @@ export function TenantPanel() {
   };
 
   const handleAnswerIncoming = async (call: IncomingCallRecord) => {
-    if (!tenantId || !user?.uid || answeringCall) return;
+    if (!tenantId || !user?.uid || answeringCall || isDemoTenantAccount) return;
     setAnsweringCall(true);
     try {
       const myName =
         staffProfile?.name || userLink?.name || tenant?.ownerName || user.email || 'স্টাফ';
-      const result = await answerIncomingCallTx(db, tenantId, call.id, user.uid, myName);
+      const result = await answerIncomingCallTx(db, tenantId, call.id, user.uid, myName, {
+        isOwner: !isStaff,
+        skipStaffDocUpdate: !staffProfile,
+      });
       if (!result.won) {
         if (result.status === 'answered') {
           showToast(`কলটি ${result.answeredByName || 'অন্য স্টাফ'} ধরেছেন`);
@@ -592,7 +655,7 @@ export function TenantPanel() {
   };
 
   const handleDeclineIncoming = async (call: IncomingCallRecord) => {
-    if (!tenantId || !user?.uid || decliningCall) return;
+    if (!tenantId || !user?.uid || decliningCall || isDemoTenantAccount) return;
     setDecliningCall(true);
     lastPopupCallIdRef.current = null;
     try {
@@ -610,7 +673,9 @@ export function TenantPanel() {
     setEndingCall(true);
     endingLocallyRef.current = true;
     try {
-      await endAnsweredCallTx(db, tenantId, call.id, user.uid, durationSeconds);
+      await endAnsweredCallTx(db, tenantId, call.id, user.uid, durationSeconds, {
+        skipStaffDocUpdate: !staffProfile,
+      });
       if (call.customerPhone) {
         void syncCustomerFromCall(db, tenantId, {
           callId: `inc_${call.id}`,
@@ -645,6 +710,7 @@ export function TenantPanel() {
         user.uid,
         staffList,
         Date.now(),
+        { skipStaffDocUpdate: !staffProfile },
       );
       showToast(
         res.markedMissed
@@ -815,6 +881,15 @@ export function TenantPanel() {
                   strokeWidth={1.8}
                 />
                 <span className="truncate">{item.label}</span>
+                {item.id === 'live-calls' && ringingBadgeCount > 0 && (
+                  <span
+                    aria-label={`${toBanglaNumber(ringingBadgeCount)}টি কল রিং হচ্ছে`}
+                    className="ml-auto inline-flex items-center gap-1 rounded-full bg-[#E4572E] px-2 py-0.5 text-[11px] font-bold text-white tabular-nums shadow-[0_0_12px_rgba(228,87,46,0.65)] animate-pulse"
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                    {toBanglaNumber(ringingBadgeCount)}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -1222,12 +1297,22 @@ export function TenantPanel() {
                     : 'text-[#4C7169] dark:text-[#B9CFC9]'
                 }`}
               >
-                <Icon
-                  className={`h-5 w-5 shrink-0 ${
-                    isActive ? 'text-[#E9A426] fill-[#E9A426]/22' : ''
-                  }`}
-                  strokeWidth={isActive ? 2.1 : 1.75}
-                />
+                <span className="relative inline-flex">
+                  <Icon
+                    className={`h-5 w-5 shrink-0 ${
+                      isActive ? 'text-[#E9A426] fill-[#E9A426]/22' : ''
+                    }`}
+                    strokeWidth={isActive ? 2.1 : 1.75}
+                  />
+                  {item.id === 'live-calls' && ringingBadgeCount > 0 && (
+                    <span
+                      aria-label={`${toBanglaNumber(ringingBadgeCount)}টি কল রিং হচ্ছে`}
+                      className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#E4572E] text-[10px] font-bold text-white flex items-center justify-center tabular-nums animate-pulse"
+                    >
+                      {toBanglaNumber(ringingBadgeCount)}
+                    </span>
+                  )}
+                </span>
                 <span className="truncate max-w-full leading-tight">{item.mobileLabel}</span>
                 <span
                   aria-hidden="true"
@@ -1356,6 +1441,17 @@ export function TenantPanel() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* GLOBAL FLOATING XADIK AI SUPPORT ASSISTANT (CHAT + FREE VOICE CALL) */}
+      {tenant && user && !isDemoTenantAccount && tenantId !== SUPPORT_TENANT_ID && (
+        <MerchantSupportAssistant
+          tenant={tenant}
+          userUid={user.uid}
+          userEmail={user.email || tenant.ownerEmail || ''}
+          userDisplayName={user.displayName || undefined}
+          onGetIdToken={() => user.getIdToken()}
+        />
+      )}
 
       {/* GLOBAL INCOMING RING & CONNECTED CALL LOCK STAGE */}
       <IncomingCallOverlay

@@ -12,6 +12,7 @@ import {
   Loader2,
   Mic,
   MicOff,
+  Package,
   Phone,
   PhoneCall,
   PhoneOff,
@@ -23,11 +24,29 @@ import {
   CallStartError,
   GeminiLiveCallController,
   type AudioLevels,
+  type DemoSalesToolCallPayload,
   type HandoffToolCallPayload,
   type TranscriptEntry,
   type WorkerEndResponse,
   type WorkerSessionSuccess,
 } from '../../lib/geminiLiveSession';
+import {
+  computeTotalPlanMinutes,
+  formatBnBdt,
+  pollWorkerBillingOrderStatus,
+} from '../../lib/billingUtils';
+import {
+  attachDemoOrderPaymentSession,
+  createDemoPendingOrder,
+  createDemoWorkerPaymentSession,
+  extractDemoOrderSignalsFromTranscript,
+  getSellableDemoPlans,
+  matchPlanFromInput,
+  saveDemoOrderTrxNote,
+  syncDemoOrderTranscript,
+  type DemoPaymentWalletOption,
+} from '../../lib/demoSalesUtils';
+import { db } from '../../lib/firebase';
 import {
   buildSummaryFromTranscript,
   createWorkerCallbackTicket,
@@ -46,7 +65,30 @@ import {
   recordWidgetCallAttempt,
 } from '../../lib/securityUtils';
 import { getStaffInitials } from '../../lib/staffUtils';
-import { formatCallDuration, toBanglaNumber } from '../../types/xona';
+import {
+  formatCallDuration,
+  toBanglaNumber,
+  type BillingPlanRecord,
+  type DemoPackageOrderRecord,
+} from '../../types/xona';
+import { enrichSupportIncomingCall } from '../../lib/supportAssistantUtils';
+import type { MerchantAccountSupportSnapshot } from '../../lib/supportKnowledge';
+import { DemoPaymentBottomSheet } from './DemoPaymentBottomSheet';
+import { DemoSalesOrderCard } from './DemoSalesOrderCard';
+
+export interface SupportCallStageConfig {
+  enabled: boolean;
+  supportTenantId: string;
+  greetingInstruction: string;
+  merchantContext: MerchantAccountSupportSnapshot;
+}
+
+export interface DemoSalesStageConfig {
+  enabled: boolean;
+  demoTenantId: string;
+  plans: BillingPlanRecord[];
+  greetingInstruction?: string;
+}
 
 export interface CallStageProps {
   widgetKey: string;
@@ -59,6 +101,8 @@ export interface CallStageProps {
   fullScreen?: boolean;
   reserveCloseSpace?: boolean;
   demoMode?: boolean;
+  demoSalesConfig?: DemoSalesStageConfig;
+  supportCallConfig?: SupportCallStageConfig;
   maxCapSeconds?: number;
   rateLimitPerMinute?: number;
   disabledReason?: string | null;
@@ -68,6 +112,7 @@ export interface CallStageProps {
   callerPhone?: string;
   useCallerNameInGreeting?: boolean;
   onCallConnected?: (session: WorkerSessionSuccess) => void;
+  onHandoffTriggered?: () => void;
   onCallEnded?: (summary: {
     callId: string;
     durationSeconds: number;
@@ -110,6 +155,8 @@ export function CallStage({
   fullScreen = false,
   reserveCloseSpace = false,
   demoMode = false,
+  demoSalesConfig,
+  supportCallConfig,
   maxCapSeconds,
   rateLimitPerMinute,
   disabledReason = null,
@@ -119,6 +166,7 @@ export function CallStage({
   callerPhone,
   useCallerNameInGreeting = false,
   onCallConnected,
+  onHandoffTriggered,
   onCallEnded,
   onClose,
 }: CallStageProps) {
@@ -174,6 +222,45 @@ export function CallStage({
   const sessionOfficeHoursRef = useRef<boolean | undefined>(inOfficeHours);
   const mutedRef = useRef(false);
 
+  // Landing-demo-only in-call package sales & payment state (never active for merchant calls)
+  const demoSalesEnabled = Boolean(demoSalesConfig?.enabled);
+  const sellableSalesPlans = useMemo(
+    () => (demoSalesEnabled && demoSalesConfig ? getSellableDemoPlans(demoSalesConfig.plans) : []),
+    [demoSalesConfig, demoSalesEnabled],
+  );
+  const [salesCardOpen, setSalesCardOpen] = useState(false);
+  const [selectedSalesPlan, setSelectedSalesPlan] = useState<BillingPlanRecord | null>(null);
+  const [salesName, setSalesName] = useState('');
+  const [salesPhone, setSalesPhone] = useState('');
+  const [salesEmail, setSalesEmail] = useState('');
+  const [salesConfirmHint, setSalesConfirmHint] = useState(false);
+  const [creatingSalesOrder, setCreatingSalesOrder] = useState(false);
+  const [salesOrderError, setSalesOrderError] = useState<string | null>(null);
+  const [createdSalesOrder, setCreatedSalesOrder] = useState<DemoPackageOrderRecord | null>(null);
+  const [paymentSheetOpen, setPaymentSheetOpen] = useState(false);
+  const [paymentSessionLoading, setPaymentSessionLoading] = useState(false);
+  const [paymentSessionError, setPaymentSessionError] = useState<string | null>(null);
+  const [paymentWallets, setPaymentWallets] = useState<DemoPaymentWalletOption[]>([]);
+  const [paymentUrl, setPaymentUrl] = useState('');
+  const [paymentVerifiedPaid, setPaymentVerifiedPaid] = useState(false);
+  const [checkingPaymentStatus, setCheckingPaymentStatus] = useState(false);
+  const [trxInput, setTrxInput] = useState('');
+  const [savingTrx, setSavingTrx] = useState(false);
+  const [trxSaved, setTrxSaved] = useState(false);
+  const [trxError, setTrxError] = useState<string | null>(null);
+
+  const manualSalesTouchedRef = useRef({
+    plan: false,
+    name: false,
+    phone: false,
+    email: false,
+  });
+  const creatingSalesOrderRef = useRef(false);
+  const createdSalesOrderRef = useRef<DemoPackageOrderRecord | null>(null);
+  const paymentVerifiedPaidRef = useRef(false);
+  const paymentNotifiedAiRef = useRef(false);
+  const localSalesSessionFallbackRef = useRef(`demo_local_${Date.now()}`);
+
   useEffect(() => {
     phaseRef.current = phase;
   }, [phase]);
@@ -185,6 +272,22 @@ export function CallStage({
   useEffect(() => {
     mutedRef.current = muted;
   }, [muted]);
+
+  useEffect(() => {
+    createdSalesOrderRef.current = createdSalesOrder;
+  }, [createdSalesOrder]);
+
+  useEffect(() => {
+    paymentVerifiedPaidRef.current = paymentVerifiedPaid;
+  }, [paymentVerifiedPaid]);
+
+  useEffect(() => {
+    if (!demoSalesEnabled || sellableSalesPlans.length === 0) return;
+    setSelectedSalesPlan((prev) => {
+      if (prev && sellableSalesPlans.some((p) => p.id === prev.id)) return prev;
+      return sellableSalesPlans[0];
+    });
+  }, [demoSalesEnabled, sellableSalesPlans]);
 
   useEffect(() => {
     if (typeof inOfficeHours === 'boolean') {
@@ -209,6 +312,324 @@ export function CallStage({
       setCallbackPhone(detected);
     }
   }, [callbackPhone, callbackStatus, transcript]);
+
+  // Landing-demo-only: auto-fill package choice, name, mobile, email from live speech
+  useEffect(() => {
+    if (!demoSalesEnabled || sellableSalesPlans.length === 0) return;
+    if (phase !== 'listening' && phase !== 'speaking') return;
+    if (createdSalesOrderRef.current) return;
+    if (transcript.length === 0) return;
+
+    const signals = extractDemoOrderSignalsFromTranscript(transcript, sellableSalesPlans);
+    if (signals.matchedPlan && !manualSalesTouchedRef.current.plan) {
+      setSelectedSalesPlan(signals.matchedPlan);
+      setSalesCardOpen(true);
+    }
+    if (signals.customerName && !manualSalesTouchedRef.current.name) {
+      setSalesName(signals.customerName);
+    }
+    if (signals.customerPhone && !manualSalesTouchedRef.current.phone) {
+      setSalesPhone(signals.customerPhone);
+    }
+    if (signals.customerEmail && !manualSalesTouchedRef.current.email) {
+      setSalesEmail(signals.customerEmail);
+    }
+  }, [demoSalesEnabled, phase, sellableSalesPlans, transcript]);
+
+  const checkDemoPaymentStatus = useCallback(async () => {
+    const order = createdSalesOrderRef.current;
+    if (!demoSalesEnabled || !order || paymentVerifiedPaidRef.current || !workerUrl.trim()) {
+      return;
+    }
+    setCheckingPaymentStatus(true);
+    try {
+      const res = await pollWorkerBillingOrderStatus(workerUrl, order.orderId);
+      if (res.ok && res.status === 'paid') {
+        paymentVerifiedPaidRef.current = true;
+        setPaymentVerifiedPaid(true);
+        setCreatedSalesOrder((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: 'paid',
+                paymentVerified: true,
+                paymentRef: res.paymentRef || prev.paymentRef,
+              }
+            : prev,
+        );
+        if (!paymentNotifiedAiRef.current) {
+          paymentNotifiedAiRef.current = true;
+          controllerRef.current?.sendClientInstruction(
+            `সার্ভার থেকে নিশ্চিত হয়েছে যে ভিজিটরের অর্ডার ${order.orderId} (${order.planSnapshot.name}, ${formatBnBdt(order.amountBdt)}) সফলভাবে পেমেন্ট সম্পন্ন হয়েছে। এখন আন্তরিকভাবে বাংলায় পেমেন্ট নিশ্চিত হওয়ার কথা জানিয়ে ধন্যবাদ দিন।`,
+          );
+        }
+      }
+    } finally {
+      setCheckingPaymentStatus(false);
+    }
+  }, [demoSalesEnabled, workerUrl]);
+
+  // Poll verified server payment status every 5 seconds while payment bottom sheet is open
+  useEffect(() => {
+    if (!demoSalesEnabled || !paymentSheetOpen || !createdSalesOrder || paymentVerifiedPaid) {
+      return;
+    }
+    if (!workerUrl.trim()) return;
+    const id = window.setInterval(() => {
+      void checkDemoPaymentStatus();
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [
+    checkDemoPaymentStatus,
+    createdSalesOrder,
+    demoSalesEnabled,
+    paymentSheetOpen,
+    paymentVerifiedPaid,
+    workerUrl,
+  ]);
+
+  const openDemoPaymentSession = useCallback(
+    async (targetOrder: DemoPackageOrderRecord) => {
+      if (!demoSalesEnabled || !demoSalesConfig) return;
+      setPaymentSheetOpen(true);
+      setPaymentSessionLoading(true);
+      setPaymentSessionError(null);
+      setTrxError(null);
+
+      const res = await createDemoWorkerPaymentSession(workerUrl, {
+        demoTenantId: demoSalesConfig.demoTenantId,
+        orderId: targetOrder.orderId,
+        amountBdt: targetOrder.amountBdt,
+        customerName: targetOrder.customerName,
+        customerPhone: targetOrder.customerPhone,
+        planId: targetOrder.planId,
+      });
+
+      setPaymentSessionLoading(false);
+
+      if (!res.ok) {
+        setPaymentSessionError(res.message);
+        return;
+      }
+
+      setPaymentWallets(res.wallets);
+      setPaymentUrl(res.paymentUrl);
+      const firstWallet = res.wallets[0]?.number || '';
+      void attachDemoOrderPaymentSession(db, targetOrder.orderId, {
+        sessionId: res.sessionId,
+        walletNumber: firstWallet,
+        method: res.method,
+        expiresAt: res.expiresAt,
+      }).catch(() => undefined);
+    },
+    [demoSalesConfig, demoSalesEnabled, workerUrl],
+  );
+
+  const handleConfirmDemoOrder = useCallback(async () => {
+    if (!demoSalesEnabled || !demoSalesConfig) return;
+    if (creatingSalesOrderRef.current || createdSalesOrderRef.current) return;
+
+    const targetPlan = selectedSalesPlan ?? sellableSalesPlans[0] ?? null;
+    if (!targetPlan) {
+      setSalesOrderError('অনুগ্রহ করে একটি প্যাকেজ নির্বাচন করুন।');
+      return;
+    }
+
+    creatingSalesOrderRef.current = true;
+    setCreatingSalesOrder(true);
+    setSalesOrderError(null);
+
+    try {
+      const ctrl = controllerRef.current;
+      const callSessionId =
+        ctrl?.getSession()?.sessionId || localSalesSessionFallbackRef.current;
+      const currentTranscript = ctrl?.getTranscript() ?? transcript;
+      const formattedTranscript =
+        ctrl?.getFormattedTranscript() ||
+        currentTranscript
+          .map((t) => `${t.speaker === 'customer' ? 'কাস্টমার' : 'AI'}: ${t.text}`)
+          .join('\n');
+      const summary = buildSummaryFromTranscript(currentTranscript, activeBusinessName);
+
+      const created = await createDemoPendingOrder(db, {
+        callSessionId,
+        plan: targetPlan,
+        customerName: salesName,
+        customerPhone: salesPhone,
+        customerEmail: salesEmail || null,
+        transcript: formattedTranscript,
+        summary,
+      });
+
+      createdSalesOrderRef.current = created;
+      setCreatedSalesOrder(created);
+      setSalesConfirmHint(false);
+
+      ctrl?.sendClientInstruction(
+        `ভিজিটর স্ক্রিনে "অর্ডার করুন" ট্যাপ করে পেন্ডিং অর্ডার নিশ্চিত করেছেন। অর্ডার আইডি: ${created.orderId}, প্যাকেজ: ${created.planSnapshot.name}, মূল্য: ${formatBnBdt(created.amountBdt)}। সংক্ষেপে অর্ডার তৈরি হওয়ার কথা জানান এবং জিজ্ঞাসা করুন তিনি এখনই কলের ভেতর পেমেন্ট করতে চান কিনা।`,
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'অর্ডার তৈরি করা যায়নি। অনুগ্রহ করে তথ্যগুলো যাচাই করে আবার চেষ্টা করুন।';
+      setSalesOrderError(msg);
+    } finally {
+      creatingSalesOrderRef.current = false;
+      setCreatingSalesOrder(false);
+    }
+  }, [
+    activeBusinessName,
+    demoSalesConfig,
+    demoSalesEnabled,
+    salesEmail,
+    salesName,
+    salesPhone,
+    selectedSalesPlan,
+    sellableSalesPlans,
+    transcript,
+  ]);
+
+  const handleSubmitDemoTrx = useCallback(async () => {
+    const order = createdSalesOrderRef.current;
+    if (!demoSalesEnabled || !order || savingTrx) return;
+    setSavingTrx(true);
+    setTrxError(null);
+    try {
+      await saveDemoOrderTrxNote(db, order.orderId, trxInput);
+      setTrxSaved(true);
+      void checkDemoPaymentStatus();
+    } catch (err) {
+      setTrxError(
+        err instanceof Error && err.message ? err.message : 'TrxID সংরক্ষণ করা যায়নি।',
+      );
+    } finally {
+      setSavingTrx(false);
+    }
+  }, [checkDemoPaymentStatus, demoSalesEnabled, savingTrx, trxInput]);
+
+  const handleDemoSalesToolCall = useCallback(
+    (toolCall: DemoSalesToolCallPayload) => {
+      if (!demoSalesEnabled) return;
+      const ctrl = controllerRef.current;
+
+      if (toolCall.name === 'show_package_card') {
+        const matched =
+          matchPlanFromInput(
+            sellableSalesPlans,
+            toolCall.args.packageId || toolCall.args.packageName,
+          ) ||
+          selectedSalesPlan ||
+          sellableSalesPlans[0] ||
+          null;
+        if (matched) {
+          setSelectedSalesPlan(matched);
+          setSalesCardOpen(true);
+          const totalMin = computeTotalPlanMinutes(matched.minutes, matched.bonusMinutes);
+          ctrl?.sendToolResponse(toolCall.id, toolCall.name, {
+            ok: true,
+            cardVisible: true,
+            packageId: matched.id,
+            packageName: matched.name,
+            totalMinutes: totalMin,
+            priceBdt: matched.priceBdt,
+          });
+        } else {
+          ctrl?.sendToolResponse(toolCall.id, toolCall.name, {
+            ok: false,
+            reason: 'no_active_plans',
+          });
+        }
+        return;
+      }
+
+      if (toolCall.name === 'create_pending_order') {
+        const matched =
+          matchPlanFromInput(
+            sellableSalesPlans,
+            toolCall.args.packageId || toolCall.args.packageName,
+          ) ||
+          selectedSalesPlan ||
+          sellableSalesPlans[0] ||
+          null;
+
+        if (matched) setSelectedSalesPlan(matched);
+        if (toolCall.args.name?.trim() && !manualSalesTouchedRef.current.name) {
+          setSalesName(toolCall.args.name.trim().slice(0, 120));
+        }
+        if (toolCall.args.mobile?.trim() && !manualSalesTouchedRef.current.phone) {
+          const norm = normalizeBdPhone(toolCall.args.mobile.trim());
+          setSalesPhone(norm.valid ? norm.normalized : toolCall.args.mobile.trim());
+        }
+        if (toolCall.args.email?.trim() && !manualSalesTouchedRef.current.email) {
+          setSalesEmail(toolCall.args.email.trim().slice(0, 254));
+        }
+        setSalesCardOpen(true);
+
+        if (createdSalesOrderRef.current) {
+          ctrl?.sendToolResponse(toolCall.id, toolCall.name, {
+            ok: true,
+            alreadyCreated: true,
+            orderId: createdSalesOrderRef.current.orderId,
+            status: createdSalesOrderRef.current.status,
+            amountBdt: createdSalesOrderRef.current.amountBdt,
+          });
+          return;
+        }
+
+        const candidatePhone = toolCall.args.mobile?.trim() || salesPhone.trim();
+        const phoneCheck = normalizeBdPhone(candidatePhone);
+        if (!phoneCheck.valid || !/^01[3-9]\d{8}$/.test(phoneCheck.normalized)) {
+          ctrl?.sendToolResponse(toolCall.id, toolCall.name, {
+            ok: false,
+            reason: 'invalid_or_missing_mobile',
+            message: 'অর্ডারের জন্য সঠিক ১১ সংখ্যার বাংলাদেশি মোবাইল নাম্বার (01...) প্রয়োজন।',
+          });
+          return;
+        }
+
+        // Require explicit visitor confirmation tap on the visible card before persisting order
+        setSalesConfirmHint(true);
+        ctrl?.sendToolResponse(toolCall.id, toolCall.name, {
+          ok: true,
+          awaitingVisitorTapConfirm: true,
+          packageName: matched?.name || '',
+          priceBdt: matched?.priceBdt || 0,
+          mobile: phoneCheck.normalized,
+          instruction:
+            'প্যাকেজ, মূল্য ও নাম্বার আবার পড়ে শুনিয়ে ভিজিটরকে স্ক্রিনের "অর্ডার করুন" বাটনে ট্যাপ করতে বলুন।',
+        });
+        return;
+      }
+
+      if (toolCall.name === 'open_payment_session') {
+        const existingOrder = createdSalesOrderRef.current;
+        if (!existingOrder) {
+          setSalesCardOpen(true);
+          setSalesConfirmHint(true);
+          ctrl?.sendToolResponse(toolCall.id, toolCall.name, {
+            ok: false,
+            reason: 'order_not_confirmed_yet',
+            message: 'পেমেন্ট খোলার আগে ভিজিটরকে স্ক্রিনের "অর্ডার করুন" বাটনে ট্যাপ করে অর্ডার নিশ্চিত করতে হবে।',
+          });
+          return;
+        }
+        void openDemoPaymentSession(existingOrder);
+        ctrl?.sendToolResponse(toolCall.id, toolCall.name, {
+          ok: true,
+          paymentSheetOpen: true,
+          orderId: existingOrder.orderId,
+          amountBdt: existingOrder.amountBdt,
+        });
+      }
+    },
+    [demoSalesEnabled, openDemoPaymentSession, salesPhone, selectedSalesPlan, sellableSalesPlans],
+  );
+
+  const handleDemoSalesToolCallRef = useRef(handleDemoSalesToolCall);
+  useEffect(() => {
+    handleDemoSalesToolCallRef.current = handleDemoSalesToolCall;
+  }, [handleDemoSalesToolCall]);
 
   const stopRingTone = useCallback(() => {
     if (ringTimerRef.current !== null) {
@@ -390,6 +811,9 @@ export function CallStage({
       );
     }
 
+    const wasHandoffConnected = handoffConnectedRef.current;
+    const answeredStaff = wasHandoffConnected ? staffNameRef.current : '';
+
     cleanupHandoffRtcAndTimers();
     handoffInProgressRef.current = false;
     handoffCallIdRef.current = null;
@@ -397,12 +821,41 @@ export function CallStage({
 
     const sessionId = ctrl?.getSession()?.sessionId ?? '';
     const finalTranscript = ctrl?.getTranscript() ?? transcript;
+    const detectedPhone =
+      callbackPhone.trim() || callerPhone || extractPhoneFromTranscript(finalTranscript) || undefined;
+    const summaryText =
+      callbackSummary.trim() || buildSummaryFromTranscript(finalTranscript, activeBusinessName);
+
+    // If a landing-demo package order was created during this call, attach the final transcript & summary
+    if (demoSalesEnabled && createdSalesOrderRef.current) {
+      const formatted =
+        ctrl?.getFormattedTranscript() ||
+        finalTranscript
+          .map((t) => `${t.speaker === 'customer' ? 'কাস্টমার' : 'AI'}: ${t.text}`)
+          .join('\n');
+      void syncDemoOrderTranscript(
+        db,
+        createdSalesOrderRef.current.orderId,
+        formatted,
+        summaryText,
+      );
+    }
 
     controllerRef.current = null;
 
     let finalDuration = elapsedSeconds;
     if (ctrl) {
-      const { durationSeconds, response } = await ctrl.end();
+      const { durationSeconds, response } = await ctrl.end({
+        customerName: callbackName.trim() || undefined,
+        customerPhone: detectedPhone,
+        summary: summaryText || undefined,
+        handoffStaffName: answeredStaff || undefined,
+        outcome: wasHandoffConnected
+          ? 'handoff'
+          : callbackStatusRef.current === 'saved'
+            ? 'missed'
+            : undefined,
+      });
       finalDuration = durationSeconds;
       setEndDuration(durationSeconds);
       setEndResult(response);
@@ -411,8 +864,6 @@ export function CallStage({
       setEndResult(null);
     }
 
-    const detectedPhone = callerPhone || extractPhoneFromTranscript(finalTranscript) || undefined;
-    const summaryText = buildSummaryFromTranscript(finalTranscript, activeBusinessName);
     if (onCallEnded && wasConnectedRef.current) {
       onCallEnded({
         callId: sessionId || `test_${Date.now()}`,
@@ -429,9 +880,12 @@ export function CallStage({
     endingRef.current = false;
   }, [
     activeBusinessName,
+    callbackName,
     callbackPhone,
+    callbackSummary,
     callerPhone,
     cleanupHandoffRtcAndTimers,
+    demoSalesEnabled,
     elapsedSeconds,
     onCallEnded,
     submitCallbackTicket,
@@ -473,7 +927,8 @@ export function CallStage({
       setHandoffNotice(honestBanner);
       setCallbackStatus('collecting');
       setCallbackError(null);
-      if (meta.customerName?.trim()) setCallbackName(meta.customerName.trim());
+      const trimmedName = meta.customerName?.trim() || '';
+      if (trimmedName) setCallbackName(trimmedName);
       const fallbackPhone =
         meta.customerPhone?.trim() ||
         extractPhoneFromTranscript(ctrl?.getTranscript() ?? []) ||
@@ -482,9 +937,27 @@ export function CallStage({
       setCallbackReason(meta.reason);
       setCallbackSummary(meta.summary);
 
+      const normFallback = fallbackPhone ? normalizeBdPhone(fallbackPhone) : null;
+      const hasValidPhoneAlready = Boolean(normFallback?.valid);
+
+      if (hasValidPhoneAlready && normFallback?.normalized) {
+        // Immediately persist callback ticket so it is never lost if customer hangs up right away
+        void submitCallbackTicket({
+          name: trimmedName || undefined,
+          phone: normFallback.normalized,
+          reason: meta.reason,
+          summary: meta.summary,
+        });
+      }
+
       if (ctrl) {
-        const aiInstruction =
-          failureKind === 'office_closed'
+        const aiInstruction = hasValidPhoneAlready
+          ? failureKind === 'office_closed'
+            ? 'অফিস সময় এখন বন্ধ আছে। কাস্টমারকে বিনয়ের সাথে বলুন অফিস এখন বন্ধ থাকায় সরাসরি স্টাফ সংযুক্ত করা সম্ভব নয়, তবে তার নাম ও নাম্বার কলব্যাকের জন্য সংরক্ষণ করা হয়েছে এবং অফিস খুললেই আমাদের টিম যোগাযোগ করবে।'
+            : failureKind === 'webrtc_failed'
+              ? 'স্টাফের সাথে নেটওয়ার্ক ভয়েস সংযোগ হয়নি। কাস্টমারকে দুঃখ প্রকাশ করে বলুন এই মুহূর্তে ভয়েস সংযোগ করা যায়নি, তবে তার নাম ও নাম্বার কলব্যাকের জন্য সংরক্ষিত হয়েছে এবং দ্রুত কলব্যাক করা হবে।'
+              : 'এই মুহূর্তে কোনো স্টাফ কলটি ধরতে পারেননি। কাস্টমারকে বিনয়ের সাথে বলুন স্টাফ এখন ব্যস্ত আছেন, তবে তার নাম ও মোবাইল নাম্বার আমাদের কাছে সংরক্ষিত হয়ে গেছে এবং আমাদের টিম দ্রুত কলব্যাক করবে।'
+          : failureKind === 'office_closed'
             ? 'অফিস সময় এখন বন্ধ আছে। কাস্টমারকে বিনয়ের সাথে বলুন অফিস এখন বন্ধ থাকায় সরাসরি স্টাফ সংযুক্ত করা সম্ভব নয়। দ্রুত কলব্যাক দেওয়ার জন্য কাস্টমারের নাম ও মোবাইল নাম্বার জিজ্ঞাসা করুন।'
             : failureKind === 'webrtc_failed'
               ? 'স্টাফের সাথে নেটওয়ার্ক ভয়েস সংযোগ হয়নি। কাস্টমারকে দুঃখ প্রকাশ করে বলুন এই মুহূর্তে ভয়েস সংযোগ করা যায়নি এবং দ্রুত কলব্যাকের জন্য তার নাম ও মোবাইল নাম্বার নিশ্চিত করুন।'
@@ -492,7 +965,7 @@ export function CallStage({
         ctrl.sendClientInstruction(aiInstruction);
       }
     },
-    [cleanupHandoffRtcAndTimers],
+    [cleanupHandoffRtcAndTimers, submitCallbackTicket],
   );
 
   const startHumanHandoff = useCallback(
@@ -519,12 +992,21 @@ export function CallStage({
       const reason =
         opts.toolCall?.args.reason?.trim() ||
         (opts.manual ? 'কাস্টমার স্টাফের সাথে কথা বলতে চেয়েছেন' : 'AI হ্যান্ডঅফ অনুরোধ');
-      const customerName = opts.toolCall?.args.customerName?.trim() || '';
+      const supportMerchant = supportCallConfig?.enabled ? supportCallConfig.merchantContext : null;
+      const customerName =
+        opts.toolCall?.args.customerName?.trim() ||
+        (supportMerchant
+          ? `${supportMerchant.businessName} (${supportMerchant.ownerName})`
+          : '');
       const customerPhone =
         opts.toolCall?.args.customerPhone?.trim() ||
         extractPhoneFromTranscript(currentTranscript) ||
+        supportMerchant?.phone ||
         '';
       const orderId = opts.toolCall?.args.orderId?.trim() || undefined;
+      if (customerName) setCallbackName(customerName);
+      if (customerPhone) setCallbackPhone(customerPhone);
+      if (summary) setCallbackSummary(summary);
 
       // 1. Check Office Hours upfront if known (outside office hours goes straight to callback without ringing staff)
       if (sessionOfficeHoursRef.current === false || session.officeClosed === true) {
@@ -593,6 +1075,22 @@ export function CallStage({
       }
 
       handoffCallIdRef.current = handoffRes.callId;
+      onHandoffTriggered?.();
+
+      // For Merchant Support Voice Calls, enrich the Super Admin ringing call document
+      // with full merchant account details & live transcript so far.
+      if (supportCallConfig?.enabled && supportCallConfig.supportTenantId) {
+        const formattedTranscript = currentTranscript
+          .map((t) => `${t.speaker === 'ai' ? 'AI সাপোর্ট' : t.speaker === 'system' ? 'সিস্টেম' : 'মার্চেন্ট'}: ${t.text}`)
+          .join('\n');
+        void enrichSupportIncomingCall(
+          db,
+          supportCallConfig.supportTenantId,
+          handoffRes.callId,
+          supportCallConfig.merchantContext,
+          formattedTranscript,
+        );
+      }
 
       // 4. Create WebRTC PeerConnection with existing customer mic stream
       const micStream = ctrl.getMicStream();
@@ -946,13 +1444,42 @@ export function CallStage({
     setCallbackSummary('');
     setCallbackError(null);
     setLevels({ customer: 0, ai: 0 });
+    // Reset landing-demo sales state for fresh call session
+    manualSalesTouchedRef.current = { plan: false, name: false, phone: false, email: false };
+    creatingSalesOrderRef.current = false;
+    createdSalesOrderRef.current = null;
+    paymentVerifiedPaidRef.current = false;
+    paymentNotifiedAiRef.current = false;
+    localSalesSessionFallbackRef.current = `demo_local_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    setSalesCardOpen(false);
+    setSalesName('');
+    setSalesPhone('');
+    setSalesEmail('');
+    setSalesConfirmHint(false);
+    setCreatingSalesOrder(false);
+    setSalesOrderError(null);
+    setCreatedSalesOrder(null);
+    setPaymentSheetOpen(false);
+    setPaymentSessionLoading(false);
+    setPaymentSessionError(null);
+    setPaymentWallets([]);
+    setPaymentUrl('');
+    setPaymentVerifiedPaid(false);
+    setTrxInput('');
+    setSavingTrx(false);
+    setTrxSaved(false);
+    setTrxError(null);
     setPhase('requesting_mic');
 
     const cleanCallerName = (callerName || '').trim();
     const greetingInstruction =
-      useCallerNameInGreeting && cleanCallerName
-        ? `কল শুরু হয়েছে। কাস্টমারের পরিচিত নাম ${cleanCallerName}। সালাম দিয়ে তার নাম ধরে আন্তরিকভাবে কথা শুরু করুন।`
-        : undefined;
+      demoSalesEnabled && demoSalesConfig?.greetingInstruction
+        ? demoSalesConfig.greetingInstruction
+        : supportCallConfig?.enabled && supportCallConfig.greetingInstruction
+          ? supportCallConfig.greetingInstruction
+          : useCallerNameInGreeting && cleanCallerName
+            ? `কল শুরু হয়েছে। কাস্টমারের পরিচিত নাম ${cleanCallerName}। সালাম দিয়ে তার নাম ধরে আন্তরিকভাবে কথা শুরু করুন।`
+            : undefined;
 
     const ctrl = new GeminiLiveCallController(
       workerUrl,
@@ -1006,6 +1533,11 @@ export function CallStage({
             void startHumanHandoff({ toolCall, manual: false });
           }
         },
+        onSalesToolCall: demoSalesEnabled
+          ? (toolCall) => {
+              handleDemoSalesToolCallRef.current(toolCall);
+            }
+          : undefined,
         onRemoteClose: (reasonBangla, closeInfo) => {
           const isAbnormalWsClose =
             Boolean(closeInfo?.code) &&
@@ -1644,6 +2176,78 @@ export function CallStage({
               </form>
             )}
 
+            {/* Landing-demo-only: In-call package/order slide-up card ABOVE Live Transcript */}
+            {demoSalesEnabled &&
+              !isHandoffConnecting &&
+              (isAiActiveCall || Boolean(createdSalesOrder)) &&
+              sellableSalesPlans.length > 0 && (
+                <div className="mt-3 w-full flex flex-col items-center">
+                  <AnimatePresence mode="wait">
+                    {salesCardOpen ? (
+                      <DemoSalesOrderCard
+                        key="demo-sales-card"
+                        plans={sellableSalesPlans}
+                        selectedPlan={selectedSalesPlan}
+                        customerName={salesName}
+                        customerPhone={salesPhone}
+                        customerEmail={salesEmail}
+                        awaitingConfirmationHint={salesConfirmHint}
+                        submitting={creatingSalesOrder}
+                        errorMessage={salesOrderError}
+                        createdOrder={createdSalesOrder}
+                        paymentVerifiedPaid={paymentVerifiedPaid}
+                        onSelectPlan={(plan) => {
+                          manualSalesTouchedRef.current.plan = true;
+                          setSelectedSalesPlan(plan);
+                          setSalesOrderError(null);
+                        }}
+                        onChangeName={(val) => {
+                          manualSalesTouchedRef.current.name = true;
+                          setSalesName(val);
+                          setSalesOrderError(null);
+                        }}
+                        onChangePhone={(val) => {
+                          manualSalesTouchedRef.current.phone = true;
+                          setSalesPhone(val);
+                          setSalesOrderError(null);
+                        }}
+                        onChangeEmail={(val) => {
+                          manualSalesTouchedRef.current.email = true;
+                          setSalesEmail(val);
+                          setSalesOrderError(null);
+                        }}
+                        onConfirmOrder={() => void handleConfirmDemoOrder()}
+                        onOpenPayment={() => {
+                          if (createdSalesOrder) {
+                            void openDemoPaymentSession(createdSalesOrder);
+                          }
+                        }}
+                        onMinimize={() => setSalesCardOpen(false)}
+                      />
+                    ) : (
+                      <motion.button
+                        key="demo-sales-trigger"
+                        type="button"
+                        initial={{ opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -4 }}
+                        onClick={() => setSalesCardOpen(true)}
+                        className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[#E9A426]/45 bg-[#E9A426]/14 hover:bg-[#E9A426]/24 text-[#F6CB73] text-xs font-bold shadow-sm transition-all cursor-pointer"
+                      >
+                        <Package className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {createdSalesOrder
+                            ? paymentVerifiedPaid
+                              ? `অর্ডার পরিশোধিত · ${createdSalesOrder.orderId}`
+                              : `অর্ডার দেখুন / পেমেন্ট করুন · ${createdSalesOrder.orderId}`
+                            : 'প্যাকেজ দেখুন ও অর্ডার করুন'}
+                        </span>
+                      </motion.button>
+                    )}
+                  </AnimatePresence>
+                </div>
+              )}
+
             {/* Dedicated Live Transcript Area */}
             {!isHandoffConnecting && (isLiveOrHandoff || transcript.length > 0) && (
               <div className="mt-4 w-full rounded-2xl border border-[#FAF6F0]/14 bg-[#0A2E27]/72 backdrop-blur-md text-left overflow-hidden">
@@ -1894,6 +2498,32 @@ export function CallStage({
               </div>
             </motion.div>
           </motion.div>
+        )}
+      </AnimatePresence>
+      {/* LANDING-DEMO-ONLY IN-CALL PAYMENT BOTTOM SHEET (call keeps running) */}
+      <AnimatePresence>
+        {demoSalesEnabled && paymentSheetOpen && createdSalesOrder && (
+          <DemoPaymentBottomSheet
+            order={createdSalesOrder}
+            loadingSession={paymentSessionLoading}
+            sessionError={paymentSessionError}
+            wallets={paymentWallets}
+            paymentUrl={paymentUrl}
+            verifiedPaid={paymentVerifiedPaid}
+            checkingStatus={checkingPaymentStatus}
+            trxValue={trxInput}
+            savingTrx={savingTrx}
+            trxSaved={trxSaved}
+            trxError={trxError}
+            onChangeTrx={(val) => {
+              setTrxInput(val);
+              setTrxError(null);
+            }}
+            onSubmitTrx={() => void handleSubmitDemoTrx()}
+            onRetrySession={() => void openDemoPaymentSession(createdSalesOrder)}
+            onManualCheckStatus={() => void checkDemoPaymentStatus()}
+            onClose={() => setPaymentSheetOpen(false)}
+          />
         )}
       </AnimatePresence>
     </section>

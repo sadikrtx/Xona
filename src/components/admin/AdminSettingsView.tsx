@@ -71,6 +71,7 @@ import {
   type TenantRecord,
 } from '../../types/xona';
 import { BrainWorkerCard } from './BrainWorkerCard';
+import { XadikConnectionCard } from './XadikConnectionCard';
 
 interface AdminSettingsViewProps {
   tenants: TenantRecord[];
@@ -806,6 +807,9 @@ export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewP
 
         <BrainWorkerCard />
       </div>
+
+      {/* Row 1B: XADIK AI Merchant Support Connection (Masked & Locked after save) */}
+      <XadikConnectionCard />
 
       {/* Row 2: Super Admin 2FA + Session Idle Timeout + Platform Default Limits */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">

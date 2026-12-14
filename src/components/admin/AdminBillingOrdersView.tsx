@@ -4,18 +4,24 @@ import {
   Banknote,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   CreditCard,
   Download,
+  FileText,
   History,
   Layers,
   Loader2,
+  Mail,
   Minus,
+  Phone,
   Plus,
   RotateCcw,
   Search,
   ShieldAlert,
   SlidersHorizontal,
+  Sparkles,
   UserCheck,
   Wallet,
   X,
@@ -46,12 +52,19 @@ import {
   manualRejectOrderTx,
 } from '../../lib/billingUtils';
 import { parseDateValue } from '../../lib/callHistoryUtils';
+import {
+  cancelDemoOrderAdminTx,
+  confirmDemoOrderAdminTx,
+  getDemoOrderStatusMeta,
+} from '../../lib/demoSalesUtils';
 import { adminDb as db } from '../../lib/firebase';
 import type {
   AdminTabId,
   BillingAuditRecord,
   BillingOrderRecord,
   BillingOrderStatus,
+  DemoOrderStatus,
+  DemoPackageOrderRecord,
   TenantRecord,
 } from '../../types/xona';
 
@@ -178,6 +191,173 @@ export function AdminBillingOrdersView({
   const [adjustSuccess, setAdjustSuccess] = useState<string | null>(null);
 
   const [reloadNonce, setReloadNonce] = useState(0);
+
+  // Landing Demo Call Package Orders stream (demoOrders/{orderId})
+  const [orderStreamTab, setOrderStreamTab] = useState<'merchant' | 'demo'>('merchant');
+  const [demoOrders, setDemoOrders] = useState<DemoPackageOrderRecord[]>([]);
+  const [loadingDemoOrders, setLoadingDemoOrders] = useState(true);
+  const [demoOrdersError, setDemoOrdersError] = useState<string | null>(null);
+  const [expandedDemoTranscriptId, setExpandedDemoTranscriptId] = useState<string | null>(null);
+  const [demoActionModal, setDemoActionModal] = useState<{
+    order: DemoPackageOrderRecord;
+    mode: 'confirm' | 'cancel';
+  } | null>(null);
+  const [demoActionNote, setDemoActionNote] = useState('');
+  const [demoLinkTenantId, setDemoLinkTenantId] = useState('');
+  const [submittingDemoAction, setSubmittingDemoAction] = useState(false);
+  const [demoActionError, setDemoActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const q = query(collection(db, 'demoOrders'), orderBy('createdAt', 'desc'), limit(100));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const items: DemoPackageOrderRecord[] = snap.docs.map((d) => {
+          const raw = d.data() as Record<string, unknown>;
+          const snapRaw = (raw.planSnapshot || {}) as Record<string, unknown>;
+          const minutes = Number(snapRaw.minutes) || 0;
+          const bonusMinutes = Number(snapRaw.bonusMinutes) || 0;
+          const priceBdt = Number(snapRaw.priceBdt) || Number(raw.amountBdt) || 0;
+          const validityDays = Number(snapRaw.validityDays) || 0;
+          const totalMinutes = Number(snapRaw.totalMinutes) || minutes + bonusMinutes;
+          return {
+            id: d.id,
+            orderId: typeof raw.orderId === 'string' ? raw.orderId : d.id,
+            callSessionId: typeof raw.callSessionId === 'string' ? raw.callSessionId : '',
+            source: raw.source === 'landing-chat' ? 'landing-chat' : 'landing-demo-call',
+            planId: typeof raw.planId === 'string' ? raw.planId : '',
+            planSnapshot: {
+              name: typeof snapRaw.name === 'string' ? snapRaw.name : 'প্যাকেজ',
+              minutes,
+              bonusMinutes,
+              priceBdt,
+              validityDays,
+              totalMinutes,
+            },
+            amountBdt: Number(raw.amountBdt) || priceBdt,
+            customerName: typeof raw.customerName === 'string' ? raw.customerName : 'অজানা ভিজিটর',
+            customerPhone: typeof raw.customerPhone === 'string' ? raw.customerPhone : '',
+            customerEmail: typeof raw.customerEmail === 'string' ? raw.customerEmail : null,
+            transcript: typeof raw.transcript === 'string' ? raw.transcript : '',
+            summary: typeof raw.summary === 'string' ? raw.summary : '',
+            status: (typeof raw.status === 'string' ? raw.status : 'pending') as DemoOrderStatus,
+            paymentVerified: raw.paymentVerified === true,
+            paymentRef: typeof raw.paymentRef === 'string' ? raw.paymentRef : null,
+            customerTrxNote: typeof raw.customerTrxNote === 'string' ? raw.customerTrxNote : null,
+            paymentMethod: typeof raw.paymentMethod === 'string' ? raw.paymentMethod : null,
+            paymentWallet: typeof raw.paymentWallet === 'string' ? raw.paymentWallet : null,
+            paymentSessionId: typeof raw.paymentSessionId === 'string' ? raw.paymentSessionId : null,
+            paymentSessionExpiresAt:
+              typeof raw.paymentSessionExpiresAt === 'string'
+                ? raw.paymentSessionExpiresAt
+                : null,
+            creditedMinutes: Number(raw.creditedMinutes) || 0,
+            linkedTenantId: typeof raw.linkedTenantId === 'string' ? raw.linkedTenantId : null,
+            adminNote: typeof raw.adminNote === 'string' ? raw.adminNote : null,
+            reviewedByUid: typeof raw.reviewedByUid === 'string' ? raw.reviewedByUid : null,
+            reviewedByEmail: typeof raw.reviewedByEmail === 'string' ? raw.reviewedByEmail : null,
+            reviewedAt: (raw.reviewedAt as DemoPackageOrderRecord['reviewedAt']) ?? null,
+            paidAt: (raw.paidAt as DemoPackageOrderRecord['paidAt']) ?? null,
+            createdAt: (raw.createdAt as DemoPackageOrderRecord['createdAt']) ?? null,
+            updatedAt: (raw.updatedAt as DemoPackageOrderRecord['updatedAt']) ?? null,
+          };
+        });
+        setDemoOrders(items);
+        setLoadingDemoOrders(false);
+        setDemoOrdersError(null);
+      },
+      () => {
+        setLoadingDemoOrders(false);
+        setDemoOrdersError('ডেমো কল অর্ডার তালিকা লোড করা যায়নি।');
+      },
+    );
+    return () => unsub();
+  }, []);
+
+  const pendingDemoOrderCount = useMemo(
+    () => demoOrders.filter((d) => d.status === 'pending').length,
+    [demoOrders],
+  );
+
+  const filteredDemoOrders = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return demoOrders;
+    return demoOrders.filter((ord) => {
+      const hay = [
+        ord.orderId,
+        ord.customerName,
+        ord.customerPhone,
+        ord.customerEmail || '',
+        ord.planSnapshot.name,
+        ord.customerTrxNote || '',
+        ord.paymentRef || '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [demoOrders, searchTerm]);
+
+  const openDemoActionModal = (order: DemoPackageOrderRecord, mode: 'confirm' | 'cancel') => {
+    setDemoActionModal({ order, mode });
+    setDemoActionNote('');
+    setDemoLinkTenantId(order.linkedTenantId || '');
+    setDemoActionError(null);
+  };
+
+  const handleSubmitDemoAction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!demoActionModal || !user?.uid || !user?.email) return;
+    setSubmittingDemoAction(true);
+    setDemoActionError(null);
+    try {
+      if (demoActionModal.mode === 'confirm') {
+        const res = await confirmDemoOrderAdminTx(db, {
+          orderId: demoActionModal.order.orderId,
+          adminNote: demoActionNote || 'সুপার অ্যাডমিন কর্তৃক নিশ্চিত',
+          actorUid: user.uid,
+          actorEmail: user.email,
+          creditToTenantId: demoLinkTenantId || null,
+        });
+        void logAdminAudit(db, {
+          action: 'demo_order_confirm',
+          category: 'billing',
+          targetType: 'demo_order',
+          targetId: demoActionModal.order.orderId,
+          targetLabel: `${demoActionModal.order.customerName} (${demoActionModal.order.customerPhone})`,
+          details: `ডেমো কল অর্ডার নিশ্চিত (${demoActionModal.order.planSnapshot.name} · ${formatBnBdt(demoActionModal.order.amountBdt)}${res.creditedMinutes > 0 ? ` · ${formatBnNumber(res.creditedMinutes)} মিনিট ক্রেডিট → ${res.linkedTenantName || demoLinkTenantId}` : ''})`,
+          actorUid: user.uid,
+          actorEmail: user.email,
+        });
+      } else {
+        await cancelDemoOrderAdminTx(db, {
+          orderId: demoActionModal.order.orderId,
+          adminNote: demoActionNote,
+          actorUid: user.uid,
+          actorEmail: user.email,
+        });
+        void logAdminAudit(db, {
+          action: 'demo_order_cancel',
+          category: 'billing',
+          targetType: 'demo_order',
+          targetId: demoActionModal.order.orderId,
+          targetLabel: `${demoActionModal.order.customerName} (${demoActionModal.order.customerPhone})`,
+          details: `ডেমো কল অর্ডার বাতিল (${demoActionNote.trim()})`,
+          actorUid: user.uid,
+          actorEmail: user.email,
+        });
+      }
+      setDemoActionModal(null);
+      setDemoActionNote('');
+      setDemoLinkTenantId('');
+    } catch (err) {
+      setDemoActionError(
+        err instanceof Error ? err.message : 'অর্ডার আপডেট করা যায়নি। আবার চেষ্টা করুন।',
+      );
+    } finally {
+      setSubmittingDemoAction(false);
+    }
+  };
 
   const tenantMap = useMemo(() => {
     const map = new Map<string, TenantRecord>();
@@ -732,17 +912,259 @@ export function AdminBillingOrdersView({
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* ORDERS ROOM */}
         <section className="xl:col-span-8 space-y-4">
-          {/* Status Filter Ribbon */}
-          <div className="flex flex-wrap gap-2">
-            {STATUS_FILTERS.map((flt) => {
-              const active = statusFilter === flt.id;
-              return (
-                <button
-                  key={flt.id}
-                  type="button"
-                  onClick={() => setStatusFilter(flt.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold border transition-colors cursor-pointer ${
-                    active
+          {/* Stream Switcher: Merchant Recharge Orders vs Landing Demo Call Orders */}
+          <div className="flex flex-wrap items-center gap-2 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/12 pb-3">
+            <button
+              type="button"
+              onClick={() => setOrderStreamTab('merchant')}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold border transition-colors cursor-pointer ${
+                orderStreamTab === 'merchant'
+                  ? 'border-[#0E6B5C] bg-[#0E6B5C] text-[#FAF6F0] dark:border-[#E9A426] dark:bg-[#E9A426] dark:text-[#06231E]'
+                  : 'border-[#0E6B5C]/18 dark:border-[#FAF6F0]/15 text-[#274640] dark:text-[#D4ECE6] hover:border-[#0E6B5C]/45'
+              }`}
+            >
+              <CreditCard className="h-3.5 w-3.5" />
+              <span>মার্চেন্ট রিচার্জ অর্ডার</span>
+              <span className="text-[11px] opacity-85 xona-digits tabular-nums">
+                ({formatBnNumber(orders.length)})
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setOrderStreamTab('demo')}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold border transition-colors cursor-pointer ${
+                orderStreamTab === 'demo'
+                  ? 'border-[#0E6B5C] bg-[#0E6B5C] text-[#FAF6F0] dark:border-[#E9A426] dark:bg-[#E9A426] dark:text-[#06231E]'
+                  : 'border-[#0E6B5C]/18 dark:border-[#FAF6F0]/15 text-[#274640] dark:text-[#D4ECE6] hover:border-[#0E6B5C]/45'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>ডেমো কল অর্ডার</span>
+              <span className="text-[11px] opacity-85 xona-digits tabular-nums">
+                ({formatBnNumber(demoOrders.length)})
+              </span>
+              {pendingDemoOrderCount > 0 && (
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-extrabold bg-[#E4572E] text-white xona-digits">
+                  {formatBnNumber(pendingDemoOrderCount)} অপেক্ষমাণ
+                </span>
+              )}
+            </button>
+          </div>
+
+          {orderStreamTab === 'demo' ? (
+            <div className="space-y-3">
+              {demoOrdersError && (
+                <div className="rounded-2xl border border-[#E4572E]/35 bg-[#E4572E]/10 px-4 py-3 text-sm text-[#E4572E]">
+                  {demoOrdersError}
+                </div>
+              )}
+
+              {loadingDemoOrders ? (
+                <div className="xona-glass p-10 flex items-center justify-center gap-2.5 text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+                  <Loader2 className="h-5 w-5 animate-spin text-[#0E6B5C] dark:text-[#E9A426]" />
+                  <span>ডেমো কল অর্ডার লোড হচ্ছে...</span>
+                </div>
+              ) : filteredDemoOrders.length === 0 ? (
+                <div className="xona-glass p-10 text-center space-y-2.5">
+                  <Sparkles
+                    className="mx-auto h-9 w-9 text-[#0E6B5C]/45 dark:text-[#E9A426]/60"
+                    strokeWidth={1.6}
+                  />
+                  <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    {searchTerm
+                      ? 'এই অনুসন্ধানে কোনো ডেমো কল অর্ডার পাওয়া যায়নি'
+                      : 'এখনো কোনো ডেমো কল অর্ডার আসেনি'}
+                  </h2>
+                  <p className="text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+                    ল্যান্ডিং পেজের লাইভ ডেমো কলের ভেতরে কোনো ভিজিটর প্যাকেজ অর্ডার করলে এখানে ট্রান্সক্রিপ্টসহ সরাসরি দেখা যাবে।
+                  </p>
+                </div>
+              ) : (
+                filteredDemoOrders.map((ord) => {
+                  const statusMeta = getDemoOrderStatusMeta(ord.status);
+                  const isExpanded = expandedDemoTranscriptId === ord.id;
+                  const linkedTenant = ord.linkedTenantId
+                    ? tenantMap.get(ord.linkedTenantId)
+                    : undefined;
+                  return (
+                    <article
+                      key={ord.id}
+                      className="xona-glass p-4 sm:p-5 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-xs font-extrabold text-[#06231E] dark:text-[#FAF6F0]">
+                              {ord.orderId}
+                            </span>
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-lg text-[11px] font-bold border ${statusMeta.badgeClass}`}
+                            >
+                              {statusMeta.label}
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10.5px] font-semibold border ${
+                                ord.source === 'landing-chat'
+                                  ? 'bg-[#2FBF71]/14 text-[#146C3B] dark:text-[#7CE8AB] border-[#2FBF71]/35'
+                                  : 'bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/30 text-[#0E6B5C] dark:text-[#8CE7D1] border-[#0E6B5C]/25'
+                              }`}
+                            >
+                              {ord.source === 'landing-chat' ? 'ল্যান্ডিং চ্যাট (landing-chat)' : 'ডেমো কল (landing-demo-call)'}
+                            </span>
+                          </div>
+                          <div className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                            {ord.planSnapshot.name}{' '}
+                            <span className="text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                              · {formatBnNumber(ord.planSnapshot.totalMinutes)} মিনিট
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#355952] dark:text-[#C5DFD8]">
+                            <span className="font-semibold">{ord.customerName}</span>
+                            <span className="inline-flex items-center gap-1 font-mono">
+                              <Phone className="h-3 w-3 text-[#0E6B5C] dark:text-[#E9A426]" />
+                              {ord.customerPhone}
+                            </span>
+                            {ord.customerEmail && (
+                              <span className="inline-flex items-center gap-1">
+                                <Mail className="h-3 w-3 text-[#0E6B5C] dark:text-[#E9A426]" />
+                                {ord.customerEmail}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <div className="text-lg font-extrabold text-[#06231E] dark:text-[#E9A426] xona-digits">
+                            {formatBnBdt(ord.amountBdt)}
+                          </div>
+                          <div className="text-[11px] text-[#4C7169] dark:text-[#9EC7BE]">
+                            {formatBnDateTime(ord.createdAt)}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Payment & Admin Metadata */}
+                      {(ord.customerTrxNote ||
+                        ord.paymentRef ||
+                        ord.creditedMinutes > 0 ||
+                        ord.adminNote) && (
+                        <div className="rounded-xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 px-3.5 py-2.5 text-xs space-y-1">
+                          {ord.customerTrxNote && (
+                            <p className="text-[#274640] dark:text-[#D4ECE6]">
+                              ভিজিটর TrxID নোট:{' '}
+                              <span className="font-mono font-bold">{ord.customerTrxNote}</span>
+                              {!ord.paymentVerified && (
+                                <span className="ml-1.5 text-[11px] text-[#B86A08] dark:text-[#F6CB73]">
+                                  (অযাচাইকৃত)
+                                </span>
+                              )}
+                            </p>
+                          )}
+                          {ord.paymentRef && (
+                            <p className="text-[#146C3B] dark:text-[#7CE8AB]">
+                              যাচাইকৃত পেমেন্ট রেফ:{' '}
+                              <span className="font-mono font-bold">{ord.paymentRef}</span>
+                            </p>
+                          )}
+                          {ord.creditedMinutes > 0 && (
+                            <p className="text-[#0E6B5C] dark:text-[#7CE8AB] font-semibold">
+                              ক্রেডিট সম্পন্ন: {formatBnNumber(ord.creditedMinutes)} মিনিট
+                              {linkedTenant ? ` → ${linkedTenant.businessName}` : ''}
+                            </p>
+                          )}
+                          {ord.adminNote && (
+                            <p className="text-[#4C7169] dark:text-[#B9CFC9]">
+                              অ্যাডমিন নোট: {ord.adminNote}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Attached Call Summary & Expandable Transcript */}
+                      {(ord.summary || ord.transcript) && (
+                        <div className="rounded-xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-white/50 dark:bg-[#06231E]/40 px-3.5 py-2.5 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+                              <FileText className="h-3.5 w-3.5" />
+                              কলের সারসংক্ষেপ ও ট্রান্সক্রিপ্ট
+                            </span>
+                            {ord.transcript && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedDemoTranscriptId(isExpanded ? null : ord.id)
+                                }
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0E6B5C] dark:text-[#8CE7D1] hover:underline cursor-pointer"
+                              >
+                                {isExpanded ? (
+                                  <>
+                                    <span>ট্রান্সক্রিপ্ট লুকান</span>
+                                    <ChevronUp className="h-3.5 w-3.5" />
+                                  </>
+                                ) : (
+                                  <>
+                                    <span>পুরো ট্রান্সক্রিপ্ট দেখুন</span>
+                                    <ChevronDown className="h-3.5 w-3.5" />
+                                  </>
+                                )}
+                              </button>
+                            )}
+                          </div>
+                          {ord.summary && (
+                            <p className="text-xs text-[#274640] dark:text-[#D4ECE6] leading-relaxed">
+                              {ord.summary}
+                            </p>
+                          )}
+                          {isExpanded && ord.transcript && (
+                            <pre className="mt-2 max-h-56 overflow-y-auto whitespace-pre-wrap rounded-lg bg-[#06231E]/90 text-[#E6F4F0] p-3 text-[11.5px] leading-relaxed font-sans border border-white/10">
+                              {ord.transcript}
+                            </pre>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Super Admin Confirm / Cancel Actions */}
+                      {(ord.status === 'pending' || ord.status === 'paid') && (
+                        <div className="pt-1 flex flex-wrap items-center justify-end gap-2">
+                          {ord.status === 'pending' && (
+                            <button
+                              type="button"
+                              onClick={() => openDemoActionModal(ord, 'cancel')}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E4572E]/35 px-3.5 py-2 text-xs font-semibold text-[#E4572E] hover:bg-[#E4572E]/10 transition-colors cursor-pointer"
+                            >
+                              <XCircle className="h-3.5 w-3.5" strokeWidth={2} />
+                              <span>বাতিল করুন</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openDemoActionModal(ord, 'confirm')}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#0E6B5C] hover:bg-[#138572] text-white px-4 py-2 text-xs font-bold transition-colors cursor-pointer"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={2} />
+                            <span>নিশ্চিত করুন</span>
+                          </button>
+                        </div>
+                      )}
+                    </article>
+                  );
+                })
+              )}
+            </div>
+          ) : (
+            <>
+              {/* Status Filter Ribbon */}
+              <div className="flex flex-wrap gap-2">
+                {STATUS_FILTERS.map((flt) => {
+                  const active = statusFilter === flt.id;
+                  return (
+                    <button
+                      key={flt.id}
+                      type="button"
+                      onClick={() => setStatusFilter(flt.id)}
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold border transition-colors cursor-pointer ${
+                        active
                       ? 'border-[#E9A426] bg-[#E9A426]/16 text-[#06231E] dark:text-[#FAF6F0]'
                       : 'border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9] hover:border-[#0E6B5C]/40'
                   }`}
@@ -934,6 +1356,8 @@ export function AdminBillingOrdersView({
                 );
               })}
             </div>
+          )}
+            </>
           )}
         </section>
 
@@ -1445,6 +1869,136 @@ export function AdminBillingOrdersView({
                   <>
                     <RotateCcw className="h-3.5 w-3.5" strokeWidth={2} />
                     <span>রিফান্ড নিশ্চিত করুন</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* LANDING DEMO ORDER CONFIRM / CANCEL MODAL */}
+      {demoActionModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4"
+        >
+          <form
+            onSubmit={handleSubmitDemoAction}
+            className="w-full max-w-md rounded-2xl border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 bg-[#FAF6F0] dark:bg-[#0A2E27] p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  {demoActionModal.mode === 'confirm'
+                    ? 'ডেমো কল অর্ডার নিশ্চিত করুন'
+                    : 'ডেমো কল অর্ডার বাতিল করুন'}
+                </h3>
+                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] mt-0.5">
+                  {demoActionModal.order.orderId} · {demoActionModal.order.planSnapshot.name} (
+                  {formatBnBdt(demoActionModal.order.amountBdt)}) · {demoActionModal.order.customerName} (
+                  {demoActionModal.order.customerPhone})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDemoActionModal(null)}
+                className="rounded-lg p-1 text-[#4C7169] hover:text-[#06231E] dark:text-[#B9CFC9] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {demoActionModal.mode === 'confirm' && (
+              <div>
+                <label
+                  htmlFor="demo-link-tenant"
+                  className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                >
+                  নিবন্ধিত ব্যবসার অ্যাকাউন্টে মিনিট ক্রেডিট করুন (ঐচ্ছিক)
+                </label>
+                <select
+                  id="demo-link-tenant"
+                  value={demoLinkTenantId}
+                  onChange={(e) => setDemoLinkTenantId(e.target.value)}
+                  className="xona-input text-sm"
+                >
+                  <option value="">এখনই মিনিট ক্রেডিট না করে শুধু অর্ডার নিশ্চিত করুন</option>
+                  {tenants.map((t) => (
+                    <option key={t.tenantId} value={t.tenantId}>
+                      {t.businessName} ({t.ownerEmail || t.tenantId}) — বর্তমান{' '}
+                      {formatBnNumber(t.minutesBalance)} মিনিট
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[11px] text-[#4C7169] dark:text-[#9EC7BE]">
+                  ব্যবসা নির্বাচন করলে {formatBnNumber(demoActionModal.order.planSnapshot.totalMinutes)}{' '}
+                  মিনিট স্বয়ংক্রিয়ভাবে ব্যালান্সে যোগ ও অডিট লগে নথিভুক্ত হবে।
+                </p>
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor="demo-action-note"
+                className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+              >
+                {demoActionModal.mode === 'confirm'
+                  ? 'অ্যাডমিন নোট (ঐচ্ছিক)'
+                  : 'বাতিলের কারণ (কমপক্ষে ৩ অক্ষর) *'}
+              </label>
+              <textarea
+                id="demo-action-note"
+                rows={3}
+                maxLength={500}
+                value={demoActionNote}
+                onChange={(e) => setDemoActionNote(e.target.value)}
+                placeholder={
+                  demoActionModal.mode === 'confirm'
+                    ? 'যেমন: ফোনে যোগাযোগ করে পেমেন্ট ও অ্যাকাউন্ট নিশ্চিত করা হয়েছে'
+                    : 'যেমন: ভিজিটর অর্ডারটি বাতিল করতে অনুরোধ করেছেন'
+                }
+                className="xona-input text-sm resize-none"
+              />
+            </div>
+
+            {demoActionError && (
+              <p className="text-xs text-[#E4572E]" role="alert">
+                {demoActionError}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={submittingDemoAction}
+                onClick={() => setDemoActionModal(null)}
+                className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
+              >
+                বন্ধ করুন
+              </button>
+              <button
+                type="submit"
+                disabled={submittingDemoAction}
+                className={`inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-xs font-bold text-white hover:brightness-110 cursor-pointer disabled:opacity-60 ${
+                  demoActionModal.mode === 'confirm' ? 'bg-[#0E6B5C]' : 'bg-[#E4572E]'
+                }`}
+              >
+                {submittingDemoAction ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
+                    <span>সংরক্ষণ হচ্ছে...</span>
+                  </>
+                ) : demoActionModal.mode === 'confirm' ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" strokeWidth={2} />
+                    <span>নিশ্চিত করুন</span>
+                  </>
+                ) : (
+                  <>
+                    <XCircle className="h-3.5 w-3.5" strokeWidth={2} />
+                    <span>বাতিল নিশ্চিত করুন</span>
                   </>
                 )}
               </button>

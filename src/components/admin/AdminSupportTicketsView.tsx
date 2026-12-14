@@ -2,8 +2,12 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
+  FileText,
+  Headphones,
   LifeBuoy,
   Loader2,
+  MessageCircle,
+  PhoneMissed,
   Plus,
   Search,
   Send,
@@ -23,11 +27,15 @@ import { useAuth } from '../../contexts/AuthContext';
 import { logAdminAudit } from '../../lib/adminOpsUtils';
 import { formatBnNumber } from '../../lib/billingUtils';
 import { adminDb as db } from '../../lib/firebase';
+import { getDhakaDateKey } from '../../lib/launchDefaults';
 import {
   formatBanglaDateTime,
+  formatCallDuration,
+  type SupportCallSessionRecord,
   type SupportTicketPriority,
   type SupportTicketRecord,
   type SupportTicketStatus,
+  type SupportUsageSnapshot,
   type TenantRecord,
 } from '../../types/xona';
 
@@ -63,6 +71,9 @@ export function AdminSupportTicketsView({ tenants }: AdminSupportTicketsViewProp
   const [statusFilter, setStatusFilter] = useState<'all' | SupportTicketStatus>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [supportUsage, setSupportUsage] = useState<SupportUsageSnapshot | null>(null);
+  const [supportSessions, setSupportSessions] = useState<SupportCallSessionRecord[]>([]);
+  const [showSessions, setShowSessions] = useState(false);
 
   // Create form
   const [showCreate, setShowCreate] = useState(false);
@@ -98,6 +109,44 @@ export function AdminSupportTicketsView({ tenants }: AdminSupportTicketsViewProp
       },
     );
     return () => unsub();
+  }, []);
+
+  // Subscribe to separate merchant support voice call usage & recent sessions (never deducts merchant balance)
+  useEffect(() => {
+    const unsubUsage = onSnapshot(
+      doc(db, 'settings', 'supportUsage'),
+      (snap) => {
+        if (snap.exists()) {
+          setSupportUsage(snap.data() as SupportUsageSnapshot);
+        } else {
+          setSupportUsage(null);
+        }
+      },
+      () => undefined,
+    );
+
+    const sessionsQ = query(
+      collection(db, 'supportCallSessions'),
+      orderBy('createdAt', 'desc'),
+      limit(15),
+    );
+    const unsubSessions = onSnapshot(
+      sessionsQ,
+      (snap) => {
+        setSupportSessions(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<SupportCallSessionRecord, 'id'>),
+          })),
+        );
+      },
+      () => setSupportSessions([]),
+    );
+
+    return () => {
+      unsubUsage();
+      unsubSessions();
+    };
   }, []);
 
   const filtered = useMemo(() => {
@@ -251,6 +300,107 @@ export function AdminSupportTicketsView({ tenants }: AdminSupportTicketsViewProp
           {feedback}
         </div>
       )}
+
+      {/* Separate Merchant Free Support Voice Usage & Cost Tracker */}
+      <div className="xona-glass p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#0E6B5C]/14 dark:bg-[#E9A426]/18 text-[#0E6B5C] dark:text-[#E9A426]">
+              <Headphones className="h-4 w-4" />
+            </span>
+            <div>
+              <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                মার্চেন্ট সাপোর্ট ভয়েস কল ব্যবহার (আলাদা ট্র্যাকিং · মার্চেন্টের জন্য ফ্রি)
+              </p>
+              <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                মার্চেন্টের ব্যালান্স থেকে কোনো মিনিট কাটা হয় না — প্রতিটি কলের সীমা সর্বোচ্চ ৫ মিনিট।
+              </p>
+            </div>
+          </div>
+
+          {supportSessions.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowSessions((v) => !v)}
+              className="xona-btn-secondary px-3 py-1.5 text-[11px] cursor-pointer"
+            >
+              {showSessions ? 'কল লগ লুকান' : `সাম্প্রতিক সাপোর্ট কল (${formatBnNumber(supportSessions.length)})`}
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs xona-digits">
+          <div className="rounded-xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-white/70 dark:bg-[#06231E]/60 p-3">
+            <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">আজকের সাপোর্ট কল</p>
+            <p className="mt-1 text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              {formatBnNumber(
+                supportUsage?.todayDateKey === getDhakaDateKey()
+                  ? supportUsage.todayCalls || 0
+                  : 0,
+              )}টি
+            </p>
+          </div>
+          <div className="rounded-xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-white/70 dark:bg-[#06231E]/60 p-3">
+            <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">আজকের ব্যবহৃত মিনিট</p>
+            <p className="mt-1 text-lg font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+              {formatBnNumber(
+                supportUsage?.todayDateKey === getDhakaDateKey()
+                  ? supportUsage.todayMinutesUsed || 0
+                  : 0,
+              )} মি.
+            </p>
+          </div>
+          <div className="rounded-xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-white/70 dark:bg-[#06231E]/60 p-3">
+            <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">মোট সাপোর্ট কল</p>
+            <p className="mt-1 text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              {formatBnNumber(supportUsage?.totalCalls || 0)}টি
+            </p>
+          </div>
+          <div className="rounded-xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-white/70 dark:bg-[#06231E]/60 p-3">
+            <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">মোট সাপোর্ট মিনিট</p>
+            <p className="mt-1 text-lg font-bold text-[#0E6B5C] dark:text-[#7CE8AB]">
+              {formatBnNumber(supportUsage?.totalMinutesUsed || 0)} মি.
+            </p>
+          </div>
+        </div>
+
+        {showSessions && supportSessions.length > 0 && (
+          <div className="overflow-x-auto rounded-xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#0E6B5C]/8 dark:bg-[#06231E]/80 text-[11px] text-[#355952] dark:text-[#B9CFC9]">
+                <tr>
+                  <th className="px-3 py-2 font-semibold">মার্চেন্ট</th>
+                  <th className="px-3 py-2 font-semibold">স্থায়িত্ব</th>
+                  <th className="px-3 py-2 font-semibold">মিনিট</th>
+                  <th className="px-3 py-2 font-semibold">স্টাফ ট্রান্সফার</th>
+                  <th className="px-3 py-2 font-semibold">সময়</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#0E6B5C]/10 dark:divide-[#FAF6F0]/8">
+                {supportSessions.map((s) => (
+                  <tr key={s.id} className="text-[#06231E] dark:text-[#FAF6F0]">
+                    <td className="px-3 py-2 font-semibold">{s.merchantBusinessName}</td>
+                    <td className="px-3 py-2 xona-digits">{formatCallDuration(s.durationSeconds)}</td>
+                    <td className="px-3 py-2 xona-digits font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+                      {formatBnNumber(s.minutesUsed)} মি.
+                    </td>
+                    <td className="px-3 py-2">
+                      {s.escalatedToStaff ? (
+                        <span className="text-[#E9A426] font-semibold">হ্যাঁ</span>
+                      ) : (
+                        <span className="text-[#4C7169] dark:text-[#9CB7B0]">AI সমাধান</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                      {formatBanglaDateTime(s.createdAt)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
 
       {showCreate && (
         <form onSubmit={handleCreateTicket} className="xona-glass p-5 space-y-4">
@@ -443,11 +593,31 @@ export function AdminSupportTicketsView({ tenants }: AdminSupportTicketsViewProp
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="font-mono font-bold text-[#0E6B5C] dark:text-[#E9A426]">
-                        {t.ticketCode}
-                      </span>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-mono font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+                          {t.ticketCode}
+                        </span>
+                        {t.source === 'xadik-chat' && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-[#0E6B5C]/14 dark:bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+                            <MessageCircle className="h-2.5 w-2.5" />
+                            XADIK চ্যাট
+                          </span>
+                        )}
+                        {t.source === 'landing-chat' && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-[#2FBF71]/16 px-1.5 py-0.5 text-[10px] font-bold text-[#146C3B] dark:text-[#7CE8AB]">
+                            <MessageCircle className="h-2.5 w-2.5" />
+                            ল্যান্ডিং চ্যাট
+                          </span>
+                        )}
+                        {t.source === 'support-call-missed' && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-[#E4572E]/14 px-1.5 py-0.5 text-[10px] font-bold text-[#E4572E] dark:text-[#FF9D82]">
+                            <PhoneMissed className="h-2.5 w-2.5" />
+                            মিসড কল
+                          </span>
+                        )}
+                      </div>
                       <span
-                        className={`font-semibold ${
+                        className={`font-semibold shrink-0 ${
                           t.status === 'resolved'
                             ? 'text-[#2FBF71]'
                             : t.priority === 'urgent'
@@ -501,6 +671,18 @@ export function AdminSupportTicketsView({ tenants }: AdminSupportTicketsViewProp
               <div className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/60 dark:bg-[#06231E]/60 p-4 text-sm text-[#06231E] dark:text-[#FAF6F0] whitespace-pre-wrap leading-relaxed">
                 {selectedTicket.message}
               </div>
+
+              {selectedTicket.transcript && (
+                <div className="rounded-2xl border border-[#E9A426]/30 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/75 p-4 space-y-2">
+                  <p className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+                    <FileText className="h-3.5 w-3.5" />
+                    <span>সম্পূর্ণ কথোপকথনের ট্রান্সক্রিপ্ট</span>
+                  </p>
+                  <pre className="max-h-56 overflow-y-auto xona-scroll-clean whitespace-pre-wrap font-sans text-xs text-[#23433C] dark:text-[#D3E3DE] leading-relaxed">
+                    {selectedTicket.transcript}
+                  </pre>
+                </div>
+              )}
 
               <div className="space-y-2">
                 <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">

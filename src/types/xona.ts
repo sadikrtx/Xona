@@ -52,7 +52,16 @@ export interface PlanSettings {
 
 export type TenantPlan = 'trial' | 'starter' | 'growth' | 'business';
 export type TenantStatus = 'active' | 'paused' | 'suspended';
-export type AiVoiceOption = 'female' | 'male';
+export type GeminiVoiceName =
+  | 'Aoede'
+  | 'Kore'
+  | 'Leda'
+  | 'Zephyr'
+  | 'Charon'
+  | 'Puck'
+  | 'Fenrir'
+  | 'Orus';
+export type AiVoiceOption = GeminiVoiceName | 'female' | 'male';
 export type WeekdayKey = 'sat' | 'sun' | 'mon' | 'tue' | 'wed' | 'thu' | 'fri';
 export type WidgetColorOption = 'teal' | 'marigold' | 'dark';
 export type WidgetPositionOption = 'bottom-right' | 'bottom-left';
@@ -300,12 +309,63 @@ export interface SupportTicketRecord {
   category: 'billing' | 'technical' | 'telephony' | 'account' | 'other';
   priority: SupportTicketPriority;
   status: SupportTicketStatus;
+  source?: 'admin' | 'xadik-chat' | 'support-call-missed' | 'landing-chat';
+  transcript?: string | null;
   adminNotes?: string | null;
   assignedToEmail?: string | null;
   createdByUid?: string | null;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
   resolvedAt?: Timestamp | null;
+}
+
+/** Private Super Admin XADIK AI support connection settings (settings/xadikSupport — NEVER readable by merchants) */
+export interface XadikSupportAdminSettings {
+  enabled: boolean;
+  xadikApiUrl: string;
+  xadikWidgetKey: string;
+  xadikApiKey: string;
+  supportTenantId: string;
+  supportWidgetKey: string;
+  supportCallCapMinutes: number;
+  updatedAt?: Timestamp | null;
+  updatedByEmail?: string | null;
+}
+
+/** Merchant-safe support status (settings/supportStatus — zero API keys, zero XADIK URLs) */
+export interface SupportPublicStatus {
+  chatEnabled: boolean;
+  voiceEnabled: boolean;
+  supportTenantId: string;
+  supportWidgetKey: string;
+  callCapMinutes: number;
+  updatedAt?: Timestamp | null;
+}
+
+/** Super Admin separate cost/usage tracker for merchant support voice calls (settings/supportUsage) */
+export interface SupportUsageSnapshot {
+  totalCalls: number;
+  totalMinutesUsed: number;
+  todayCalls: number;
+  todayMinutesUsed: number;
+  todayDateKey: string;
+  updatedAt?: Timestamp | null;
+}
+
+export interface SupportCallSessionRecord {
+  id: string;
+  sessionId: string;
+  merchantTenantId: string;
+  merchantBusinessName: string;
+  ownerUid: string;
+  ownerEmail?: string | null;
+  durationSeconds: number;
+  minutesUsed: number;
+  endedByCap: boolean;
+  escalatedToStaff: boolean;
+  dateKey: string;
+  createdAt?: Timestamp | null;
+  endedAt?: Timestamp | null;
 }
 
 export type DemoSessionStatus = 'started' | 'completed' | 'capped' | 'blocked' | 'failed';
@@ -327,6 +387,40 @@ export interface DemoSessionRecord {
   convertedAt?: Timestamp | null;
   createdAt?: Timestamp | null;
   endedAt?: Timestamp | null;
+}
+
+export type DemoOrderStatus = 'pending' | 'paid' | 'confirmed' | 'cancelled';
+
+export interface DemoPackageOrderRecord {
+  id: string;
+  orderId: string;
+  callSessionId: string;
+  source: 'landing-demo-call' | 'landing-chat';
+  planId: string;
+  planSnapshot: BillingOrderPlanSnapshot;
+  amountBdt: number;
+  customerName: string;
+  customerPhone: string;
+  customerEmail?: string | null;
+  transcript?: string;
+  summary?: string;
+  status: DemoOrderStatus;
+  paymentVerified: boolean;
+  paymentRef?: string | null;
+  customerTrxNote?: string | null;
+  paymentMethod?: string | null;
+  paymentWallet?: string | null;
+  paymentSessionId?: string | null;
+  paymentSessionExpiresAt?: string | null;
+  creditedMinutes: number;
+  linkedTenantId?: string | null;
+  adminNote?: string | null;
+  reviewedByUid?: string | null;
+  reviewedByEmail?: string | null;
+  reviewedAt?: Timestamp | null;
+  paidAt?: Timestamp | null;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
 }
 
 export interface TenantCrmSettings {
@@ -605,6 +699,18 @@ export interface IncomingCallRecord {
   supervisorWhisper?: string | null;
   supervisorWhisperAt?: Timestamp | null;
   supervisorWhisperBy?: string | null;
+  // Merchant Support Handoff Context (populated only on supportTenant incomingCalls)
+  isSupportCall?: boolean;
+  merchantTenantId?: string | null;
+  merchantBusinessName?: string | null;
+  merchantOwnerName?: string | null;
+  merchantPhone?: string | null;
+  merchantEmail?: string | null;
+  merchantPlan?: string | null;
+  merchantMinutesBalance?: number | null;
+  merchantWidgetStatus?: string | null;
+  merchantRecentCallsSummary?: string | null;
+  transcriptSoFar?: string | null;
 }
 
 export interface SipSettingsRecord {

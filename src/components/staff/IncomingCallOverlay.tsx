@@ -14,6 +14,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import type { Firestore } from 'firebase/firestore';
 import { formatDurationDigits } from '../../lib/callHistoryUtils';
 import { db } from '../../lib/firebase';
 import {
@@ -33,6 +34,8 @@ import { VoiceOrb } from '../VoiceOrb';
 
 interface IncomingCallOverlayProps {
   tenantId: string;
+  firestoreDb?: Firestore;
+  badgeLabel?: string;
   ringingCall: IncomingCallRecord | null;
   answeredCall: IncomingCallRecord | null;
   customerRecognition?: CustomerRecognitionInfo | null;
@@ -57,6 +60,8 @@ type StaffVoiceState =
 
 export function IncomingCallOverlay({
   tenantId,
+  firestoreDb,
+  badgeLabel,
   ringingCall,
   answeredCall,
   customerRecognition = null,
@@ -68,9 +73,11 @@ export function IncomingCallOverlay({
   onEndCall,
   onMicDeniedReleaseLock,
 }: IncomingCallOverlayProps) {
+  const activeDb = firestoreDb ?? db;
   const [ringMuted, setRingMuted] = useState(false);
   const [micMuted, setMicMuted] = useState(false);
   const [audioBlocked, setAudioBlocked] = useState(false);
+  const [waitingSec, setWaitingSec] = useState(0);
   const [remainingSec, setRemainingSec] = useState(45);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [voiceState, setVoiceState] = useState<StaffVoiceState>('idle');
@@ -78,6 +85,8 @@ export function IncomingCallOverlay({
 
   const audioCtxRef = useRef<AudioContext | null>(null);
   const gestureUnlockedRef = useRef(false);
+  const isRingingActiveRef = useRef(false);
+  const ringMutedRef = useRef(false);
 
   // WebRTC refs for active answered call
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -97,18 +106,31 @@ export function IncomingCallOverlay({
   }, [micMuted]);
 
   useEffect(() => {
+    ringMutedRef.current = ringMuted;
+  }, [ringMuted]);
+
+  useEffect(() => {
+    isRingingActiveRef.current = Boolean(ringingCall && !answeredCall);
+  }, [ringingCall, answeredCall]);
+
+  useEffect(() => {
     onMicDeniedRef.current = onMicDeniedReleaseLock;
   }, [onMicDeniedReleaseLock]);
 
   // Listen passively for any prior user gesture to unlock AudioContext legally
   useEffect(() => {
     const unlock = () => {
+      const wasUnlocked = gestureUnlockedRef.current;
       gestureUnlockedRef.current = true;
       if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
         void audioCtxRef.current
           .resume()
           .then(() => setAudioBlocked(false))
           .catch(() => {});
+      }
+      if (!wasUnlocked && isRingingActiveRef.current && !ringMutedRef.current) {
+        setAudioBlocked(false);
+        void playSingleRingChime();
       }
     };
     window.addEventListener('pointerdown', unlock, { passive: true });
@@ -117,30 +139,31 @@ export function IncomingCallOverlay({
       window.removeEventListener('pointerdown', unlock);
       window.removeEventListener('keydown', unlock);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Countdown while ringing
+  // Waiting timer & 45s countdown while ringing
   useEffect(() => {
     if (!ringingCall) {
+      setWaitingSec(0);
       setRemainingSec(45);
       return;
     }
 
-    const updateRemaining = () => {
-      const createdMs = getTimestampMs(ringingCall.createdAt);
-      if (createdMs <= 0) {
-        setRemainingSec(45);
-        return;
-      }
+    const fallbackStartMs = Date.now();
+    const updateTimers = () => {
+      const createdMs = getTimestampMs(ringingCall.createdAt) || fallbackStartMs;
+      const elapsed = Math.max(0, Math.floor((Date.now() - createdMs) / 1000));
       const left = Math.max(
         0,
         Math.ceil((createdMs + INCOMING_RING_TIMEOUT_MS - Date.now()) / 1000),
       );
+      setWaitingSec(elapsed);
       setRemainingSec(left);
     };
 
-    updateRemaining();
-    const id = window.setInterval(updateRemaining, 500);
+    updateTimers();
+    const id = window.setInterval(updateTimers, 500);
     return () => window.clearInterval(id);
   }, [ringingCall]);
 
@@ -304,7 +327,7 @@ export function IncomingCallOverlay({
         if (!evt.candidate || cancelled || answeredCallIdRef.current !== callId) return;
         const candidateJson = JSON.stringify(evt.candidate.toJSON());
         iceWriteQueueRef.current = iceWriteQueueRef.current
-          .then(() => appendStaffWebRtcIce(db, tenantId, callId, candidateJson))
+          .then(() => appendStaffWebRtcIce(activeDb, tenantId, callId, candidateJson))
           .catch((err) => {
             console.warn('Could not write staff ICE candidate:', err);
           });
@@ -364,7 +387,7 @@ export function IncomingCallOverlay({
 
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
-        await writeStaffWebRtcAnswer(db, tenantId, callId, answer);
+        await writeStaffWebRtcAnswer(activeDb, tenantId, callId, answer);
 
         if (webrtcTimeoutRef.current === null) {
           webrtcTimeoutRef.current = window.setTimeout(() => {
@@ -566,6 +589,12 @@ export function IncomingCallOverlay({
                   <span>{answeredCall ? voiceBadgeLabel : 'ইনকামিং কল'}</span>
                 </span>
 
+                {badgeLabel && (
+                  <span className="rounded-full bg-[#0E6B5C]/45 border border-[#7CE8AB]/35 text-[#7CE8AB] px-3 py-1 text-xs font-bold">
+                    {badgeLabel}
+                  </span>
+                )}
+
                 {activeCall.isTest && (
                   <span className="rounded-full bg-[#E9A426] text-[#06231E] px-3 py-1 text-xs font-extrabold">
                     টেস্ট
@@ -580,7 +609,7 @@ export function IncomingCallOverlay({
               ) : (
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-semibold text-[#B9CFC9] tabular-nums">
-                    {toBanglaNumber(remainingSec)} সেকেন্ড
+                    অপেক্ষা {toBanglaNumber(formatDurationDigits(waitingSec))} · বাকি {toBanglaNumber(remainingSec)} সে.
                   </span>
                   <button
                     type="button"
@@ -736,6 +765,9 @@ export function IncomingCallOverlay({
                   <p className="text-sm sm:text-base text-[#FAF6F0] leading-relaxed">
                     {activeCall.summary}
                   </p>
+                  {activeCall.reason && (
+                    <p className="text-xs text-[#B9CFC9]">কারণ: {activeCall.reason}</p>
+                  )}
                 </div>
               )}
 

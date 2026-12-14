@@ -282,16 +282,29 @@ export function shouldShowIncomingPopup(
   myStaff: StaffMemberRecord | null,
   hasMyActiveAnsweredCall: boolean,
   nowMs: number = Date.now(),
+  options?: { isOwner?: boolean; currentUid?: string | null },
 ): boolean {
-  if (!myStaff) return false;
-  if (!myStaff.active || !myStaff.ringGroup || myStaff.availability !== 'available') {
-    return false;
-  }
   if (hasMyActiveAnsweredCall) return false;
   if (call.status !== 'ringing') return false;
-  if (Array.isArray(call.declinedBy) && call.declinedBy.includes(myStaff.uid)) {
+
+  const myUid = myStaff?.uid || options?.currentUid || '';
+  if (myUid && Array.isArray(call.declinedBy) && call.declinedBy.includes(myUid)) {
     return false;
   }
+
+  if (myStaff) {
+    if (!myStaff.active || !myStaff.ringGroup) {
+      return false;
+    }
+    // Owners with no active answered call should not miss rings due to a stale 'busy' state from an earlier closed tab
+    const isStaleOwnerBusy = Boolean(options?.isOwner) && myStaff.availability === 'busy';
+    if (myStaff.availability !== 'available' && !isStaleOwnerBusy) {
+      return false;
+    }
+  } else if (!options?.isOwner) {
+    return false;
+  }
+
   const createdMs = getTimestampMs(call.createdAt);
   if (createdMs > 0 && nowMs - createdMs >= INCOMING_RING_TIMEOUT_MS + 1500) {
     return false;
@@ -338,6 +351,7 @@ export async function answerIncomingCallTx(
   callId: string,
   myUid: string,
   myName: string,
+  options?: { skipStaffDocUpdate?: boolean; isOwner?: boolean },
 ): Promise<AnswerLockResult> {
   const callRef = doc(firestore, 'tenants', tenantId, 'incomingCalls', callId);
   const staffRef = doc(firestore, 'tenants', tenantId, 'staff', myUid);
@@ -356,9 +370,14 @@ export async function answerIncomingCallTx(
       };
     }
 
-    const staffSnap = await tx.get(staffRef);
-    if (!staffSnap.exists() || staffSnap.data()?.active !== true) {
-      throw new Error('inactive-staff');
+    let shouldUpdateStaff = false;
+    if (!options?.skipStaffDocUpdate) {
+      const staffSnap = await tx.get(staffRef);
+      if (staffSnap.exists() && staffSnap.data()?.active === true) {
+        shouldUpdateStaff = true;
+      } else if (!options?.isOwner) {
+        throw new Error('inactive-staff');
+      }
     }
 
     tx.update(callRef, {
@@ -368,10 +387,12 @@ export async function answerIncomingCallTx(
       answeredAt: serverTimestamp(),
     });
 
-    tx.update(staffRef, {
-      availability: 'busy',
-      lastSeenAt: serverTimestamp(),
-    });
+    if (shouldUpdateStaff) {
+      tx.update(staffRef, {
+        availability: 'busy',
+        lastSeenAt: serverTimestamp(),
+      });
+    }
 
     return { won: true };
   });
@@ -424,19 +445,20 @@ export async function timeoutIncomingCallTx(
   firestore: Firestore,
   tenantId: string,
   callId: string,
-): Promise<void> {
+): Promise<boolean> {
   const callRef = doc(firestore, 'tenants', tenantId, 'incomingCalls', callId);
 
-  await runTransaction(firestore, async (tx) => {
+  return runTransaction(firestore, async (tx) => {
     const callSnap = await tx.get(callRef);
-    if (!callSnap.exists()) return;
+    if (!callSnap.exists()) return false;
     const callData = callSnap.data() as IncomingCallRecord;
-    if (callData.status !== 'ringing') return;
+    if (callData.status !== 'ringing') return false;
 
     tx.update(callRef, {
       status: 'missed',
       endedAt: serverTimestamp(),
     });
+    return true;
   });
 }
 
@@ -446,12 +468,19 @@ export async function endAnsweredCallTx(
   callId: string,
   myUid: string,
   durationSeconds: number,
+  options?: { skipStaffDocUpdate?: boolean },
 ): Promise<void> {
   const callRef = doc(firestore, 'tenants', tenantId, 'incomingCalls', callId);
   const staffRef = doc(firestore, 'tenants', tenantId, 'staff', myUid);
 
   await runTransaction(firestore, async (tx) => {
     const callSnap = await tx.get(callRef);
+    let shouldUpdateStaff = false;
+    if (!options?.skipStaffDocUpdate) {
+      const staffSnap = await tx.get(staffRef);
+      shouldUpdateStaff = staffSnap.exists() && staffSnap.data()?.active === true;
+    }
+
     if (callSnap.exists()) {
       const callData = callSnap.data() as IncomingCallRecord;
       if (callData.status === 'answered') {
@@ -463,8 +492,7 @@ export async function endAnsweredCallTx(
       }
     }
 
-    const staffSnap = await tx.get(staffRef);
-    if (staffSnap.exists() && staffSnap.data()?.active === true) {
+    if (shouldUpdateStaff) {
       tx.update(staffRef, {
         availability: 'available',
         lastSeenAt: serverTimestamp(),
@@ -480,12 +508,19 @@ export async function releaseAnsweredCallLockTx(
   myUid: string,
   staffList: StaffMemberRecord[],
   nowMs: number = Date.now(),
+  options?: { skipStaffDocUpdate?: boolean },
 ): Promise<{ markedMissed: boolean }> {
   const callRef = doc(firestore, 'tenants', tenantId, 'incomingCalls', callId);
   const staffRef = doc(firestore, 'tenants', tenantId, 'staff', myUid);
 
   return runTransaction(firestore, async (tx) => {
     const callSnap = await tx.get(callRef);
+    let shouldUpdateStaff = false;
+    if (!options?.skipStaffDocUpdate) {
+      const staffSnap = await tx.get(staffRef);
+      shouldUpdateStaff = staffSnap.exists() && staffSnap.data()?.active === true;
+    }
+
     let markedMissed = false;
 
     if (callSnap.exists()) {
@@ -525,8 +560,7 @@ export async function releaseAnsweredCallLockTx(
       }
     }
 
-    const staffSnap = await tx.get(staffRef);
-    if (staffSnap.exists() && staffSnap.data()?.active === true) {
+    if (shouldUpdateStaff) {
       tx.update(staffRef, {
         availability: 'available',
         lastSeenAt: serverTimestamp(),

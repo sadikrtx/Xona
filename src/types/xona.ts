@@ -711,6 +711,7 @@ export interface IncomingCallRecord {
   merchantWidgetStatus?: string | null;
   merchantRecentCallsSummary?: string | null;
   transcriptSoFar?: string | null;
+  transcript?: string | null;
 }
 
 export interface SipSettingsRecord {

@@ -209,9 +209,10 @@ export function buildLandingChatSystemPrompt(params: {
     formatLivePlansSummaryBangla(params.plans),
     ``,
     `## বিক্রয় ও হ্যান্ডঅফ নিয়ম`,
-    `১) ভিজিটর প্যাকেজ কিনতে চাইলে পছন্দের প্যাকেজ, নাম, ১১ সংখ্যার বাংলাদেশি মোবাইল নাম্বার (এবং চাইলে ইমেইল) জেনে নিন এবং চ্যাটের ভেতরের অর্ডার কার্ড থেকে নিশ্চিত করতে বলুন।`,
-    `২) ভিজিটর সরাসরি মানুষের বা স্টাফের সাথে কথা বলতে চাইলে তার নাম ও মোবাইল নাম্বার নিয়ে কলব্যাক টিকেট তৈরি বা সরাসরি ডেমো কল শুরু করার পরামর্শ দিন।`,
-    `৩) ভিজিটর চাইলে হেডারের কল বাটন থেকে "AI-এর সাথে কল" করে লাইভ বাংলা ভয়েসও টেস্ট করতে পারবেন।`,
+    `১) সবসময় নিজেই আগে Xona সম্পর্কে বুঝিয়ে বলুন, প্রশ্নের উত্তর দিন এবং প্যাকেজ বিক্রির চেষ্টা করুন। কখনোই নিজে থেকে স্টাফ বা মানুষের সাথে কথা বলার প্রস্তাব দেবেন না।`,
+    `২) ভিজিটর প্যাকেজ কিনতে চাইলে পছন্দের প্যাকেজ, নাম, ১১ সংখ্যার বাংলাদেশি মোবাইল নাম্বার (এবং চাইলে ইমেইল) জেনে নিন এবং চ্যাটের ভেতরের অর্ডার কার্ড থেকে নিশ্চিত করতে বলুন।`,
+    `৩) শুধুমাত্র তখনই স্টাফ হ্যান্ডঅফের ব্যবস্থা করবেন যখন: (ক) ভিজিটর স্পষ্টভাবে মানুষের/স্টাফের সাথে কথা বলতে চান, অথবা (খ) চেষ্টা করেও আপনি প্রশ্নের উত্তর দিতে না পারেন। সেক্ষেত্রে নাম ও ১১ সংখ্যার মোবাইল নাম্বার না জানা থাকলে আগে সেগুলো সংগ্রহ করুন।`,
+    `৪) ভিজিটর চাইলে হেডারের কল বাটনে ট্যাপ করেই সরাসরি বাংলা AI ভয়েস কল শুরু করতে পারবেন।`,
   ].join('\n');
 }
 
@@ -256,35 +257,39 @@ export function buildSharedChatToCallGreetingInstruction(params: {
 
 const PRICE_INTENT_RE = /দাম|প্রাইস|মূল্য|কত টাকা|খরচ|প্যাকেজ.*দাম|রেট|price|cost|pricing/i;
 const HOW_IT_WORKS_RE =
-  /কিভাবে কাজ|কীভাবে কাজ|কেমনে|কিভাবে ব্যবহার|উইজেট|wordpress|shopify|wix|এমবেড|how.*work|embed|trial|ট্রায়াল|ফ্রি/i;
+  /কিভাবে কাজ|কীভাবে কাজ|কেমনে|কিভাবে ব্যবহার|উইজেট|wordpress|shopify|wix|এমবেড|how.*work|embed/i;
+const TRIAL_FEATURE_RE =
+  /ট্রায়াল|ফ্রি|কয় মিনিট|ভয়েস|কণ্ঠ|ফিচার|কী কী|কি কি|সুবিধা|পেমেন্ট|বিকাশ|নগদ|রকেট|trial|free|voice|feature|bkash|nagad|rocket/i;
+const GREETING_RE =
+  /^(?:আসসালামু|সালাম|হ্যালো|হাই|hello|hi|hey|হেলো|কেমন আছেন|কি খবর)/i;
 const BUY_PACKAGE_RE =
   /প্যাকেজ কিন|কিনতে চাই|কিনব|কিনবো|নিতে চাই|অর্ডার কর|চালু করতে চাই|স্টার্টার|গ্রোথ|বিজনেস|starter|growth|business|buy|order/i;
-const STAFF_HUMAN_RE =
-  /স্টাফ|মানুষ|মানব|অ্যাডমিন|এজেন্ট|কলব্যাক|কথা বলতে চাই|হেল্প|সাপোর্ট টিম|human|staff|agent|support/i;
+const EXPLICIT_STAFF_HUMAN_RE =
+  /(?:স্টাফ|মানুষ|মানব|অ্যাডমিন|এজেন্ট|লাইভ\s*এজেন্ট|কাস্টমার\s*কেয়ার|সাপোর্ট\s*টিম|টিমের\s*সাথে|কারো\s*সাথে\s*কথা|কলব্যাক|human|live\s*agent|real\s*person|staff|admin|representative|talk\s*to\s*(?:a\s*)?(?:human|staff|person|agent))/i;
 
 function buildSmartBanglaFallbackReply(params: {
   message: string;
   siteName: string;
   trialMinutes: number;
   plans: BillingPlanRecord[];
+  afterAiFailure?: boolean;
 }): LandingChatReplyResult {
   const text = params.message.trim();
   const matchedPlan = matchPlanFromInput(params.plans, text);
   const trialBn = formatBnNumber(Math.max(0, params.trialMinutes || 5));
 
-  if (STAFF_HUMAN_RE.test(text)) {
+  if (EXPLICIT_STAFF_HUMAN_RE.test(text)) {
     return {
       reply:
-        'অবশ্যই! আমাদের সাপোর্ট স্টাফের সাথে যুক্ত হতে নিচের ফর্মে আপনার নাম ও মোবাইল নাম্বার দিন — আমরা দ্রুত কলব্যাক করবো। চাইলে হেডারের কল বাটন থেকে সরাসরি AI-এর সাথেও লাইভ বাংলা কল টেস্ট করতে পারেন।',
+        'অবশ্যই! আমাদের টিমের সাথে যুক্ত হতে নিচের ফর্মে আপনার নাম ও ১১ সংখ্যার মোবাইল নাম্বার দিন — এখনই স্টাফকে রিং করা হবে এবং কলব্যাক অনুরোধ সংরক্ষিত থাকবে।',
       usedFallback: true,
       openStaffForm: true,
-      offerDemoCall: true,
     };
   }
 
   if (BUY_PACKAGE_RE.test(text) || matchedPlan) {
     const planIntro = matchedPlan
-      ? `দারুণ পছন্দ! **${matchedPlan.name}** প্যাকেজটি নিচে সিলেক্ট করে দেওয়া হয়েছে।`
+      ? `দারুণ পছন্দ! ${matchedPlan.name} প্যাকেজটি নিচে সিলেক্ট করে দেওয়া হয়েছে।`
       : 'দারুণ! নিচের অর্ডার কার্ড থেকে আপনার পছন্দের প্যাকেজ বেছে নাম ও ১১ সংখ্যার মোবাইল নাম্বার দিয়ে অর্ডার নিশ্চিত করুন।';
     return {
       reply: `${planIntro}\n\n${formatLivePlansSummaryBangla(params.plans)}\n\nঅর্ডার কনফার্ম করলেই সাথে সাথে বিকাশ/নগদ/রকেটে অনলাইন পেমেন্ট করার সুযোগ পাবেন।`,
@@ -304,14 +309,31 @@ function buildSmartBanglaFallbackReply(params: {
 
   if (HOW_IT_WORKS_RE.test(text)) {
     return {
-      reply: `${params.siteName} খুব সহজেই ৩ ধাপে কাজ করে:\n\n১) আপনার ব্যবসার পণ্য, দাম ও তথ্য জ্ঞানভাণ্ডারে যোগ করুন।\n২) ১ লাইন এমবেড কোড আপনার WordPress, Shopify, Wix বা কাস্টম ওয়েবসাইটে বসান (অথবা QR কোড/ডাইরেক্ট লিংক শেয়ার করুন)।\n৩) ভিজিটর কল বাটনে চাপলেই ২৪/৭ প্রাকৃতিক বাংলায় AI কথা বলবে — আর মানুষের দরকার হলে স্টাফের কাছে লাইভ কল ট্রান্সফার হবে!\n\nশুরুতে ${trialBn} মিনিট ফ্রি ট্রায়াল পাচ্ছেন। চাইলে হেডারের কল বাটন চেপে এখনই লাইভ বাংলা ডেমো শুনুন!`,
+      reply: `${params.siteName} খুব সহজেই ৩ ধাপে কাজ করে:\n\n১) আপনার ব্যবসার পণ্য, দাম ও তথ্য জ্ঞানভাণ্ডারে যোগ করুন।\n২) ১ লাইন এমবেড কোড আপনার WordPress, Shopify, Wix বা কাস্টম ওয়েবসাইটে বসান (অথবা QR কোড/ডাইরেক্ট লিংক শেয়ার করুন)।\n৩) ভিজিটর কল বাটনে চাপলেই ২৪/৭ প্রাকৃতিক বাংলায় AI কথা বলবে!\n\nশুরুতে ${trialBn} মিনিট ফ্রি ট্রায়াল পাচ্ছেন। চাইলে উপরের কল বাটনে ট্যাপ করে এখনই সরাসরি AI-এর সাথে কথা বলে দেখতে পারেন!`,
       usedFallback: true,
       offerDemoCall: true,
     };
   }
 
+  if (TRIAL_FEATURE_RE.test(text) || GREETING_RE.test(text)) {
+    return {
+      reply: `আসসালামু আলাইকুম! ${params.siteName} আপনার ওয়েবসাইটে ২৪/৭ প্রাকৃতিক বাংলা AI ভয়েস কল ও চ্যাট সুবিধা দেয় (৮টি নারী-পুরুষ বাংলা ভয়েস, ১-লাইন এমবেড কোড, এবং বিকাশ/নগদ/রকেট পেমেন্টসহ)। নতুন অ্যাকাউন্টে ${trialBn} মিনিট ফ্রি ট্রায়াল পাচ্ছেন।\n\nপ্যাকেজের দাম জানতে, অর্ডার করতে, বা উপরের কল বাটনে ট্যাপ করে সরাসরি AI ভয়েস কল টেস্ট করতে পারেন!`,
+      usedFallback: true,
+      offerDemoCall: true,
+    };
+  }
+
+  if (params.afterAiFailure) {
+    return {
+      reply:
+        'আপনার এই বিষয়টি আমাদের টিমের সরাসরি সহায়তায় দ্রুত সমাধান করা সম্ভব। অনুগ্রহ করে নিচের ফর্মে আপনার নাম ও ১১ সংখ্যার মোবাইল নাম্বার দিন — আমাদের স্টাফের কাছে আপনার সম্পূর্ণ চ্যাটসহ রিং/কলব্যাক পৌঁছে যাবে।',
+      usedFallback: true,
+      openStaffForm: true,
+    };
+  }
+
   return {
-    reply: `ধন্যবাদ আপনার প্রশ্নের জন্য! ${params.siteName} আপনার ওয়েবসাইটে ২৪/৭ বাংলা AI ভয়েস কল ও স্টাফ হ্যান্ডঅফ সুবিধা দেয় (${trialBn} মিনিট ফ্রি ট্রায়ালসহ)।\n\nনিচের দ্রুত অপশন থেকে লাইভ প্যাকেজ ও দাম দেখতে পারেন, প্যাকেজ অর্ডার করতে পারেন, হেডারের কল বাটন চেপে সরাসরি AI-এর সাথে কথা বলতে পারেন, অথবা স্টাফ কলব্যাক অনুরোধ করতে পারেন।`,
+    reply: `ধন্যবাদ আপনার প্রশ্নের জন্য! ${params.siteName} আপনার ওয়েবসাইটে ২৪/৭ বাংলা AI ভয়েস কল ও প্যাকেজ অর্ডার সুবিধা দেয় (নতুন অ্যাকাউন্টে ${trialBn} মিনিট ফ্রি ট্রায়ালসহ)।\n\nনিচের দ্রুত অপশন থেকে লাইভ প্যাকেজ ও দাম দেখতে পারেন, প্যাকেজ অর্ডার করতে পারেন, অথবা উপরের কল বাটনে ট্যাপ করে সরাসরি AI-এর সাথে কথা বলতে পারেন।`,
     usedFallback: true,
     offerDemoCall: true,
   };
@@ -320,8 +342,8 @@ function buildSmartBanglaFallbackReply(params: {
 /**
  * Sends a public landing visitor chat message to Xona Worker's XADIK AI proxy (`/v1/public/chat`).
  * SECURITY: Visitor browser NEVER sees XADIK API keys or XADIK Worker URLs.
- * If XADIK chat is not yet connected on the Worker, smoothly serves grounded live-plan Bangla
- * responses so visitors can always explore pricing, order packages, pay, or request staff!
+ * If XADIK chat is not configured/connected, smoothly serves built-in live-plan Bangla
+ * Xona knowledge with zero errors or "not connected" messages.
  */
 export async function sendLandingXadikChatMessage(params: {
   workerUrl: string;
@@ -346,7 +368,7 @@ export async function sendLandingXadikChatMessage(params: {
 
   const matchedPlan = matchPlanFromInput(params.plans, cleanMsg);
   const wantsBuy = BUY_PACKAGE_RE.test(cleanMsg) || Boolean(matchedPlan);
-  const wantsStaff = STAFF_HUMAN_RE.test(cleanMsg);
+  const wantsStaff = EXPLICIT_STAFF_HUMAN_RE.test(cleanMsg);
 
   const base = (params.workerUrl || '').trim().replace(/\/+$/, '');
   if (!params.chatEnabled || !isSafeHttpsUrl(base)) {
@@ -355,6 +377,7 @@ export async function sendLandingXadikChatMessage(params: {
       siteName: params.siteName,
       trialMinutes: params.trialMinutes,
       plans: params.plans,
+      afterAiFailure: false,
     });
   }
 
@@ -387,6 +410,7 @@ export async function sendLandingXadikChatMessage(params: {
         siteName: params.siteName,
         trialMinutes: params.trialMinutes,
         plans: params.plans,
+        afterAiFailure: false,
       });
     }
 
@@ -398,8 +422,6 @@ export async function sendLandingXadikChatMessage(params: {
     }
 
     if (
-      !res.ok ||
-      body?.ok === false ||
       body?.code === 'not_configured' ||
       body?.code === 'xadik_not_configured'
     ) {
@@ -408,6 +430,17 @@ export async function sendLandingXadikChatMessage(params: {
         siteName: params.siteName,
         trialMinutes: params.trialMinutes,
         plans: params.plans,
+        afterAiFailure: false,
+      });
+    }
+
+    if (!res.ok || body?.ok === false) {
+      return buildSmartBanglaFallbackReply({
+        message: cleanMsg,
+        siteName: params.siteName,
+        trialMinutes: params.trialMinutes,
+        plans: params.plans,
+        afterAiFailure: true,
       });
     }
 
@@ -425,6 +458,7 @@ export async function sendLandingXadikChatMessage(params: {
         siteName: params.siteName,
         trialMinutes: params.trialMinutes,
         plans: params.plans,
+        afterAiFailure: true,
       });
     }
 
@@ -436,8 +470,11 @@ export async function sendLandingXadikChatMessage(params: {
         body?.openOrderCard === true ||
         /অর্ডার কার্ড|প্যাকেজ বেছে/.test(cleanReply),
       matchedPlan,
-      openStaffForm: wantsStaff || body?.openStaffForm === true,
-      offerDemoCall: wantsStaff || HOW_IT_WORKS_RE.test(cleanMsg),
+      openStaffForm:
+        wantsStaff ||
+        body?.openStaffForm === true ||
+        body?.suggestEscalation === true,
+      offerDemoCall: HOW_IT_WORKS_RE.test(cleanMsg),
     };
   } catch {
     return buildSmartBanglaFallbackReply({
@@ -445,6 +482,7 @@ export async function sendLandingXadikChatMessage(params: {
       siteName: params.siteName,
       trialMinutes: params.trialMinutes,
       plans: params.plans,
+      afterAiFailure: true,
     });
   } finally {
     window.clearTimeout(timer);
@@ -464,6 +502,7 @@ export async function createLandingChatCallbackTicket(
     note?: string;
     transcript: string;
     createdByUid?: string | null;
+    ticketId?: string;
   },
 ): Promise<{ id: string; ticketCode: string; normalizedPhone: string }> {
   const cleanName = params.visitorName.trim().slice(0, 100);
@@ -481,11 +520,16 @@ export async function createLandingChatCallbackTicket(
       ? rawEmail
       : `${phoneRes.normalized}@landing.xonacall.web.app`;
 
-  const ref = doc(collection(db, 'supportTickets'));
+  const safeCustomId = params.ticketId
+    ? params.ticketId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120)
+    : '';
+  const ref = safeCustomId
+    ? doc(db, 'supportTickets', safeCustomId)
+    : doc(collection(db, 'supportTickets'));
   const ticketCode = `TK-${Math.floor(100000 + Math.random() * 900000)}`;
   const cleanNote = (params.note || '').trim().slice(0, 1500);
   const fullMessage = [
-    `ল্যান্ডিং চ্যাট থেকে স্টাফের সাথে কথা বলার অনুরোধ:`,
+    `ল্যান্ডিং অ্যাসিস্ট্যান্ট থেকে স্টাফ কলব্যাক অনুরোধ:`,
     `নাম: ${cleanName}`,
     `মোবাইল: ${phoneRes.normalized}`,
     rawEmail ? `ইমেইল: ${rawEmail}` : '',

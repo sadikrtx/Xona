@@ -1247,9 +1247,9 @@ export function AdminPanel() {
     prevAnsweredKeysRef.current = currentAnsweredKeys;
   }, [adminHandledIncomingPool, myAnsweredAdminCalls]);
 
-  // 45-second timeout -> auto mark unanswered demo ringing call as missed
+  // 45-second timeout -> auto mark unanswered demo ringing call as missed AND create callback ticket
   useEffect(() => {
-    if (!demoTenantId || !isSuperAdmin) return;
+    if (!demoTenantId || !isSuperAdmin || !user?.uid) return;
     const timers: number[] = [];
     for (const call of demoIncomingCalls) {
       if (call.status !== 'ringing') continue;
@@ -1260,17 +1260,68 @@ export function AdminPanel() {
       const timerId = window.setTimeout(() => {
         if (demoTimeoutHandledRef.current.has(call.id)) return;
         demoTimeoutHandledRef.current.add(call.id);
-        void timeoutIncomingCallTx(db, demoTenantId, call.id).catch((err) => {
-          console.warn('Could not mark timed-out demo call as missed:', err);
-          demoTimeoutHandledRef.current.delete(call.id);
-        });
+        void (async () => {
+          try {
+            const marked = await timeoutIncomingCallTx(db, demoTenantId, call.id);
+            if (marked) {
+              const safeTicketId = `cb_${call.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 100)}`;
+              const ticketRef = doc(db, 'supportTickets', safeTicketId);
+              const existingSnap = await getDoc(ticketRef);
+              if (!existingSnap.exists()) {
+                const visitorName = (call.customerName || 'ল্যান্ডিং ভিজিটর').trim().slice(0, 100);
+                const phone = (call.customerPhone || '').trim();
+                const phoneDigits = phone.replace(/[^0-9]/g, '');
+                const visitorEmail = phoneDigits
+                  ? `${phoneDigits}@landing.xonacall.web.app`
+                  : 'visitor@landing.xonacall.web.app';
+                const ticketCode = `TK-${Math.floor(100000 + Math.random() * 900000)}`;
+                const message = [
+                  'ল্যান্ডিং ডেমো/চ্যাট কলটি ৪৫ সেকেন্ডে ধরা যায়নি (স্বয়ংক্রিয় কলব্যাক টিকেট)।',
+                  `নাম: ${visitorName}`,
+                  phone ? `মোবাইল: ${phone}` : '',
+                  call.reason ? `কারণ: ${call.reason}` : '',
+                  call.summary ? `সারাংশ: ${call.summary}` : '',
+                ]
+                  .filter(Boolean)
+                  .join('\n')
+                  .slice(0, 2400);
+
+                await setDoc(ticketRef, {
+                  ticketCode,
+                  tenantId: null,
+                  tenantName: 'ল্যান্ডিং ভিজিটর',
+                  requesterName: visitorName,
+                  requesterEmail: visitorEmail,
+                  subject: `মিসড ল্যান্ডিং কল — ${visitorName}`.slice(0, 200),
+                  message,
+                  category: 'other',
+                  priority: 'high',
+                  status: 'open',
+                  source: 'support-call-missed',
+                  transcript:
+                    (call.transcriptSoFar || call.transcript || '').trim().slice(0, 15_000) || null,
+                  adminNotes: null,
+                  assignedToEmail: null,
+                  createdByUid: user.uid,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                  resolvedAt: null,
+                });
+                showToast(`মিসড ল্যান্ডিং কল (${visitorName}) থেকে স্বয়ংক্রিয় কলব্যাক টিকেট তৈরি হয়েছে`);
+              }
+            }
+          } catch (err) {
+            console.warn('Could not mark timed-out demo call as missed:', err);
+            demoTimeoutHandledRef.current.delete(call.id);
+          }
+        })();
       }, msLeft);
       timers.push(timerId);
     }
     return () => {
       for (const id of timers) window.clearTimeout(id);
     };
-  }, [demoIncomingCalls, demoTenantId, isSuperAdmin]);
+  }, [demoIncomingCalls, demoTenantId, isSuperAdmin, user?.uid]);
 
   // 45-second timeout -> auto mark unanswered support ringing call as missed AND create callback ticket
   useEffect(() => {

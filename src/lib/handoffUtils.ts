@@ -227,6 +227,7 @@ export async function requestWorkerHandoff(
     customerName?: string;
     customerPhone?: string;
     orderId?: string;
+    transcript?: string;
   },
 ): Promise<WorkerHandoffCreateResponse> {
   const base = workerUrl.trim().replace(/\/+$/, '');

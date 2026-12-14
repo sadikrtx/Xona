@@ -71,6 +71,7 @@ import {
   type BillingPlanRecord,
   type DemoPackageOrderRecord,
 } from '../../types/xona';
+import { createLandingChatCallbackTicket } from '../../lib/landingChatUtils';
 import { enrichSupportIncomingCall } from '../../lib/supportAssistantUtils';
 import type { MerchantAccountSupportSnapshot } from '../../lib/supportKnowledge';
 import { DemoPaymentBottomSheet } from './DemoPaymentBottomSheet';
@@ -88,6 +89,7 @@ export interface DemoSalesStageConfig {
   demoTenantId: string;
   plans: BillingPlanRecord[];
   greetingInstruction?: string;
+  chatContextTranscript?: string;
 }
 
 export interface CallStageProps {
@@ -111,6 +113,8 @@ export interface CallStageProps {
   callerName?: string;
   callerPhone?: string;
   useCallerNameInGreeting?: boolean;
+  autoStart?: boolean;
+  hideManualHandoffButton?: boolean;
   onCallConnected?: (session: WorkerSessionSuccess) => void;
   onHandoffTriggered?: () => void;
   onCallEnded?: (summary: {
@@ -165,6 +169,8 @@ export function CallStage({
   callerName,
   callerPhone,
   useCallerNameInGreeting = false,
+  autoStart = false,
+  hideManualHandoffButton = false,
   onCallConnected,
   onHandoffTriggered,
   onCallEnded,
@@ -726,10 +732,14 @@ export function CallStage({
     }): Promise<boolean> => {
       const ctrl = controllerRef.current;
       const receipt = ctrl?.getSession()?.sessionReceipt ?? '';
-      if (!receipt || !workerUrl.trim() || callbackSaving) return false;
+      if (callbackSaving) return false;
+      if (!receipt && !demoSalesEnabled) return false;
       if (callbackStatusRef.current === 'saved') return true;
 
-      const rawPhone = (override?.phone ?? callbackPhone).trim();
+      const rawPhone = (
+        override?.phone ??
+        (callbackPhone || salesPhone || callerPhone || '')
+      ).trim();
       const norm = normalizeBdPhone(rawPhone);
       if (!norm.valid) {
         setCallbackError('সঠিক ১১ সংখ্যার বাংলাদেশি মোবাইল নাম্বার লিখুন (01...)');
@@ -739,25 +749,66 @@ export function CallStage({
       setCallbackSaving(true);
       setCallbackError(null);
 
-      const finalName = (override?.name ?? callbackName).trim();
+      const finalName = (
+        override?.name ??
+        (callbackName || salesName || callerName || '')
+      ).trim();
       const finalReason =
         (override?.reason ?? callbackReason).trim() || 'স্টাফ কলব্যাক অনুরোধ';
+      const currentTranscript = ctrl?.getTranscript() ?? transcript;
       const finalSummary =
         (override?.summary ?? callbackSummary).trim() ||
-        buildSummaryFromTranscript(ctrl?.getTranscript() ?? transcript, activeBusinessName);
+        buildSummaryFromTranscript(currentTranscript, activeBusinessName);
 
-      const res = await createWorkerCallbackTicket(workerUrl, {
-        sessionReceipt: receipt,
-        customerName: finalName || undefined,
-        customerPhone: norm.normalized,
-        reason: finalReason,
-        summary: finalSummary,
-      });
+      let workerSaved = false;
+      let workerMsg = '';
+      if (receipt && workerUrl.trim()) {
+        const res = await createWorkerCallbackTicket(workerUrl, {
+          sessionReceipt: receipt,
+          customerName: finalName || undefined,
+          customerPhone: norm.normalized,
+          reason: finalReason,
+          summary: finalSummary,
+        });
+        workerSaved = res.ok;
+        workerMsg = res.message || '';
+      }
+
+      let supportTicketSaved = false;
+      if (demoSalesEnabled) {
+        const callTranscript =
+          ctrl?.getFormattedTranscript() ||
+          currentTranscript
+            .map((t) => `${t.speaker === 'customer' ? 'ভিজিটর' : 'AI'}: ${t.text}`)
+            .join('\n');
+        const combinedTranscript = [
+          demoSalesConfig?.chatContextTranscript?.trim() || '',
+          callTranscript,
+        ]
+          .filter(Boolean)
+          .join('\n');
+        const activeHandoffId = handoffCallIdRef.current?.trim();
+        try {
+          await createLandingChatCallbackTicket(db, {
+            visitorName: finalName.length >= 2 ? finalName : 'ল্যান্ডিং ভিজিটর',
+            visitorPhone: norm.normalized,
+            visitorEmail: salesEmail || null,
+            note: [finalReason, finalSummary].filter(Boolean).join(' — '),
+            transcript: combinedTranscript,
+            ticketId: activeHandoffId
+              ? `cb_${activeHandoffId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 100)}`
+              : undefined,
+          });
+          supportTicketSaved = true;
+        } catch {
+          // May already exist from Super Admin 45s missed-call timeout or rate limit
+        }
+      }
 
       setCallbackSaving(false);
 
-      if (!res.ok) {
-        setCallbackError(res.message || 'কলব্যাক তথ্য রাখা যায়নি, আবার চেষ্টা করুন।');
+      if (!workerSaved && !supportTicketSaved) {
+        setCallbackError(workerMsg || 'কলব্যাক তথ্য রাখা যায়নি, আবার চেষ্টা করুন।');
         return false;
       }
 
@@ -773,6 +824,13 @@ export function CallStage({
       callbackReason,
       callbackSaving,
       callbackSummary,
+      callerName,
+      callerPhone,
+      demoSalesConfig?.chatContextTranscript,
+      demoSalesEnabled,
+      salesEmail,
+      salesName,
+      salesPhone,
       transcript,
       workerUrl,
     ],
@@ -993,20 +1051,58 @@ export function CallStage({
         opts.toolCall?.args.reason?.trim() ||
         (opts.manual ? 'কাস্টমার স্টাফের সাথে কথা বলতে চেয়েছেন' : 'AI হ্যান্ডঅফ অনুরোধ');
       const supportMerchant = supportCallConfig?.enabled ? supportCallConfig.merchantContext : null;
-      const customerName =
+      const rawCustomerName =
         opts.toolCall?.args.customerName?.trim() ||
+        salesName.trim() ||
+        callerName?.trim() ||
+        callbackName.trim() ||
         (supportMerchant
           ? `${supportMerchant.businessName} (${supportMerchant.ownerName})`
           : '');
-      const customerPhone =
+      const rawCustomerPhone =
         opts.toolCall?.args.customerPhone?.trim() ||
+        salesPhone.trim() ||
+        callerPhone?.trim() ||
+        callbackPhone.trim() ||
         extractPhoneFromTranscript(currentTranscript) ||
         supportMerchant?.phone ||
         '';
+      const phoneValidation = rawCustomerPhone ? normalizeBdPhone(rawCustomerPhone) : null;
+      const validCustomerPhone = phoneValidation?.valid ? phoneValidation.normalized : '';
+      const customerName = rawCustomerName;
+      const customerPhone = validCustomerPhone || rawCustomerPhone;
       const orderId = opts.toolCall?.args.orderId?.trim() || undefined;
-      if (customerName) setCallbackName(customerName);
-      if (customerPhone) setCallbackPhone(customerPhone);
+      if (customerName) {
+        setCallbackName(customerName);
+        if (demoSalesEnabled && !manualSalesTouchedRef.current.name) {
+          setSalesName(customerName);
+        }
+      }
+      if (validCustomerPhone) {
+        setCallbackPhone(validCustomerPhone);
+        if (demoSalesEnabled && !manualSalesTouchedRef.current.phone) {
+          setSalesPhone(validCustomerPhone);
+        }
+      }
       if (summary) setCallbackSummary(summary);
+
+      // For landing/demo calls triggered by AI tool call, require visitor's name & BD mobile first
+      if (demoSalesEnabled && opts.toolCall && !opts.manual && (!customerName || !validCustomerPhone)) {
+        handoffInProgressRef.current = false;
+        ctrl.sendToolResponse(opts.toolCall.id, opts.toolCall.name, {
+          result: 'need_customer_contact',
+          missingName: !customerName,
+          missingPhone: !validCustomerPhone,
+        });
+        const askParts = [
+          !customerName ? 'নাম' : '',
+          !validCustomerPhone ? '১১ সংখ্যার মোবাইল নাম্বার (01...)' : '',
+        ].filter(Boolean);
+        ctrl.sendClientInstruction(
+          `স্টাফের সাথে সংযোগ করার আগে ভিজিটরের ${askParts.join(' ও ')} প্রয়োজন। বিনয়ের সাথে বাংলায় ${askParts.join(' ও ')} জিজ্ঞাসা করুন এবং পাওয়া মাত্রই request_human_handoff(customerName, customerPhone, summary, reason) কল করুন।`,
+        );
+        return;
+      }
 
       // 1. Check Office Hours upfront if known (outside office hours goes straight to callback without ringing staff)
       if (sessionOfficeHoursRef.current === false || session.officeClosed === true) {
@@ -1038,6 +1134,18 @@ export function CallStage({
       setPhase('handoff_connecting');
       startHoldRingTone();
 
+      const callTranscriptText =
+        ctrl.getFormattedTranscript() ||
+        currentTranscript
+          .map((t) => `${t.speaker === 'customer' ? 'ভিজিটর' : 'AI'}: ${t.text}`)
+          .join('\n');
+      const fullHandoffTranscript = [
+        demoSalesConfig?.chatContextTranscript?.trim() || '',
+        callTranscriptText,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
       // 3. Create ring in Worker v1.2
       const handoffRes = await requestWorkerHandoff(workerUrl, {
         sessionReceipt: session.sessionReceipt,
@@ -1046,6 +1154,7 @@ export function CallStage({
         customerName: customerName || undefined,
         customerPhone: customerPhone || undefined,
         orderId,
+        transcript: fullHandoffTranscript || undefined,
       });
 
       if (endingRef.current || phaseRef.current === 'ended' || phaseRef.current === 'idle') {
@@ -1308,11 +1417,20 @@ export function CallStage({
     },
     [
       activeBusinessName,
+      callbackName,
+      callbackPhone,
+      callerName,
+      callerPhone,
       cleanupHandoffRtcAndTimers,
+      demoSalesConfig?.chatContextTranscript,
+      demoSalesEnabled,
       enterCallbackFallback,
       finishCall,
+      salesName,
+      salesPhone,
       startHoldRingTone,
       stopRingTone,
+      supportCallConfig,
       workerUrl,
     ],
   );
@@ -1376,9 +1494,16 @@ export function CallStage({
       window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('beforeunload', handlePageHide);
       cleanupHandoffRtcAndTimers();
-      controllerRef.current?.sendEndBeaconIfActive();
+      const ctrl = controllerRef.current;
+      if (ctrl) {
+        ctrl.sendEndBeaconIfActive();
+        void ctrl.end();
+      }
     };
   }, [cleanupHandoffRtcAndTimers, workerUrl]);
+
+  const autoStartedRef = useRef(false);
+  const handleStartCallRef = useRef<(() => Promise<void>) | null>(null);
 
   const handleStartCall = async () => {
     if (disabledReason) {
@@ -1607,6 +1732,17 @@ export function CallStage({
       setPhase('error');
     }
   };
+
+  useEffect(() => {
+    handleStartCallRef.current = handleStartCall;
+  });
+
+  useEffect(() => {
+    if (!autoStart || autoStartedRef.current) return;
+    if (phaseRef.current !== 'idle' || disabledReason) return;
+    autoStartedRef.current = true;
+    void handleStartCallRef.current?.();
+  }, [autoStart, disabledReason]);
 
   const handleToggleMute = () => {
     const nextMuted = !muted;
@@ -1933,7 +2069,7 @@ export function CallStage({
 
               <button
                 type="button"
-                onClick={handleResetToIdle}
+                onClick={() => (autoStart ? void handleStartCall() : handleResetToIdle())}
                 className={
                   demoMode
                     ? 'xona-btn-secondary px-5 py-3 text-sm cursor-pointer !text-[#FAF6F0] !border-[#FAF6F0]/30'
@@ -2398,31 +2534,33 @@ export function CallStage({
               <span className="text-xs font-semibold text-[#FAF6F0]">কল শেষ</span>
             </div>
 
-            {/* Button 3: স্টাফের কাছে পাঠান (Active Handoff Trigger) */}
-            <div className="flex flex-col items-center gap-1.5 w-24">
-              <button
-                type="button"
-                disabled={!isAiActiveCall || callbackStatus === 'saved'}
-                onClick={() => void startHumanHandoff({ manual: true })}
-                aria-label="স্টাফের কাছে পাঠান"
-                className={`flex h-14 w-14 sm:h-16 sm:w-16 items-center justify-center rounded-full border transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                  isHandoffConnecting
-                    ? 'border-[#5BE096] bg-[#2FBF71]/25 text-[#5BE096] animate-pulse'
-                    : isStaffConnected
-                      ? 'border-[#2FBF71] bg-[#2FBF71] text-[#06231E]'
-                      : 'border-[#E9A426]/55 bg-[#E9A426]/16 text-[#E9A426] hover:bg-[#E9A426]/28'
-                }`}
-              >
-                <Headphones className="h-6 w-6" strokeWidth={1.9} />
-              </button>
-              <span className="text-[11px] font-medium text-[#FAF6F0]/88 text-center leading-tight">
-                {isStaffConnected
-                  ? 'স্টাফ সংযুক্ত'
-                  : isHandoffConnecting
-                    ? 'যোগ হচ্ছে…'
-                    : 'স্টাফের কাছে পাঠান'}
-              </span>
-            </div>
+            {/* Button 3: স্টাফের কাছে পাঠান (Active Handoff Trigger — hidden when AI-first direct call mode hides upfront staff option) */}
+            {!hideManualHandoffButton && (
+              <div className="flex flex-col items-center gap-1.5 w-24">
+                <button
+                  type="button"
+                  disabled={!isAiActiveCall || callbackStatus === 'saved'}
+                  onClick={() => void startHumanHandoff({ manual: true })}
+                  aria-label="স্টাফের কাছে পাঠান"
+                  className={`flex h-14 w-14 sm:h-16 sm:w-16 items-center justify-center rounded-full border transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                    isHandoffConnecting
+                      ? 'border-[#5BE096] bg-[#2FBF71]/25 text-[#5BE096] animate-pulse'
+                      : isStaffConnected
+                        ? 'border-[#2FBF71] bg-[#2FBF71] text-[#06231E]'
+                        : 'border-[#E9A426]/55 bg-[#E9A426]/16 text-[#E9A426] hover:bg-[#E9A426]/28'
+                  }`}
+                >
+                  <Headphones className="h-6 w-6" strokeWidth={1.9} />
+                </button>
+                <span className="text-[11px] font-medium text-[#FAF6F0]/88 text-center leading-tight">
+                  {isStaffConnected
+                    ? 'স্টাফ সংযুক্ত'
+                    : isHandoffConnecting
+                      ? 'যোগ হচ্ছে…'
+                      : 'স্টাফের কাছে পাঠান'}
+                </span>
+              </div>
+            )}
           </div>
         ) : (
           <div className="h-2" />

@@ -73,7 +73,7 @@ const QUICK_CHIPS: Array<{ label: string; prompt: string }> = [
   { label: 'দাম কত?', prompt: 'দাম কত?' },
   { label: 'কিভাবে কাজ করে?', prompt: 'কিভাবে কাজ করে?' },
   { label: 'প্যাকেজ কিনতে চাই', prompt: 'প্যাকেজ কিনতে চাই' },
-  { label: 'স্টাফের সাথে কথা বলতে চাই', prompt: 'স্টাফের সাথে কথা বলতে চাই' },
+  { label: 'ফ্রি ট্রায়াল আছে?', prompt: 'ফ্রি ট্রায়াল আছে?' },
 ];
 
 const VISITOR_ID_KEY = 'xona_demo_visitor_id';
@@ -115,7 +115,6 @@ export function LandingChatWidget() {
 
   const [open, setOpen] = useState(false);
   const [viewMode, setViewMode] = useState<WidgetViewMode>('chat');
-  const [callMenuOpen, setCallMenuOpen] = useState(false);
   const [chatEnabled, setChatEnabled] = useState(false);
 
   // Stable session ID per widget session -> deterministic orderId prevents duplicate orders
@@ -280,8 +279,10 @@ export function LandingChatWidget() {
         visitorName: buyerName || staffName || null,
         visitorPhone: buyerPhone || staffPhone || null,
       }),
+      chatContextTranscript: buildChatTranscriptText(),
     };
   }, [
+    buildChatTranscriptText,
     buyerName,
     buyerPhone,
     demoTenantId,
@@ -581,7 +582,6 @@ export function LandingChatWidget() {
           type="button"
           onClick={() => {
             setOpen((v) => !v);
-            setCallMenuOpen(false);
           }}
           aria-expanded={open}
           aria-label={open ? `${siteName} AI চ্যাট বন্ধ করুন` : `${siteName} AI চ্যাট খুলুন`}
@@ -628,7 +628,6 @@ export function LandingChatWidget() {
                       type="button"
                       onClick={() => {
                         setViewMode('chat');
-                        setCallMenuOpen(false);
                       }}
                       aria-label="চ্যাটে ফিরে যান"
                       className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#FAF6F0]/10 border border-[#FAF6F0]/18 hover:border-[#E9A426] cursor-pointer"
@@ -664,23 +663,23 @@ export function LandingChatWidget() {
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {/* HEADER CALL BUTTON (AI Call OR Staff Call) */}
-                  <button
-                    type="button"
-                    onClick={() => setCallMenuOpen((v) => !v)}
-                    aria-expanded={callMenuOpen}
-                    aria-label="কল অপশন দেখুন"
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#E9A426] text-[#06231E] px-3 py-2 text-xs font-extrabold shadow-sm hover:brightness-105 transition-all cursor-pointer"
-                  >
-                    <PhoneCall className="h-3.5 w-3.5" strokeWidth={2.4} />
-                    <span>কল</span>
-                  </button>
+                  {/* HEADER CALL BUTTON: starts AI voice call directly (no option menu) */}
+                  {viewMode !== 'call' && (
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('call')}
+                      aria-label="সরাসরি AI ভয়েস কল শুরু করুন"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#E9A426] text-[#06231E] px-3 py-2 text-xs font-extrabold shadow-sm hover:brightness-105 transition-all cursor-pointer"
+                    >
+                      <PhoneCall className="h-3.5 w-3.5" strokeWidth={2.4} />
+                      <span>কল</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
                     onClick={() => {
                       setOpen(false);
-                      setCallMenuOpen(false);
                     }}
                     aria-label="চ্যাট বন্ধ করুন"
                     className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-[#FAF6F0]/18 bg-[#FAF6F0]/8 text-[#FAF6F0] hover:border-[#E9A426] cursor-pointer"
@@ -689,53 +688,6 @@ export function LandingChatWidget() {
                   </button>
                 </div>
               </div>
-
-              {/* CALL OPTIONS DROPDOWN: AI-এর সাথে কল | স্টাফের সাথে কথা */}
-              <AnimatePresence>
-                {callMenuOpen && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -6 }}
-                    transition={{ duration: 0.16 }}
-                    className="mt-3 grid grid-cols-2 gap-2 rounded-2xl bg-[#06231E]/92 border border-[#E9A426]/40 p-2 shadow-xl"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCallMenuOpen(false);
-                        setViewMode('call');
-                      }}
-                      className="flex flex-col items-start gap-1 rounded-xl bg-[#0E6B5C]/45 hover:bg-[#0E6B5C]/70 border border-[#7CE8AB]/25 p-2.5 text-left transition-colors cursor-pointer"
-                    >
-                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#FAF6F0]">
-                        <Phone className="h-3.5 w-3.5 text-[#E9A426]" />
-                        AI-এর সাথে কল
-                      </span>
-                      <span className="text-[10px] text-[#B9CFC9] leading-snug">
-                        চ্যাটের তথ্যসহ সরাসরি বাংলা AI ভয়েস কল
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCallMenuOpen(false);
-                        setViewMode('staff');
-                      }}
-                      className="flex flex-col items-start gap-1 rounded-xl bg-[#E9A426]/16 hover:bg-[#E9A426]/26 border border-[#E9A426]/35 p-2.5 text-left transition-colors cursor-pointer"
-                    >
-                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#FFE094]">
-                        <Headphones className="h-3.5 w-3.5 text-[#E9A426]" />
-                        স্টাফের সাথে কথা
-                      </span>
-                      <span className="text-[10px] text-[#D3E3DE] leading-snug">
-                        নাম ও মোবাইল দিন — স্টাফ দ্রুত যুক্ত হবেন
-                      </span>
-                    </button>
-                  </motion.div>
-                )}
-              </AnimatePresence>
             </div>
 
             {/* VIEW 1: CHAT + IN-CHAT ORDER CARD */}
@@ -1059,7 +1011,7 @@ export function LandingChatWidget() {
                     <h3 className="text-sm font-bold">লাইভ ডেমো কল এই মুহূর্তে বিরতিতে আছে</h3>
                     <p className="text-xs text-[#B9CFC9] leading-relaxed max-w-xs">
                       {demoAvailability.helperTextBn ||
-                        'অনুগ্রহ করে চ্যাটে আপনার প্রশ্ন লিখুন বা স্টাফ কলব্যাক অনুরোধ করুন।'}
+                        'অনুগ্রহ করে চ্যাটে আপনার প্রশ্ন লিখুন — AI আপনাকে সাহায্য করবে।'}
                     </p>
                     <div className="flex flex-wrap justify-center gap-2">
                       <button
@@ -1068,13 +1020,6 @@ export function LandingChatWidget() {
                         className="rounded-xl bg-[#E9A426] text-[#06231E] px-4 py-2 text-xs font-bold cursor-pointer"
                       >
                         চ্যাটে ফিরে যান
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setViewMode('staff')}
-                        className="rounded-xl border border-[#FAF6F0]/25 px-4 py-2 text-xs font-bold text-[#FAF6F0] cursor-pointer"
-                      >
-                        স্টাফ কলব্যাক
                       </button>
                     </div>
                   </div>
@@ -1085,9 +1030,11 @@ export function LandingChatWidget() {
                       workerUrl={workerUrl}
                       businessName={siteName}
                       botName={`${siteName} AI`}
-                      welcomeText={`আসসালামু আলাইকুম — চ্যাটের ধারাবাহিকতায় সরাসরি কথা বলতে নিচের বাটনে ট্যাপ করুন।`}
+                      welcomeText={`আসসালামু আলাইকুম — এখনই ${siteName} AI-এর সাথে সংযুক্ত হচ্ছে।`}
                       mode="customer-widget"
                       demoMode={true}
+                      autoStart={true}
+                      hideManualHandoffButton={true}
                       demoSalesConfig={sharedCallConfig}
                       inOfficeHours={true}
                       maxCapSeconds={demoCapMinutes * 60}

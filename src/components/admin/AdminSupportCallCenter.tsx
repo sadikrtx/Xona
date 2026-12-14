@@ -541,7 +541,7 @@ export function AdminSupportCallCenter({
             : null,
       widgetStatus: call.merchantWidgetStatus || liveWidgetStatus || '',
       recentCallsSummary: call.merchantRecentCallsSummary || '',
-      transcriptSoFar: call.transcriptSoFar || '',
+      transcriptSoFar: call.transcriptSoFar || call.transcript || '',
     };
   };
 

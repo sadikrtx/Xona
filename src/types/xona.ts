@@ -955,16 +955,14 @@ export interface BillingAuditRecord {
 }
 
 export type IntegrationProviderId =
-  | 'kenax'
-  | 'payverify'
+  | 'website'
   | 'wordpress'
   | 'shopify'
-  | 'pathao'
-  | 'steadfast'
-  | 'whatsapp'
-  | 'sms'
-  | 'google_sheets'
-  | 'webhook';
+  | 'wix'
+  | 'custom_api'
+  | 'webhook'
+  | 'zapier'
+  | 'crm';
 
 export type IntegrationEventKey =
   | 'call.ended'

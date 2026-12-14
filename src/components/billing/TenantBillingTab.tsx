@@ -404,7 +404,7 @@ export function TenantBillingTab({
                 ...prev,
                 pollStatus: 'paid',
                 paymentRef: res.paymentRef || prev.paymentRef,
-                pollMessage: 'PayVerify পেমেন্ট নিশ্চিত হয়েছে।',
+                pollMessage: 'অনলাইন পেমেন্ট নিশ্চিত হয়েছে।',
               }
             : prev,
         );
@@ -622,7 +622,7 @@ export function TenantBillingTab({
         plan,
         sessionLoading: false,
         sessionError:
-          'অনলাইন পেমেন্ট গেটওয়ে (PayVerify) বর্তমানে বন্ধ আছে। আপনার অর্ডার আইডি সংরক্ষিত হয়েছে — সাপোর্টে যোগাযোগ করে অথবা ম্যানুয়াল ভেরিফিকেশনে পেমেন্ট সম্পন্ন করতে পারেন।',
+          'অনলাইন পেমেন্ট গেটওয়ে বর্তমানে বন্ধ আছে। আপনার অর্ডার আইডি সংরক্ষিত হয়েছে — সাপোর্টে যোগাযোগ করে অথবা ম্যানুয়াল ভেরিফিকেশনে পেমেন্ট সম্পন্ন করতে পারেন।',
         sessionNotConfigured: true,
         sessionId: '',
         paymentUrl: '',
@@ -1143,7 +1143,7 @@ export function TenantBillingTab({
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
               <div>
                 <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                  PayVerify তাৎক্ষণিক ওয়ালেট ক্রেডিট
+                  তাৎক্ষণিক অনলাইন পেমেন্ট ক্রেডিট
                 </p>
                 <h2 className="mt-0.5 font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
                   মিনিট প্যাকেজসমূহ
@@ -1265,7 +1265,7 @@ export function TenantBillingTab({
           </div>
 
           <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
-            মিনিট নির্ধারিত সীমার নিচে নামলেই আপনার পছন্দের প্যাকেজটি এক-ট্যাপ PayVerify রিচার্জের
+            মিনিট নির্ধারিত সীমার নিচে নামলেই আপনার পছন্দের প্যাকেজটি এক-ট্যাপ অনলাইন রিচার্জের
             জন্য প্রস্তুত দেখাবে। কোনো অনুমতি ছাড়া স্বয়ংক্রিয় টাকা কাটা হয় না।
           </p>
 
@@ -1569,7 +1569,7 @@ export function TenantBillingTab({
                 রিচার্জ অর্ডার ও ইনভয়েস
               </h2>
               <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] mt-0.5">
-                আপনার প্রতিটি PayVerify রিচার্জ অর্ডারের লাইভ অবস্থা ও ইনভয়েস ডাউনলোড
+                আপনার প্রতিটি অনলাইন রিচার্জ অর্ডারের লাইভ অবস্থা ও ইনভয়েস ডাউনলোড
               </p>
             </div>
             <Receipt className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426] shrink-0" strokeWidth={1.8} />
@@ -1773,7 +1773,7 @@ export function TenantBillingTab({
 
             <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
               এগিয়ে গেলে আপনার জন্য একটি ইউনিক <span className="font-mono font-semibold">XN-</span>{' '}
-              অর্ডার নম্বর তৈরি হবে। কেবল PayVerify পেমেন্ট যাচাইয়ের পরই মিনিট যোগ হবে।
+              অর্ডার নম্বর তৈরি হবে। কেবল অনলাইন পেমেন্ট যাচাইয়ের পরই মিনিট যোগ হবে।
             </p>
 
             {createOrderError && (
@@ -1916,7 +1916,7 @@ export function TenantBillingTab({
                   strokeWidth={2}
                 />
                 <p className="text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
-                  PayVerify পেমেন্ট সেশন তৈরি হচ্ছে...
+                  অনলাইন পেমেন্ট সেশন তৈরি হচ্ছে...
                 </p>
                 <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
                   অনুগ্রহ করে অপেক্ষা করুন
@@ -2067,7 +2067,7 @@ export function TenantBillingTab({
                       rel="noopener noreferrer"
                       className="xona-btn-primary w-full py-3 text-sm"
                     >
-                      <span>PayVerify পেমেন্ট পাতায় যান</span>
+                      <span>অনলাইন পেমেন্ট পাতায় যান</span>
                       <ExternalLink className="h-4 w-4" strokeWidth={2} />
                     </a>
                   )}
@@ -2118,7 +2118,7 @@ export function TenantBillingTab({
                   {trxNoteError && <p className="text-xs text-[#E4572E]">{trxNoteError}</p>}
                   {trxNoteSaved && (
                     <p className="text-xs text-[#2FBF71]">
-                      TrxID নোট সংরক্ষিত হয়েছে। PayVerify নিশ্চিত করলেই স্বয়ংক্রিয়ভাবে মিনিট যোগ
+                      TrxID নোট সংরক্ষিত হয়েছে। পেমেন্ট নিশ্চিত করলেই স্বয়ংক্রিয়ভাবে মিনিট যোগ
                       হবে।
                     </p>
                   )}

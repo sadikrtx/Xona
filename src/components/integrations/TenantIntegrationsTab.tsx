@@ -1,12 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Activity,
   AlertTriangle,
+  ArrowUpRight,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
+  Code2,
   Copy,
   KeyRound,
   Loader2,
@@ -43,13 +46,16 @@ import {
   getEventLabel,
   getProviderLabel,
   hashIntegrationSecret,
+  INTEGRATION_CATEGORY_TABS,
   INTEGRATION_EVENT_OPTIONS,
   INTEGRATION_PROVIDERS,
   isSafeIntegrationHttpsUrl,
   maskIntegrationSecret,
+  type IntegrationCategory,
   type IntegrationProviderMeta,
 } from '../../lib/integrationsUtils';
 import { formatFreshnessBangla } from '../../lib/knowledgeMatchUtils';
+import { maskWidgetKey } from '../../lib/publicWidgetSync';
 import {
   formatBanglaDateTime,
   toBanglaNumber,
@@ -128,6 +134,7 @@ export function TenantIntegrationsTab({
   const activeSubTab: IntegrationsSubTab =
     initialSubTab === 'keys' || initialSubTab === 'webhooks' ? initialSubTab : 'connectors';
 
+  const [categoryFilter, setCategoryFilter] = useState<'all' | IntegrationCategory>('all');
   const [integrationsMap, setIntegrationsMap] = useState<
     Partial<Record<IntegrationProviderId, TenantIntegrationRecord>>
   >({});
@@ -152,10 +159,11 @@ export function TenantIntegrationsTab({
     }
     return initial;
   });
-  const [expandedProvider, setExpandedProvider] = useState<IntegrationProviderId | null>('kenax');
+  const [expandedProvider, setExpandedProvider] = useState<IntegrationProviderId | null>(null);
   const [savingProvider, setSavingProvider] = useState<IntegrationProviderId | null>(null);
   const [rotatingSecretFor, setRotatingSecretFor] = useState<IntegrationProviderId | null>(null);
   const [testingProvider, setTestingProvider] = useState<IntegrationProviderId | null>(null);
+  const [copiedEmbedFor, setCopiedEmbedFor] = useState<string | null>(null);
   const [providerErrors, setProviderErrors] = useState<
     Partial<Record<IntegrationProviderId, string>>
   >({});
@@ -180,6 +188,19 @@ export function TenantIntegrationsTab({
   const [retryingLogId, setRetryingLogId] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
+  const appOrigin =
+    typeof window !== 'undefined' && window.location.origin
+      ? window.location.origin
+      : 'https://xonacall.web.app';
+  const rawWidgetKey = tenant?.widgetKey?.trim() || '';
+  const maskedWidgetKey = rawWidgetKey ? maskWidgetKey(rawWidgetKey) : '';
+  const fullEmbedCode = rawWidgetKey
+    ? `<script src="${appOrigin}/widget.js" data-xona-key="${rawWidgetKey}" async></script>`
+    : '';
+  const maskedEmbedCode = maskedWidgetKey
+    ? `<script src="${appOrigin}/widget.js" data-xona-key="${maskedWidgetKey}" async></script>`
+    : '';
+
   useEffect(() => {
     const id = window.setInterval(() => setNowTick(Date.now()), 30000);
     return () => window.clearInterval(id);
@@ -198,7 +219,10 @@ export function TenantIntegrationsTab({
       (snap) => {
         const nextMap: Partial<Record<IntegrationProviderId, TenantIntegrationRecord>> = {};
         snap.docs.forEach((d) => {
-          const rec = { id: d.id as IntegrationProviderId, ...(d.data() as Omit<TenantIntegrationRecord, 'id'>) };
+          const rec = {
+            id: d.id as IntegrationProviderId,
+            ...(d.data() as Omit<TenantIntegrationRecord, 'id'>),
+          };
           nextMap[rec.id] = rec;
         });
         setIntegrationsMap(nextMap);
@@ -296,9 +320,10 @@ export function TenantIntegrationsTab({
     () =>
       INTEGRATION_PROVIDERS.filter((meta) => {
         const rec = integrationsMap[meta.id];
+        if (meta.id === 'website' && rawWidgetKey) return true;
         return Boolean(rec?.enabled && rec?.endpointUrl);
       }).length,
-    [integrationsMap],
+    [integrationsMap, rawWidgetKey],
   );
 
   const activeApiKeysCount = useMemo(
@@ -312,6 +337,11 @@ export function TenantIntegrationsTab({
     return Math.round((okCount / webhookLogs.length) * 100);
   }, [webhookLogs]);
 
+  const visibleProviders = useMemo(() => {
+    if (categoryFilter === 'all') return INTEGRATION_PROVIDERS;
+    return INTEGRATION_PROVIDERS.filter((p) => p.category === categoryFilter);
+  }, [categoryFilter]);
+
   const filteredLogs = useMemo(() => {
     return webhookLogs.filter((log) => {
       if (logStatusFilter === 'ok' && !log.ok) return false;
@@ -320,6 +350,26 @@ export function TenantIntegrationsTab({
       return true;
     });
   }, [webhookLogs, logStatusFilter, logProviderFilter]);
+
+  const findActiveApiKeyForProvider = (providerId: IntegrationProviderId): TenantApiKeyRecord | null => {
+    const exact = apiKeys.find((k) => k.active && k.provider === providerId);
+    if (exact) return exact;
+    return apiKeys.find((k) => k.active && k.provider === 'general') ?? null;
+  };
+
+  const handleCopyEmbedCode = async (tagId: string) => {
+    if (!fullEmbedCode) return;
+    try {
+      await navigator.clipboard.writeText(fullEmbedCode);
+      setCopiedEmbedFor(tagId);
+      onSavedToast('এমবেড কোড কপি হয়েছে — আপনার ওয়েবসাইটের </body>-এর আগে পেস্ট করুন');
+      window.setTimeout(() => {
+        setCopiedEmbedFor((curr) => (curr === tagId ? null : curr));
+      }, 2400);
+    } catch {
+      onSavedToast('ব্রাউজার কপি ব্লক করেছে — কোডটি সিলেক্ট করে কপি করুন');
+    }
+  };
 
   const updateProviderDraft = (
     providerId: IntegrationProviderId,
@@ -386,7 +436,6 @@ export function TenantIntegrationsTab({
       let hasSecret = Boolean(existing?.hasSecret && existing?.secretHash);
       let newlyGeneratedRaw: string | null = null;
 
-      // Auto-provision a one-time signing secret on first activation if none exists
       if (draft.enabled && !hasSecret) {
         const gen = generateOneTimeApiKey('xona_wh_');
         secretHash = await hashIntegrationSecret(gen.rawKey);
@@ -504,6 +553,7 @@ export function TenantIntegrationsTab({
     setProviderErrors((prev) => ({ ...prev, [meta.id]: undefined }));
 
     if (!isSafeIntegrationHttpsUrl(targetUrl)) {
+      setExpandedProvider(meta.id);
       setProviderErrors((prev) => ({
         ...prev,
         [meta.id]: 'টেস্ট পিং পাঠাতে আগে একটি বৈধ পাবলিক https:// URL দিন।',
@@ -582,7 +632,7 @@ export function TenantIntegrationsTab({
         if (workerRes.status === 404 || workerRes.status === 405) {
           via = 'direct';
           window.clearTimeout(timer);
-          await runDirectPost('Worker /webhooks/test রুট নেই — সরাসরি যাচাই');
+          await runDirectPost('সরাসরি যাচাই');
         } else {
           via = 'worker';
           latencyMs = elapsed;
@@ -595,24 +645,24 @@ export function TenantIntegrationsTab({
           }
           if (workerRes.ok && (json?.ok ?? true)) {
             ok = true;
-            resultMessage = `Worker টেস্ট পিং সফল (HTTP ${toBanglaNumber(statusCode)})`;
+            resultMessage = `টেস্ট পিং সফল (HTTP ${toBanglaNumber(statusCode)})`;
           } else {
             ok = false;
             resultMessage =
               json?.error ||
               json?.message ||
-              `Worker টেস্ট পিং ব্যর্থ (HTTP ${toBanglaNumber(statusCode)})`;
+              `টেস্ট পিং ব্যর্থ (HTTP ${toBanglaNumber(statusCode)})`;
           }
         }
       } catch {
         via = 'direct';
-        await runDirectPost('Worker পৌঁছানো যায়নি — সরাসরি যাচাই');
+        await runDirectPost('সরাসরি যাচাই');
       } finally {
         window.clearTimeout(timer);
       }
     } else {
       via = 'direct';
-      await runDirectPost('Worker URL যুক্ত নেই — সরাসরি যাচাই');
+      await runDirectPost('সরাসরি যাচাই');
     }
 
     const cleanMessage = resultMessage.slice(0, 290);
@@ -680,7 +730,7 @@ export function TenantIntegrationsTab({
 
     const cleanLabel = keyLabel.trim().slice(0, 80);
     if (!cleanLabel) {
-      setKeyFormError('API কী-এর একটি পরিচিতিমূলক নাম লিখুন (যেমন: KenaX প্রোডাকশন)।');
+      setKeyFormError('API কী-এর একটি পরিচিতিমূলক নাম লিখুন (যেমন: আমার ওয়েবসাইট প্রোডাকশন)।');
       return;
     }
 
@@ -857,7 +907,7 @@ export function TenantIntegrationsTab({
         if (workerRes.status === 404 || workerRes.status === 405) {
           via = 'direct';
           window.clearTimeout(timer);
-          await tryDirect('Worker রুট নেই — সরাসরি রিট্রাই');
+          await tryDirect('সরাসরি রিট্রাই');
         } else {
           via = 'worker';
           latencyMs = elapsed;
@@ -877,7 +927,7 @@ export function TenantIntegrationsTab({
         }
       } catch {
         via = 'direct';
-        await tryDirect('Worker পৌঁছানো যায়নি — সরাসরি রিট্রাই');
+        await tryDirect('সরাসরি রিট্রাই');
       } finally {
         window.clearTimeout(timer);
       }
@@ -901,7 +951,9 @@ export function TenantIntegrationsTab({
         payloadPreview: preview,
         createdAt: serverTimestamp(),
       });
-      onSavedToast(ok ? 'ওয়েববুক পুনরায় পাঠানো সফল হয়েছে' : 'পুনরায় পাঠানো ব্যর্থ — লগে ফলাফল দেখুন');
+      onSavedToast(
+        ok ? 'ওয়েববুক পুনরায় পাঠানো সফল হয়েছে' : 'পুনরায় পাঠানো ব্যর্থ — লগে ফলাফল দেখুন',
+      );
     } catch (err) {
       console.error('Failed to log webhook retry:', err);
       onSavedToast(translateIntegrationFirestoreError(err, 'রিট্রাই লগ সংরক্ষণ'));
@@ -942,6 +994,360 @@ export function TenantIntegrationsTab({
     );
   };
 
+  const renderExpandedConfigPanel = (meta: IntegrationProviderMeta) => {
+    const saved = integrationsMap[meta.id];
+    const draft = drafts[meta.id];
+    const isSaving = savingProvider === meta.id;
+    const isTesting = testingProvider === meta.id;
+    const isRotating = rotatingSecretFor === meta.id;
+    const errText = providerErrors[meta.id];
+    const freshness = formatFreshnessBangla(saved?.lastTestedAt, nowTick);
+
+    return (
+      <div className="px-4 pb-5 sm:px-6 sm:pb-6 pt-5 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#FAF6F0]/55 dark:bg-[#06231E]/45 space-y-5">
+        {/* Step-by-Step Bangla Setup Guide */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <div className="lg:col-span-7 space-y-2.5">
+            <p className="text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+              সংযোগ সেটআপ ধাপ ({meta.name})
+            </p>
+            <ol className="space-y-2">
+              {meta.setupSteps.map((stepText, idx) => (
+                <li
+                  key={idx}
+                  className="flex items-start gap-2.5 text-xs sm:text-sm text-[#274640] dark:text-[#D4E6E1] leading-relaxed"
+                >
+                  <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#0E6B5C]/12 dark:bg-[#E9A426]/18 text-[11px] font-bold text-[#0E6B5C] dark:text-[#E9A426] xona-digits">
+                    {toBanglaNumber(idx + 1)}
+                  </span>
+                  <span>{stepText}</span>
+                </li>
+              ))}
+            </ol>
+          </div>
+
+          {/* Embed Snippet Box (for Website / WordPress / Shopify / Wix) OR API Vault Shortcut */}
+          <div className="lg:col-span-5 rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#FAF6F0] dark:bg-[#06231E]/85 p-3.5 space-y-2.5">
+            {meta.supportsEmbed ? (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="inline-flex items-center gap-1.5 text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    <Code2 className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
+                    <span>এমবেড কোড (কী মাস্কড)</span>
+                  </p>
+                  {rawWidgetKey ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyEmbedCode(`expanded_${meta.id}`)}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+                    >
+                      {copiedEmbedFor === `expanded_${meta.id}` ? (
+                        <>
+                          <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
+                          <span>কপি হয়েছে</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5" strokeWidth={2} />
+                          <span>কোড কপি</span>
+                        </>
+                      )}
+                    </button>
+                  ) : (
+                    <Link
+                      to="/app/numbers/widget"
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline"
+                    >
+                      <span>উইজেট কী তৈরি</span>
+                      <ArrowUpRight className="h-3.5 w-3.5" />
+                    </Link>
+                  )}
+                </div>
+                {rawWidgetKey ? (
+                  <code className="block rounded-xl bg-[#06231E] text-[#D7EFE8] px-3 py-2.5 font-mono text-[11px] break-all leading-relaxed">
+                    {maskedEmbedCode}
+                  </code>
+                ) : (
+                  <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
+                    এখনো ওয়েবসাইট উইজেট কী তৈরি হয়নি। নাম্বার ও উইজেট সেকশন থেকে ১ ক্লিকে কী
+                    তৈরি করুন।
+                  </p>
+                )}
+                {meta.embedWhereHint && (
+                  <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
+                    {meta.embedWhereHint}
+                  </p>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="inline-flex items-center gap-1.5 text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    <KeyRound className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
+                    <span>API কী অ্যাক্সেস</span>
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setKeyProvider(meta.id);
+                      onSubTabChange('keys');
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+                  >
+                    <span>API ভল্ট খুলুন</span>
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {(() => {
+                  const matchedKey = findActiveApiKeyForProvider(meta.id);
+                  return matchedKey ? (
+                    <div className="space-y-1">
+                      <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                        সক্রিয় কী ({matchedKey.label}):
+                      </p>
+                      <code className="block rounded-xl bg-[#06231E] text-[#E9A426] px-3 py-2 font-mono text-[11px] break-all">
+                        {maskIntegrationSecret(matchedKey.keyPrefix, matchedKey.last4)}
+                      </code>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
+                      এই প্ল্যাটফর্মের জন্য আলাদা Bearer API কী তৈরি করতে উপরের “API ভল্ট খুলুন”
+                      বাটনে ক্লিক করুন।
+                    </p>
+                  );
+                })()}
+                <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
+                  {meta.docsHint}
+                </p>
+              </>
+            )}
+          </div>
+        </div>
+
+        {errText && (
+          <div
+            role="alert"
+            className="rounded-xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-3.5 py-2.5 text-xs sm:text-sm text-[#8F2407] dark:text-[#FFB09A]"
+          >
+            {errText}
+          </div>
+        )}
+
+        {/* Enable Switch */}
+        <div className="flex items-center justify-between gap-4 rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/75 dark:bg-[#06231E]/60 px-4 py-3">
+          <div>
+            <p className="text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+              {meta.name} ইভেন্ট সিঙ্ক চালু করুন
+            </p>
+            <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+              চালু করলে নির্বাচিত কল, কলব্যাক ও অর্ডার ইভেন্ট আপনার HTTPS এন্ডপয়েন্টে যাবে।
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={draft.enabled}
+            onClick={() => updateProviderDraft(meta.id, { enabled: !draft.enabled })}
+            className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+              draft.enabled ? 'bg-[#2FBF71]' : 'bg-[#0E6B5C]/25 dark:bg-[#FAF6F0]/20'
+            }`}
+          >
+            <span
+              className={`inline-block h-5 w-5 rounded-full bg-[#FAF6F0] shadow transition-transform ${
+                draft.enabled ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
+          </button>
+        </div>
+
+        {/* Endpoint + Optional Store Domain */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className={meta.storeDomainLabel ? '' : 'md:col-span-2'}>
+            <label
+              htmlFor={`int-url-${meta.id}`}
+              className="block text-xs sm:text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+            >
+              {meta.endpointLabel}
+            </label>
+            <input
+              id={`int-url-${meta.id}`}
+              type="url"
+              maxLength={500}
+              value={draft.endpointUrl}
+              onChange={(e) => updateProviderDraft(meta.id, { endpointUrl: e.target.value })}
+              placeholder={meta.endpointPlaceholder}
+              className="xona-input font-mono text-xs sm:text-sm"
+            />
+          </div>
+
+          {meta.storeDomainLabel && (
+            <div>
+              <label
+                htmlFor={`int-domain-${meta.id}`}
+                className="block text-xs sm:text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+              >
+                {meta.storeDomainLabel}
+              </label>
+              <input
+                id={`int-domain-${meta.id}`}
+                type="text"
+                maxLength={200}
+                value={draft.storeDomain}
+                onChange={(e) => updateProviderDraft(meta.id, { storeDomain: e.target.value })}
+                placeholder={meta.storeDomainPlaceholder}
+                className="xona-input font-mono text-xs sm:text-sm"
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Events Subscription Checkboxes */}
+        <div>
+          <span className="block text-xs sm:text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-2">
+            কোন ইভেন্টগুলো পাঠাতে চান
+          </span>
+          <div className="flex flex-wrap gap-2">
+            {INTEGRATION_EVENT_OPTIONS.map((ev) => {
+              const checked = draft.events.includes(ev.key);
+              return (
+                <button
+                  key={ev.key}
+                  type="button"
+                  aria-pressed={checked}
+                  onClick={() => toggleProviderEvent(meta.id, ev.key)}
+                  className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition-all cursor-pointer ${
+                    checked
+                      ? 'border-[#E9A426] bg-[#E9A426]/14 text-[#06231E] dark:text-[#FAF6F0] font-semibold'
+                      : 'border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9]'
+                  }`}
+                >
+                  <span
+                    className={`flex h-4 w-4 items-center justify-center rounded border ${
+                      checked
+                        ? 'border-[#E9A426] bg-[#E9A426] text-[#06231E]'
+                        : 'border-[#0E6B5C]/35 dark:border-[#FAF6F0]/30'
+                    }`}
+                  >
+                    {checked && <Check className="h-3 w-3" strokeWidth={2.8} />}
+                  </span>
+                  <span>{ev.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Signing Secret Masked Row (Shown Once Policy) */}
+        <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/65 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <p className="inline-flex items-center gap-1.5 text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              <Lock className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
+              <span>ওয়েববুক সাইনিং সিক্রেট (মাস্কড)</span>
+            </p>
+            <p className="font-mono text-xs text-[#355952] dark:text-[#B9CFC9] break-all">
+              {saved?.hasSecret
+                ? maskIntegrationSecret(saved.secretPrefix, saved.secretLast4)
+                : 'এখনো তৈরি হয়নি — চালু করে সেভ বা জেনারেট করুন'}
+            </p>
+            <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">{meta.docsHint}</p>
+          </div>
+
+          <button
+            type="button"
+            disabled={isRotating}
+            onClick={() => void handleRotateWebhookSecret(meta)}
+            className="xona-btn-secondary px-3.5 py-2 text-xs whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            {isRotating ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>তৈরি হচ্ছে...</span>
+              </>
+            ) : (
+              <>
+                <RefreshCw className="h-3.5 w-3.5" strokeWidth={2} />
+                <span>{saved?.hasSecret ? 'নতুন সিক্রেট ঘোরান' : 'সিক্রেট তৈরি করুন'}</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {/* Last Test Summary if available */}
+        {saved?.lastTestMessage && (
+          <div
+            className={`rounded-xl border px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+              saved.lastTestOk
+                ? 'border-[#2FBF71]/35 bg-[#2FBF71]/10 text-[#135C35] dark:text-[#9AF0BE]'
+                : 'border-[#E4572E]/35 bg-[#E4572E]/10 text-[#8F2407] dark:text-[#FFB09A]'
+            }`}
+          >
+            <span className="inline-flex items-center gap-1.5 font-semibold xona-digits">
+              {saved.lastTestOk ? (
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <XCircle className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>{saved.lastTestMessage}</span>
+            </span>
+            <span className="opacity-85 xona-digits">
+              {saved.lastTestLatencyMs ? `${toBanglaNumber(saved.lastTestLatencyMs)} মি.সে. · ` : ''}
+              {freshness.relative}
+            </span>
+          </div>
+        )}
+
+        {/* Action Bar */}
+        <div className="flex flex-wrap items-center gap-3 pt-1">
+          <button
+            type="button"
+            disabled={isSaving}
+            onClick={() => void handleSaveConnector(meta)}
+            className="xona-btn-primary px-5 py-2.5 text-xs sm:text-sm cursor-pointer disabled:opacity-50"
+          >
+            {isSaving ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>সংরক্ষণ হচ্ছে...</span>
+              </>
+            ) : (
+              <>
+                <Save className="h-4 w-4" strokeWidth={2} />
+                <span>সেভ করুন</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={isTesting || !draft.endpointUrl.trim()}
+            onClick={() => void handleTestWebhookPing(meta)}
+            className="xona-btn-secondary px-4 py-2.5 text-xs sm:text-sm cursor-pointer disabled:opacity-50"
+          >
+            {isTesting ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>পিং পাঠানো হচ্ছে...</span>
+              </>
+            ) : (
+              <>
+                <Send className="h-4 w-4" strokeWidth={2} />
+                <span>টেস্ট পিং পাঠান</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSubTabChange('webhooks')}
+            className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline ml-auto cursor-pointer"
+          >
+            ওয়েববুক লগ দেখুন →
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-6 pb-8">
       {/* Editorial Deep Teal + Marigold Command Header */}
@@ -950,21 +1356,21 @@ export function TenantIntegrationsTab({
           <div className="space-y-2 max-w-2xl">
             <p className="inline-flex items-center gap-2 text-xs font-semibold text-[#E9A426]">
               <Plug className="h-3.5 w-3.5" strokeWidth={2.2} />
-              <span>ব্যবসায়িক কানেক্টর ও API ভল্ট</span>
+              <span>ওয়েবসাইট, CMS ও API কানেক্টর</span>
             </p>
             <h1 className="font-serif-bn text-2xl sm:text-3xl font-bold tracking-tight">
               ইন্টিগ্রেশন ও ওয়েববুক হাব
             </h1>
             <p className="text-xs sm:text-sm text-[#D6EAE5] leading-relaxed">
-              KenaX, PayVerify, WordPress/WooCommerce, Shopify, Pathao, Steadfast, WhatsApp, SMS,
-              Google Sheets এবং কাস্টম Webhook সংযুক্ত করুন। প্রতিটি API কী কেবল একবারই দেখানো হয়।
+              যেকোনো ওয়েবসাইট, WordPress, Shopify, Wix, নিজস্ব REST API, Webhook, Zapier/Make এবং
+              CRM সংযুক্ত করুন। সব এমবেড কী ও API সিক্রেট নিরাপদ মাস্কড অবস্থায় সংরক্ষিত থাকে।
             </p>
           </div>
 
-          {/* Compact Inline Telemetry Strip (unique horizontal divider strip, not stat-card clones) */}
+          {/* Compact Inline Telemetry Strip */}
           <div className="grid grid-cols-3 divide-x divide-[#FAF6F0]/15 rounded-2xl bg-[#06231E]/45 border border-[#FAF6F0]/12 px-3 py-3 sm:px-5 sm:py-3.5 shrink-0">
             <div className="pr-3 sm:pr-5">
-              <p className="text-[11px] text-[#B9CFC9]">সক্রিয় কানেক্টর</p>
+              <p className="text-[11px] text-[#B9CFC9]">সক্রিয় সংযোগ</p>
               <p className="mt-1 font-serif-bn text-xl sm:text-2xl font-bold text-[#E9A426] xona-digits tabular-nums">
                 {toBanglaNumber(activeConnectorsCount)}/{toBanglaNumber(INTEGRATION_PROVIDERS.length)}
               </p>
@@ -994,8 +1400,8 @@ export function TenantIntegrationsTab({
           [
             {
               id: 'connectors' as const,
-              label: 'কানেক্টরসমূহ',
-              count: activeConnectorsCount,
+              label: 'প্ল্যাটফর্ম কানেক্টর',
+              count: INTEGRATION_PROVIDERS.length,
               icon: Plug,
             },
             {
@@ -1110,9 +1516,35 @@ export function TenantIntegrationsTab({
         </div>
       )}
 
-      {/* SUB-TAB 1: 5 CONNECTOR CARDS (KenaX, PayVerify, WordPress, Shopify, Custom Webhook) */}
+      {/* SUB-TAB 1: 8 UNIVERSAL PLATFORM CARDS */}
       {activeSubTab === 'connectors' && (
-        <section className="space-y-4">
+        <section className="space-y-5">
+          {/* Category Filter Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {INTEGRATION_CATEGORY_TABS.map((cat) => {
+                const active = categoryFilter === cat.id;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setCategoryFilter(cat.id)}
+                    className={`rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#0E6B5C] text-[#FAF6F0] dark:bg-[#E9A426] dark:text-[#06231E]'
+                        : 'border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9] hover:border-[#0E6B5C]/40 dark:hover:border-[#FAF6F0]/30'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+              মোট {toBanglaNumber(visibleProviders.length)}টি প্ল্যাটফর্ম দেখানো হচ্ছে
+            </p>
+          </div>
+
           {loadingIntegrations ? (
             <div className="xona-glass p-8 flex items-center justify-center gap-3 text-sm text-[#355952] dark:text-[#B9CFC9]">
               <Loader2 className="h-5 w-5 animate-spin text-[#0E6B5C] dark:text-[#E9A426]" />
@@ -1120,339 +1552,378 @@ export function TenantIntegrationsTab({
             </div>
           ) : (
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
-              {INTEGRATION_PROVIDERS.map((meta) => {
+              {visibleProviders.map((meta) => {
                 const saved = integrationsMap[meta.id];
                 const draft = drafts[meta.id];
                 const isExpanded = expandedProvider === meta.id;
-                const isConnected = Boolean(saved?.enabled && saved?.endpointUrl);
-                const isSaving = savingProvider === meta.id;
+                const isWebhookConnected = Boolean(saved?.enabled && saved?.endpointUrl);
+                const isWebsiteReady = meta.id === 'website' && Boolean(rawWidgetKey);
+                const isConnected = isWebhookConnected || isWebsiteReady;
                 const isTesting = testingProvider === meta.id;
-                const isRotating = rotatingSecretFor === meta.id;
-                const errText = providerErrors[meta.id];
                 const freshness = formatFreshnessBangla(saved?.lastTestedAt, nowTick);
+                const matchedApiKey = findActiveApiKeyForProvider(meta.id);
+
+                // FEATURED WIDE SPOTLIGHT DESIGN FOR "যেকোনো ওয়েবসাইট" (Embed Code)
+                if (meta.id === 'website') {
+                  return (
+                    <article
+                      key={meta.id}
+                      className={`xl:col-span-2 xona-glass overflow-hidden ${meta.cardTintClass} ${
+                        isConnected
+                          ? 'border-[#0E6B5C]/35 dark:border-[#2FBF71]/35'
+                          : ''
+                      }`}
+                    >
+                      <div
+                        className="h-1 w-full"
+                        style={{
+                          background: `linear-gradient(90deg, ${meta.accentHex}, #E9A426)`,
+                        }}
+                      />
+
+                      <div className="p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+                        {/* Left Editorial Info + Mini Steps */}
+                        <div className="lg:col-span-6 space-y-3">
+                          <div className="flex items-start gap-3.5">
+                            <IntegrationBrandLogo providerId={meta.id} className="h-12 w-12" />
+                            <div className="min-w-0">
+                              <p className="text-[11px] font-semibold text-[#0E6B5C] dark:text-[#E9A426] flex flex-wrap items-center gap-2">
+                                <span>{meta.categoryLabel}</span>
+                                <span aria-hidden="true">·</span>
+                                <span
+                                  className={`inline-flex items-center gap-1.5 ${
+                                    isConnected
+                                      ? 'text-[#177442] dark:text-[#7CE8AB]'
+                                      : 'text-[#9A650B] dark:text-[#F6CB73]'
+                                  }`}
+                                >
+                                  <span
+                                    className={`h-1.5 w-1.5 rounded-full ${
+                                      isConnected ? 'bg-[#2FBF71]' : 'bg-[#E9A426]'
+                                    }`}
+                                  />
+                                  <span>{isConnected ? 'এমবেড প্রস্তুত' : 'উইজেট কী প্রয়োজন'}</span>
+                                </span>
+                              </p>
+                              <h2 className="mt-0.5 font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                                {meta.name}
+                              </h2>
+                              <p className="mt-1 text-xs sm:text-sm text-[#355952] dark:text-[#C5DBD5] leading-relaxed">
+                                {meta.tagline}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                            {meta.setupSteps.map((st, idx) => (
+                              <div
+                                key={idx}
+                                className="rounded-xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#FAF6F0]/65 dark:bg-[#06231E]/50 px-3 py-2 text-[11px] text-[#274640] dark:text-[#C5DBD5] leading-relaxed"
+                              >
+                                <span className="font-bold text-[#0E6B5C] dark:text-[#E9A426] xona-digits mr-1">
+                                  {toBanglaNumber(idx + 1)}.
+                                </span>
+                                {st}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Right Live Masked Embed Snippet + Actions */}
+                        <div className="lg:col-span-6 rounded-2xl border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 bg-[#06231E] text-[#FAF6F0] p-4 space-y-3">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="inline-flex items-center gap-1.5 font-semibold text-[#E9A426]">
+                              <Code2 className="h-3.5 w-3.5" />
+                              <span>ইউনিভার্সাল এমবেড কোড</span>
+                            </span>
+                            <span className="font-mono text-[11px] text-[#9BC4BA]">
+                              {maskedWidgetKey ? maskedWidgetKey : 'কী তৈরি হয়নি'}
+                            </span>
+                          </div>
+
+                          {rawWidgetKey ? (
+                            <code className="block rounded-xl bg-[#0A2E27] border border-[#FAF6F0]/10 px-3 py-2.5 font-mono text-[11px] sm:text-xs text-[#D6F2EA] break-all leading-relaxed">
+                              {maskedEmbedCode}
+                            </code>
+                          ) : (
+                            <p className="rounded-xl bg-[#0A2E27] border border-[#FAF6F0]/10 px-3 py-2.5 text-xs text-[#C5DBD5]">
+                              প্রথমে “নাম্বার ও উইজেট” পাতা থেকে আপনার ওয়েবসাইটের জন্য একটি উইজেট
+                              কী তৈরি করুন।
+                            </p>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            {rawWidgetKey ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyEmbedCode('spotlight_website')}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-[#E9A426] text-[#06231E] hover:bg-[#f2b43c] px-3.5 py-2 text-xs font-bold transition-colors cursor-pointer"
+                              >
+                                {copiedEmbedFor === 'spotlight_website' ? (
+                                  <>
+                                    <Check className="h-3.5 w-3.5" strokeWidth={2.6} />
+                                    <span>কপি হয়েছে</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="h-3.5 w-3.5" strokeWidth={2.2} />
+                                    <span>এমবেড কোড কপি</span>
+                                  </>
+                                )}
+                              </button>
+                            ) : (
+                              <Link
+                                to="/app/numbers/widget"
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-[#E9A426] text-[#06231E] hover:bg-[#f2b43c] px-3.5 py-2 text-xs font-bold transition-colors"
+                              >
+                                <span>উইজেট কী তৈরি করুন</span>
+                                <ArrowUpRight className="h-3.5 w-3.5" />
+                              </Link>
+                            )}
+
+                            <button
+                              type="button"
+                              disabled={isTesting}
+                              onClick={() => void handleTestWebhookPing(meta)}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-[#FAF6F0]/22 bg-[#FAF6F0]/8 hover:bg-[#FAF6F0]/14 px-3 py-2 text-xs font-semibold text-[#FAF6F0] transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              {isTesting ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Send className="h-3.5 w-3.5" strokeWidth={2} />
+                              )}
+                              <span>টেস্ট পিং</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => setExpandedProvider(isExpanded ? null : meta.id)}
+                              aria-expanded={isExpanded}
+                              className="ml-auto inline-flex items-center gap-1 text-xs font-semibold text-[#D6EAE5] hover:text-[#E9A426] transition-colors cursor-pointer"
+                            >
+                              <span>{isExpanded ? 'কনফিগ বন্ধ করুন' : 'ওয়েববুক সেটআপ'}</span>
+                              {isExpanded ? (
+                                <ChevronUp className="h-4 w-4" />
+                              ) : (
+                                <ChevronDown className="h-4 w-4" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {isExpanded && renderExpandedConfigPanel(meta)}
+                    </article>
+                  );
+                }
+
+                // DISTINCT CARD DESIGNS FOR CMS (WordPress / Shopify / Wix) vs API/Webhook/Zapier/CRM
+                const statusLabel = isWebhookConnected
+                  ? 'সক্রিয়'
+                  : saved?.endpointUrl
+                    ? 'বিরতি'
+                    : meta.supportsEmbed && rawWidgetKey
+                      ? 'এমবেড প্রস্তুত'
+                      : 'কনফিগার হয়নি';
+
+                const statusColorClass = isWebhookConnected
+                  ? 'text-[#177442] dark:text-[#7CE8AB]'
+                  : saved?.endpointUrl || (meta.supportsEmbed && rawWidgetKey)
+                    ? 'text-[#9A650B] dark:text-[#F6CB73]'
+                    : 'text-[#4C7169] dark:text-[#9BB5AE]';
+
+                const statusDotClass = isWebhookConnected
+                  ? 'bg-[#2FBF71]'
+                  : saved?.endpointUrl || (meta.supportsEmbed && rawWidgetKey)
+                    ? 'bg-[#E9A426]'
+                    : 'bg-[#7A948D]';
 
                 return (
                   <article
                     key={meta.id}
-                    className={`xona-glass overflow-hidden transition-colors ${
+                    className={`xona-glass overflow-hidden transition-all ${meta.cardTintClass} ${
                       isExpanded ? 'xl:col-span-2' : ''
                     } ${
-                      isConnected
-                        ? 'border-[#0E6B5C]/35 dark:border-[#2FBF71]/35'
+                      isWebhookConnected
+                        ? 'border-[#0E6B5C]/38 dark:border-[#2FBF71]/35'
                         : ''
                     }`}
                   >
-                    {/* Card Header Row */}
-                    <button
-                      type="button"
-                      onClick={() => setExpandedProvider(isExpanded ? null : meta.id)}
-                      aria-expanded={isExpanded}
-                      className="w-full text-left p-4 sm:p-5 flex items-start sm:items-center justify-between gap-3 hover:bg-[#0E6B5C]/[0.04] dark:hover:bg-[#FAF6F0]/[0.03] transition-colors cursor-pointer"
-                    >
-                      <div className="flex items-start gap-3.5 min-w-0">
-                        <IntegrationBrandLogo providerId={meta.id} />
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    {/* Platform Brand Hairline */}
+                    <div
+                      className="h-[3px] w-full"
+                      style={{ backgroundColor: meta.accentHex }}
+                    />
+
+                    {/* Card Main Body */}
+                    <div className="p-4 sm:p-5 space-y-4">
+                      {/* Header Row */}
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-3.5 min-w-0">
+                          <IntegrationBrandLogo providerId={meta.id} />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-semibold">
+                              <span className="text-[#4C7169] dark:text-[#B9CFC9]">
+                                {meta.categoryLabel}
+                              </span>
+                              <span className="text-[#4C7169]/50" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className={`inline-flex items-center gap-1.5 ${statusColorClass}`}>
+                                <span className={`h-1.5 w-1.5 rounded-full ${statusDotClass}`} />
+                                <span>{statusLabel}</span>
+                              </span>
+                            </div>
+                            <h2 className="mt-0.5 font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
                               {meta.name}
                             </h2>
-                            <span
-                              className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-md ${
-                                isConnected
-                                  ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
-                                  : saved?.endpointUrl
-                                    ? 'bg-[#E9A426]/15 text-[#9A650B] dark:text-[#F6CB73]'
-                                    : 'bg-[#0E6B5C]/10 text-[#4C7169] dark:bg-[#FAF6F0]/10 dark:text-[#B9CFC9]'
-                              }`}
-                            >
-                              <span
-                                className={`h-1.5 w-1.5 rounded-full ${
-                                  isConnected
-                                    ? 'bg-[#2FBF71]'
-                                    : saved?.endpointUrl
-                                      ? 'bg-[#E9A426]'
-                                      : 'bg-[#7A948D]'
-                                }`}
-                              />
-                              <span>
-                                {isConnected
-                                  ? 'সক্রিয়'
-                                  : saved?.endpointUrl
-                                    ? 'বিরতি'
-                                    : 'কনফিগার হয়নি'}
-                              </span>
-                            </span>
+                            <p className="mt-0.5 text-xs text-[#355952] dark:text-[#C5DBD5] leading-relaxed">
+                              {meta.tagline}
+                            </p>
                           </div>
-                          <p className="mt-0.5 text-xs sm:text-sm text-[#355952] dark:text-[#B9CFC9]">
-                            {meta.tagline}
-                          </p>
-                          {saved?.lastTestedAt && (
-                            <p className="mt-1 text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-                              সর্বশেষ টেস্ট: {saved.lastTestOk ? 'সফল' : 'ব্যর্থ'}
+                        </div>
+                      </div>
+
+                      {/* Platform-Specific Compact Preview Strip (CMS Embed vs API/Webhook Key & URL) */}
+                      {meta.supportsEmbed ? (
+                        <div className="rounded-xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#FAF6F0]/75 dark:bg-[#06231E]/60 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="text-[11px] font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+                              মাস্কড উইজেট এমবেড কী
+                            </p>
+                            <p className="font-mono text-xs text-[#06231E] dark:text-[#E9A426] truncate">
+                              {maskedWidgetKey || 'উইজেট কী এখনো তৈরি হয়নি'}
+                            </p>
+                          </div>
+                          {rawWidgetKey ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyEmbedCode(`card_${meta.id}`)}
+                              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#0E6B5C]/25 dark:border-[#E9A426]/35 bg-[#0E6B5C]/8 dark:bg-[#E9A426]/12 px-3 py-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/15 shrink-0 cursor-pointer"
+                            >
+                              {copiedEmbedFor === `card_${meta.id}` ? (
+                                <>
+                                  <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
+                                  <span>কপি হয়েছে</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3.5 w-3.5" strokeWidth={2} />
+                                  <span>এমবেড কোড কপি</span>
+                                </>
+                              )}
+                            </button>
+                          ) : (
+                            <Link
+                              to="/app/numbers/widget"
+                              className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#0E6B5C]/25 dark:border-[#E9A426]/35 px-3 py-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] shrink-0"
+                            >
+                              <span>কী তৈরি করুন</span>
+                              <ArrowUpRight className="h-3.5 w-3.5" />
+                            </Link>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="rounded-xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#FAF6F0]/75 dark:bg-[#06231E]/60 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="text-[11px] font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+                              {saved?.hasSecret
+                                ? 'সাইনিং সিক্রেট (মাস্কড)'
+                                : matchedApiKey
+                                  ? `API কী (${matchedApiKey.label})`
+                                  : 'এন্ডপয়েন্ট ও সিক্রেট'}
+                            </p>
+                            <p className="font-mono text-xs text-[#06231E] dark:text-[#E9A426] truncate">
+                              {saved?.hasSecret
+                                ? maskIntegrationSecret(saved.secretPrefix, saved.secretLast4)
+                                : matchedApiKey
+                                  ? maskIntegrationSecret(
+                                      matchedApiKey.keyPrefix,
+                                      matchedApiKey.last4,
+                                    )
+                                  : saved?.endpointUrl
+                                    ? saved.endpointUrl
+                                    : 'সেটআপে ক্লিক করে URL ও সিক্রেট যুক্ত করুন'}
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setKeyProvider(meta.id);
+                              onSubTabChange('keys');
+                            }}
+                            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#0E6B5C]/22 dark:border-[#FAF6F0]/18 px-3 py-1.5 text-xs font-semibold text-[#274640] dark:text-[#D6EAE5] hover:border-[#0E6B5C] dark:hover:border-[#E9A426] shrink-0 cursor-pointer"
+                          >
+                            <KeyRound className="h-3.5 w-3.5" strokeWidth={2} />
+                            <span>API কী ভল্ট</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Footer Row: Last Test Telemetry + Test Button + Setup Toggle */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
+                        <div className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                          {saved?.lastTestedAt ? (
+                            <span>
+                              সর্বশেষ টেস্ট:{' '}
+                              <strong
+                                className={
+                                  saved.lastTestOk
+                                    ? 'text-[#177442] dark:text-[#7CE8AB]'
+                                    : 'text-[#B53714] dark:text-[#FFB09A]'
+                                }
+                              >
+                                {saved.lastTestOk ? 'সফল' : 'ব্যর্থ'}
+                              </strong>
                               {saved.lastTestStatus
                                 ? ` (HTTP ${toBanglaNumber(saved.lastTestStatus)})`
                                 : ''}
                               {` · ${freshness.relative}`}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0 text-[#4C7169] dark:text-[#B9CFC9]">
-                        <span className="hidden sm:inline text-xs font-semibold">
-                          {isExpanded ? 'বন্ধ করুন' : 'সেটআপ করুন'}
-                        </span>
-                        {isExpanded ? (
-                          <ChevronUp className="h-4 w-4" strokeWidth={2} />
-                        ) : (
-                          <ChevronDown className="h-4 w-4" strokeWidth={2} />
-                        )}
-                      </div>
-                    </button>
-
-                    {/* Expanded Configuration Body */}
-                    {isExpanded && (
-                      <div className="px-4 pb-5 sm:px-5 sm:pb-6 pt-4 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 space-y-5">
-                        <p className="text-xs sm:text-sm text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
-                          {meta.description}
-                        </p>
-
-                        {errText && (
-                          <div
-                            role="alert"
-                            className="rounded-xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-3.5 py-2.5 text-xs sm:text-sm text-[#8F2407] dark:text-[#FFB09A]"
-                          >
-                            {errText}
-                          </div>
-                        )}
-
-                        {/* Enable Switch */}
-                        <div className="flex items-center justify-between gap-4 rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 px-4 py-3">
-                          <div>
-                            <p className="text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
-                              {meta.name} সিঙ্ক চালু করুন
-                            </p>
-                            <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                              চালু করলে নির্বাচিত কল ও অর্ডার ইভেন্ট এই এন্ডপয়েন্টে যাবে।
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={draft.enabled}
-                            onClick={() =>
-                              updateProviderDraft(meta.id, { enabled: !draft.enabled })
-                            }
-                            className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                              draft.enabled
-                                ? 'bg-[#2FBF71]'
-                                : 'bg-[#0E6B5C]/25 dark:bg-[#FAF6F0]/20'
-                            }`}
-                          >
-                            <span
-                              className={`inline-block h-5 w-5 rounded-full bg-[#FAF6F0] shadow transition-transform ${
-                                draft.enabled ? 'translate-x-6' : 'translate-x-1'
-                              }`}
-                            />
-                          </button>
-                        </div>
-
-                        {/* Endpoint + Optional Store Domain */}
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                          <div className={meta.storeDomainLabel ? '' : 'md:col-span-2'}>
-                            <label
-                              htmlFor={`int-url-${meta.id}`}
-                              className="block text-xs sm:text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
-                            >
-                              {meta.endpointLabel}
-                            </label>
-                            <input
-                              id={`int-url-${meta.id}`}
-                              type="url"
-                              maxLength={500}
-                              value={draft.endpointUrl}
-                              onChange={(e) =>
-                                updateProviderDraft(meta.id, { endpointUrl: e.target.value })
-                              }
-                              placeholder={meta.endpointPlaceholder}
-                              className="xona-input font-mono text-xs sm:text-sm"
-                            />
-                          </div>
-
-                          {meta.storeDomainLabel && (
-                            <div>
-                              <label
-                                htmlFor={`int-domain-${meta.id}`}
-                                className="block text-xs sm:text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
-                              >
-                                {meta.storeDomainLabel}
-                              </label>
-                              <input
-                                id={`int-domain-${meta.id}`}
-                                type="text"
-                                maxLength={200}
-                                value={draft.storeDomain}
-                                onChange={(e) =>
-                                  updateProviderDraft(meta.id, { storeDomain: e.target.value })
-                                }
-                                placeholder={meta.storeDomainPlaceholder}
-                                className="xona-input font-mono text-xs sm:text-sm"
-                              />
-                            </div>
+                            </span>
+                          ) : (
+                            <span>ধাপসহ বাংলা সেটআপ গাইড প্রস্তুত</span>
                           )}
                         </div>
 
-                        {/* Events Subscription Checkboxes */}
-                        <div>
-                          <span className="block text-xs sm:text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-2">
-                            কোন ইভেন্টগুলো পাঠাতে চান
-                          </span>
-                          <div className="flex flex-wrap gap-2">
-                            {INTEGRATION_EVENT_OPTIONS.map((ev) => {
-                              const checked = draft.events.includes(ev.key);
-                              return (
-                                <button
-                                  key={ev.key}
-                                  type="button"
-                                  aria-pressed={checked}
-                                  onClick={() => toggleProviderEvent(meta.id, ev.key)}
-                                  className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition-all cursor-pointer ${
-                                    checked
-                                      ? 'border-[#E9A426] bg-[#E9A426]/14 text-[#06231E] dark:text-[#FAF6F0] font-semibold'
-                                      : 'border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9]'
-                                  }`}
-                                >
-                                  <span
-                                    className={`flex h-4 w-4 items-center justify-center rounded border ${
-                                      checked
-                                        ? 'border-[#E9A426] bg-[#E9A426] text-[#06231E]'
-                                        : 'border-[#0E6B5C]/35 dark:border-[#FAF6F0]/30'
-                                    }`}
-                                  >
-                                    {checked && <Check className="h-3 w-3" strokeWidth={2.8} />}
-                                  </span>
-                                  <span>{ev.label}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        {/* Signing Secret Masked Row (Shown Once Policy) */}
-                        <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <div className="space-y-1 min-w-0">
-                            <p className="inline-flex items-center gap-1.5 text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                              <Lock className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
-                              <span>ওয়েববুক সাইনিং সিক্রেট (মাস্কড)</span>
-                            </p>
-                            <p className="font-mono text-xs text-[#355952] dark:text-[#B9CFC9] break-all">
-                              {saved?.hasSecret
-                                ? maskIntegrationSecret(saved.secretPrefix, saved.secretLast4)
-                                : 'এখনো তৈরি হয়নি — চালু করে সেভ বা জেনারেট করুন'}
-                            </p>
-                            <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
-                              {meta.docsHint}
-                            </p>
-                          </div>
-
+                        <div className="flex items-center gap-2 ml-auto">
                           <button
                             type="button"
-                            disabled={isRotating}
-                            onClick={() => void handleRotateWebhookSecret(meta)}
-                            className="xona-btn-secondary px-3.5 py-2 text-xs whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-                          >
-                            {isRotating ? (
-                              <>
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                <span>তৈরি হচ্ছে...</span>
-                              </>
-                            ) : (
-                              <>
-                                <RefreshCw className="h-3.5 w-3.5" strokeWidth={2} />
-                                <span>
-                                  {saved?.hasSecret ? 'নতুন সিক্রেট ঘোরান' : 'সিক্রেট তৈরি করুন'}
-                                </span>
-                              </>
-                            )}
-                          </button>
-                        </div>
-
-                        {/* Last Test Summary if available */}
-                        {saved?.lastTestMessage && (
-                          <div
-                            className={`rounded-xl border px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
-                              saved.lastTestOk
-                                ? 'border-[#2FBF71]/35 bg-[#2FBF71]/10 text-[#135C35] dark:text-[#9AF0BE]'
-                                : 'border-[#E4572E]/35 bg-[#E4572E]/10 text-[#8F2407] dark:text-[#FFB09A]'
-                            }`}
-                          >
-                            <span className="inline-flex items-center gap-1.5 font-semibold xona-digits">
-                              {saved.lastTestOk ? (
-                                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                              ) : (
-                                <XCircle className="h-3.5 w-3.5 shrink-0" />
-                              )}
-                              <span>{saved.lastTestMessage}</span>
-                            </span>
-                            <span className="opacity-85 xona-digits">
-                              {saved.lastTestLatencyMs
-                                ? `${toBanglaNumber(saved.lastTestLatencyMs)} মি.সে. · `
-                                : ''}
-                              {freshness.relative}
-                            </span>
-                          </div>
-                        )}
-
-                        {/* Action Bar */}
-                        <div className="flex flex-wrap items-center gap-3 pt-1">
-                          <button
-                            type="button"
-                            disabled={isSaving}
-                            onClick={() => void handleSaveConnector(meta)}
-                            className="xona-btn-primary px-5 py-2.5 text-xs sm:text-sm cursor-pointer disabled:opacity-50"
-                          >
-                            {isSaving ? (
-                              <>
-                                <Loader2 className="h-4 w-4 animate-spin" />
-                                <span>সংরক্ষণ হচ্ছে...</span>
-                              </>
-                            ) : (
-                              <>
-                                <Save className="h-4 w-4" strokeWidth={2} />
-                                <span>সেভ করুন</span>
-                              </>
-                            )}
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={isTesting || !draft.endpointUrl.trim()}
+                            disabled={isTesting}
                             onClick={() => void handleTestWebhookPing(meta)}
-                            className="xona-btn-secondary px-4 py-2.5 text-xs sm:text-sm cursor-pointer disabled:opacity-50"
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#0E6B5C]/22 dark:border-[#FAF6F0]/18 px-3 py-1.5 text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0] hover:bg-[#0E6B5C]/8 dark:hover:bg-[#FAF6F0]/8 transition-colors cursor-pointer disabled:opacity-50"
                           >
                             {isTesting ? (
-                              <>
-                                <Loader2 className="h-4 w-4 animate-spin" />
-                                <span>পিং পাঠানো হচ্ছে...</span>
-                              </>
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
                             ) : (
-                              <>
-                                <Send className="h-4 w-4" strokeWidth={2} />
-                                <span>টেস্ট পিং পাঠান</span>
-                              </>
+                              <Send className="h-3.5 w-3.5" strokeWidth={2} />
                             )}
+                            <span>টেস্ট</span>
                           </button>
 
                           <button
                             type="button"
-                            onClick={() => onSubTabChange('webhooks')}
-                            className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline ml-auto cursor-pointer"
+                            onClick={() => setExpandedProvider(isExpanded ? null : meta.id)}
+                            aria-expanded={isExpanded}
+                            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                              isExpanded
+                                ? 'bg-[#06231E] text-[#FAF6F0] dark:bg-[#E9A426] dark:text-[#06231E]'
+                                : 'bg-[#0E6B5C] text-[#FAF6F0] hover:bg-[#0b564a] dark:bg-[#FAF6F0]/12 dark:hover:bg-[#FAF6F0]/20'
+                            }`}
                           >
-                            ওয়েববুক লগ দেখুন →
+                            <span>{isExpanded ? 'বন্ধ করুন' : 'সেটআপ করুন'}</span>
+                            {isExpanded ? (
+                              <ChevronUp className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            )}
                           </button>
                         </div>
                       </div>
-                    )}
+                    </div>
+
+                    {/* Expanded Configuration Body */}
+                    {isExpanded && renderExpandedConfigPanel(meta)}
                   </article>
                 );
               })}
@@ -1503,7 +1974,7 @@ export function TenantIntegrationsTab({
                 maxLength={80}
                 value={keyLabel}
                 onChange={(e) => setKeyLabel(e.target.value)}
-                placeholder="যেমন: KenaX প্রোডাকশন সার্ভার"
+                placeholder="যেমন: আমার ওয়েবসাইট প্রোডাকশন"
                 className="xona-input text-sm"
               />
             </div>
@@ -1604,8 +2075,8 @@ export function TenantIntegrationsTab({
                   এখনো কোনো API কী তৈরি হয়নি
                 </p>
                 <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] max-w-sm mx-auto">
-                  বাম পাশের ফর্ম থেকে KenaX, WordPress, Shopify বা নিজস্ব ব্যাকএন্ডের জন্য নিরাপদ
-                  API কী তৈরি করুন।
+                  বাম পাশের ফর্ম থেকে WordPress, Shopify, Wix, Zapier বা নিজস্ব ব্যাকএন্ডের জন্য
+                  নিরাপদ API কী তৈরি করুন।
                 </p>
               </div>
             ) : (
@@ -1629,13 +2100,13 @@ export function TenantIntegrationsTab({
                               {k.label}
                             </p>
                             <span
-                              className={`text-[11px] font-bold px-2 py-0.5 rounded ${
+                              className={`text-[11px] font-bold ${
                                 k.active
-                                  ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
-                                  : 'bg-[#E4572E]/15 text-[#8F2407] dark:text-[#FFB09A]'
+                                  ? 'text-[#177442] dark:text-[#7CE8AB]'
+                                  : 'text-[#8F2407] dark:text-[#FFB09A]'
                               }`}
                             >
-                              {k.active ? 'সক্রিয়' : 'বাতিলকৃত'}
+                              · {k.active ? 'সক্রিয়' : 'বাতিলকৃত'}
                             </span>
                             <span className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
                               · {getProviderLabel(k.provider)}
@@ -1790,7 +2261,7 @@ export function TenantIntegrationsTab({
                   : 'এই ফিল্টারে কোনো লগ পাওয়া যায়নি'}
               </h3>
               <p className="text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9] max-w-md mx-auto">
-                যেকোনো কানেক্টর কার্ডে HTTPS URL দিয়ে “টেস্ট পিং পাঠান” ক্লিক করলেই ডেলিভারির
+                যেকোনো প্ল্যাটফর্ম কার্ডে HTTPS URL দিয়ে “টেস্ট পিং পাঠান” ক্লিক করলেই ডেলিভারির
                 ফলাফল এখানে সাথে সাথে যুক্ত হবে।
               </p>
               <button
@@ -1849,7 +2320,7 @@ export function TenantIntegrationsTab({
                       </div>
 
                       <div className="flex items-center gap-3 text-[11px] text-[#4C7169] dark:text-[#B9CFC9] shrink-0 xona-digits">
-                        <span>{log.via === 'worker' ? 'Worker' : 'সরাসরি'}</span>
+                        <span>{log.via === 'worker' ? 'সার্ভার' : 'সরাসরি'}</span>
                         {log.latencyMs !== null && (
                           <span>{toBanglaNumber(log.latencyMs)} মি.সে.</span>
                         )}

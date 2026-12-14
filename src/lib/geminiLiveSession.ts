@@ -167,16 +167,95 @@ function computeRms(samples: Float32Array): number {
   return Math.min(1, Math.sqrt(sum / samples.length) * 3.6);
 }
 
+export type CallStartErrorCategory =
+  | 'MIC_DENIED'
+  | 'NO_WORKER'
+  | 'WORKER_REJECTED'
+  | 'NETWORK'
+  | 'WEBSOCKET';
+
+export interface CallStartErrorDetails {
+  supportCode: string;
+  httpStatus?: number;
+  endpoint?: string;
+  workerCode?: string;
+}
+
 export class CallStartError extends Error {
-  readonly code: 'MIC_DENIED' | 'NO_WORKER' | 'WORKER_REJECTED' | 'NETWORK' | 'WEBSOCKET';
+  readonly code: CallStartErrorCategory;
+  readonly supportCode: string;
+  readonly httpStatus?: number;
+  readonly endpoint?: string;
+  readonly workerCode?: string;
 
   constructor(
-    code: 'MIC_DENIED' | 'NO_WORKER' | 'WORKER_REJECTED' | 'NETWORK' | 'WEBSOCKET',
+    code: CallStartErrorCategory,
     message: string,
+    details?: Partial<CallStartErrorDetails>,
   ) {
     super(message);
     this.code = code;
+    this.supportCode = details?.supportCode || code;
+    this.httpStatus = details?.httpStatus;
+    this.endpoint = details?.endpoint;
+    this.workerCode = details?.workerCode;
   }
+}
+
+function buildWorkerSessionError(
+  status: number,
+  rawCode: string | undefined,
+  rawMessage: string | undefined,
+): CallStartError {
+  const cleanCode = (rawCode || '').trim().toLowerCase();
+  const normalizedToken = cleanCode
+    ? cleanCode.replace(/[^a-z0-9_]+/gi, '_').toUpperCase()
+    : 'UNKNOWN';
+  const supportCode = `WORKER_${status || 0}_${normalizedToken}`;
+  const trimmedMsg = (rawMessage || '').trim();
+
+  let reasonBn = trimmedMsg;
+  if (cleanCode === 'server_error' || status >= 500) {
+    reasonBn =
+      status === 502 || status === 503 || status === 504
+        ? 'ভয়েস সার্ভার সাময়িকভাবে সাড়া দিচ্ছে না। একটু পরে আবার চেষ্টা করুন।'
+        : 'ভয়েস সার্ভারে সেশন তৈরি ব্যর্থ হয়েছে (সার্ভার কনফিগারেশন বা AI টোকেন ত্রুটি)।';
+  } else if (
+    cleanCode === 'origin_not_allowed' ||
+    cleanCode === 'domain_not_allowed' ||
+    cleanCode === 'forbidden_origin' ||
+    status === 403
+  ) {
+    reasonBn =
+      trimmedMsg || 'এই ওয়েবসাইট ডোমেইন থেকে কল করার অনুমতি নেই। ডোমেইন সেটিংস যাচাই করুন।';
+  } else if (
+    cleanCode === 'widget_not_found' ||
+    cleanCode === 'invalid_widget' ||
+    cleanCode === 'widget_key_missing' ||
+    status === 404
+  ) {
+    reasonBn =
+      trimmedMsg || 'উইজেট কী খুঁজে পাওয়া যায়নি বা নিষ্ক্রিয় আছে। সেটিংস যাচাই করুন।';
+  } else if (
+    cleanCode === 'insufficient_minutes' ||
+    cleanCode === 'no_balance' ||
+    cleanCode === 'out_of_minutes' ||
+    status === 402
+  ) {
+    reasonBn =
+      trimmedMsg || 'মিনিট ব্যালান্স শেষ হয়ে গেছে। নতুন মিনিট রিচার্জ করে আবার চেষ্টা করুন।';
+  } else if (cleanCode === 'rate_limited' || status === 429) {
+    reasonBn = trimmedMsg || 'অল্প সময়ে বেশি চেষ্টা হয়েছে। ১ মিনিট পর আবার চেষ্টা করুন।';
+  } else if (!reasonBn) {
+    reasonBn = 'কল সেশন শুরু করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।';
+  }
+
+  return new CallStartError('WORKER_REJECTED', reasonBn, {
+    supportCode,
+    httpStatus: status || undefined,
+    endpoint: '/v1/session',
+    workerCode: cleanCode || undefined,
+  });
 }
 
 export class GeminiLiveCallController {
@@ -234,7 +313,8 @@ export class GeminiLiveCallController {
     if (!this.workerUrl) {
       throw new CallStartError(
         'NO_WORKER',
-        'সার্ভিস এখনো চালু হয়নি, অ্যাডমিনের সাথে যোগাযোগ করুন।',
+        'ভয়েস সার্ভার URL যুক্ত নেই — অ্যাডমিন সেটিংস যাচাই করুন।',
+        { supportCode: 'CFG_NO_WORKER_URL', endpoint: '/v1/session' },
       );
     }
 
@@ -242,6 +322,7 @@ export class GeminiLiveCallController {
       throw new CallStartError(
         'MIC_DENIED',
         'আপনার ব্রাউজারে মাইক্রোফোন সাপোর্ট পাওয়া যায়নি। Chrome বা Safari দিয়ে চেষ্টা করুন।',
+        { supportCode: 'MIC_UNSUPPORTED' },
       );
     }
 
@@ -263,11 +344,13 @@ export class GeminiLiveCallController {
         throw new CallStartError(
           'MIC_DENIED',
           'কোনো মাইক্রোফোন খুঁজে পাওয়া যায়নি। মাইক্রোফোন সংযুক্ত করে আবার চেষ্টা করুন।',
+          { supportCode: 'MIC_NOT_FOUND' },
         );
       }
       throw new CallStartError(
         'MIC_DENIED',
         'মাইক্রোফোনের অনুমতি মেলেনি। ব্রাউজারের মাইক্রোফোন অনুমতি চালু করে আবার চেষ্টা করুন।',
+        { supportCode: errName ? `MIC_${errName.toUpperCase()}` : 'MIC_PERMISSION_DENIED' },
       );
     }
 
@@ -299,7 +382,7 @@ export class GeminiLiveCallController {
     this.callbacks.onStatusChange('connecting');
 
     // 2. Request ephemeral session from xona-brain Worker
-    let sessionData: WorkerSessionSuccess | WorkerSessionError;
+    let sessionData: WorkerSessionSuccess | WorkerSessionError | null = null;
     try {
       const controller = new AbortController();
       const timeout = window.setTimeout(() => controller.abort(), 15000);
@@ -310,14 +393,41 @@ export class GeminiLiveCallController {
           body: JSON.stringify({ widgetKey: this.widgetKey }),
           signal: controller.signal,
         });
-        sessionData = (await response.json()) as WorkerSessionSuccess | WorkerSessionError;
+        const rawText = await response.text();
+        try {
+          sessionData = rawText
+            ? (JSON.parse(rawText) as WorkerSessionSuccess | WorkerSessionError)
+            : null;
+        } catch {
+          sessionData = null;
+        }
+
         if (!response.ok || !sessionData || !sessionData.ok) {
+          const workerCode =
+            sessionData && 'code' in sessionData && typeof sessionData.code === 'string'
+              ? sessionData.code
+              : !sessionData
+                ? 'INVALID_JSON'
+                : undefined;
           const workerMsg =
-            sessionData && 'message' in sessionData && typeof sessionData.message === 'string' && sessionData.message.trim()
-              ? sessionData.message.trim()
-              : 'কল শুরু করা যায়নি। কিছুক্ষণ পর আবার চেষ্টা করুন।';
+            sessionData && 'message' in sessionData && typeof sessionData.message === 'string'
+              ? sessionData.message
+              : undefined;
           this.cleanupMediaAndSocket();
-          throw new CallStartError('WORKER_REJECTED', workerMsg);
+          throw buildWorkerSessionError(response.status, workerCode, workerMsg);
+        }
+
+        if (!sessionData.token || !sessionData.model) {
+          this.cleanupMediaAndSocket();
+          throw new CallStartError(
+            'WORKER_REJECTED',
+            'ভয়েস সার্ভার থেকে বৈধ AI টোকেন পাওয়া যায়নি।',
+            {
+              supportCode: 'WORKER_200_MISSING_TOKEN',
+              httpStatus: response.status,
+              endpoint: '/v1/session',
+            },
+          );
         }
       } finally {
         window.clearTimeout(timeout);
@@ -325,21 +435,36 @@ export class GeminiLiveCallController {
     } catch (err) {
       this.cleanupMediaAndSocket();
       if (err instanceof CallStartError) throw err;
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
       throw new CallStartError(
         'NETWORK',
-        'সার্ভারের সাথে সংযোগ করা যায়নি। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।',
+        isAbort
+          ? 'কল সার্ভার নির্ধারিত সময়ে সাড়া দেয়নি। ইন্টারনেট যাচাই করে আবার চেষ্টা করুন।'
+          : 'সার্ভারের সাথে সংযোগ করা যায়নি। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।',
+        {
+          supportCode: isAbort ? 'NET_SESSION_TIMEOUT' : 'NET_SESSION_UNREACHABLE',
+          endpoint: '/v1/session',
+        },
       );
     }
 
     if (this.isDisposed) {
       this.cleanupMediaAndSocket();
-      throw new CallStartError('WEBSOCKET', 'কল বাতিল করা হয়েছে।');
+      throw new CallStartError('WEBSOCKET', 'কল বাতিল করা হয়েছে।', {
+        supportCode: 'CALL_CANCELLED',
+      });
     }
 
     this.session = sessionData;
 
     // 3. Connect Gemini Live WebSocket
-    await this.connectWebSocket(sessionData);
+    try {
+      await this.connectWebSocket(sessionData);
+    } catch (wsErr) {
+      // Never retain session receipt if WebSocket handshake failed before connecting
+      this.session = null;
+      throw wsErr;
+    }
     return sessionData;
   }
 
@@ -363,6 +488,7 @@ export class GeminiLiveCallController {
             new CallStartError(
               'WEBSOCKET',
               'AI ভয়েস সার্ভারে সংযোগ হতে বেশি সময় লাগছে। আবার চেষ্টা করুন।',
+              { supportCode: 'WS_HANDSHAKE_TIMEOUT', endpoint: 'gemini-live-ws' },
             ),
           );
         }
@@ -476,13 +602,14 @@ export class GeminiLiveCallController {
           reject(
             new CallStartError(
               'WEBSOCKET',
-              'AI ভয়েস সংযোগ স্থাপন করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।',
+              'AI ভয়েস সার্ভারে সংযোগ স্থাপন করা যায়নি। আবার চেষ্টা করুন।',
+              { supportCode: 'WS_CONNECT_ERROR', endpoint: 'gemini-live-ws' },
             ),
           );
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (closeEvent) => {
         window.clearTimeout(connectTimeout);
         if (this.setupFallbackTimer !== null) {
           window.clearTimeout(this.setupFallbackTimer);
@@ -491,11 +618,16 @@ export class GeminiLiveCallController {
         if (!settled) {
           settled = true;
           this.cleanupMediaAndSocket();
+          const wsCode = closeEvent?.code || 0;
+          const reasonHint =
+            wsCode === 1008
+              ? 'AI ভয়েস টোকেন বা মডেল অনুমোদিত হয়নি — সার্ভার কনফিগারেশন যাচাই করুন।'
+              : 'AI ভয়েস সংযোগ শুরু হওয়ার আগেই বিচ্ছিন্ন হয়েছে। আবার চেষ্টা করুন।';
           reject(
-            new CallStartError(
-              'WEBSOCKET',
-              'ভয়েস সংযোগ বিচ্ছিন্ন হয়ে গেছে। অনুগ্রহ করে আবার চেষ্টা করুন।',
-            ),
+            new CallStartError('WEBSOCKET', reasonHint, {
+              supportCode: wsCode ? `WS_CLOSE_${wsCode}` : 'WS_CLOSED_EARLY',
+              endpoint: 'gemini-live-ws',
+            }),
           );
           return;
         }
@@ -1088,7 +1220,7 @@ export class GeminiLiveCallController {
   }
 
   public sendEndBeaconIfActive() {
-    if (this.hasSentEnd || !this.session || !this.workerUrl) return;
+    if (this.hasSentEnd || !this.setupComplete || !this.session || !this.workerUrl) return;
     this.hasSentEnd = true;
     this.isDisposed = true;
 
@@ -1128,14 +1260,15 @@ export class GeminiLiveCallController {
     response: WorkerEndResponse | null;
   }> {
     this.isDisposed = true;
+    const wasConnected = this.setupComplete;
     const durationSeconds = this.getElapsedSeconds();
     const transcript = this.getFormattedTranscript();
     const receipt = this.session?.sessionReceipt;
 
     this.cleanupMediaAndSocket();
 
-    if (this.hasSentEnd || !receipt || !this.workerUrl) {
-      return { durationSeconds, response: null };
+    if (this.hasSentEnd || !wasConnected || !receipt || !this.workerUrl) {
+      return { durationSeconds: wasConnected ? durationSeconds : 0, response: null };
     }
 
     this.hasSentEnd = true;

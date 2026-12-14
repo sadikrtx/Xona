@@ -173,7 +173,7 @@ export function BillingReceiptModal({
           <div className="text-xs text-[#4C7169] dark:text-[#B9CFC9] space-y-1">
             {order.paymentRef && (
               <p>
-                PayVerify রেফারেন্স:{' '}
+                পেমেন্ট রেফারেন্স:{' '}
                 <span className="font-mono text-[#06231E] dark:text-[#FAF6F0]">
                   {order.paymentRef}
                 </span>

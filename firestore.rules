@@ -121,7 +121,7 @@ service cloud.firestore {
     }
 
     function isValidTenantIntegration(data, providerId) {
-      return providerId in ['kenax', 'payverify', 'wordpress', 'shopify', 'pathao', 'steadfast', 'whatsapp', 'sms', 'google_sheets', 'webhook'] &&
+      return providerId in ['website', 'wordpress', 'shopify', 'wix', 'custom_api', 'webhook', 'zapier', 'crm', 'pathao', 'steadfast', 'whatsapp', 'sms', 'google_sheets'] &&
         data.keys().hasAll(['providerId', 'enabled', 'events', 'hasSecret', 'updatedAt']) &&
         data.keys().hasOnly([
           'providerId', 'enabled', 'endpointUrl', 'storeDomain', 'events',
@@ -162,7 +162,7 @@ service cloud.firestore {
         data.label is string &&
         data.label.size() >= 1 &&
         data.label.size() <= 80 &&
-        data.provider in ['general', 'kenax', 'payverify', 'wordpress', 'shopify', 'pathao', 'steadfast', 'whatsapp', 'sms', 'google_sheets', 'webhook'] &&
+        data.provider in ['general', 'website', 'wordpress', 'shopify', 'wix', 'custom_api', 'webhook', 'zapier', 'crm', 'pathao', 'steadfast', 'whatsapp', 'sms', 'google_sheets'] &&
         data.keyPrefix is string &&
         data.keyPrefix.size() >= 3 &&
         data.keyPrefix.size() <= 30 &&
@@ -192,7 +192,7 @@ service cloud.firestore {
         ]) &&
         data.logId == logId &&
         isValidId(data.logId) &&
-        data.providerId in ['kenax', 'payverify', 'wordpress', 'shopify', 'pathao', 'steadfast', 'whatsapp', 'sms', 'google_sheets', 'webhook'] &&
+        data.providerId in ['website', 'wordpress', 'shopify', 'wix', 'custom_api', 'webhook', 'zapier', 'crm', 'pathao', 'steadfast', 'whatsapp', 'sms', 'google_sheets'] &&
         data.event in ['test.ping', 'call.ended', 'call.missed', 'callback.created', 'order.confirmed', 'campaign.completed'] &&
         data.targetUrl is string &&
         data.targetUrl.size() >= 8 &&
@@ -3130,7 +3130,7 @@ service cloud.firestore {
           (isTenantOwner(tenantId) || isSuperAdmin());
       }
 
-      // Merchant Integrations (KenaX, PayVerify, WordPress, Shopify, Custom Webhook — tenant owner/staff own tenant only)
+      // Merchant Integrations (Website Embed, WordPress, Shopify, Wix, Custom API, Webhook, Zapier/Make, CRM — tenant owner/staff own tenant only)
       match /integrations/{providerId} {
         allow get, list: if isSignedIn() &&
           isValidId(tenantId) &&
@@ -3144,7 +3144,7 @@ service cloud.firestore {
 
         allow delete: if isSignedIn() &&
           isValidId(tenantId) &&
-          providerId in ['kenax', 'payverify', 'wordpress', 'shopify', 'pathao', 'steadfast', 'whatsapp', 'sms', 'google_sheets', 'webhook'] &&
+          providerId in ['website', 'wordpress', 'shopify', 'wix', 'custom_api', 'webhook', 'zapier', 'crm', 'pathao', 'steadfast', 'whatsapp', 'sms', 'google_sheets'] &&
           (isActiveTenantMember(tenantId) || isSuperAdmin());
       }
 

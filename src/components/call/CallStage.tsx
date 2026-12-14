@@ -3,8 +3,10 @@ import { Link } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   FileText,
   Headphones,
   Loader2,
@@ -65,6 +67,7 @@ export interface CallStageProps {
   callerName?: string;
   callerPhone?: string;
   useCallerNameInGreeting?: boolean;
+  onCallConnected?: (session: WorkerSessionSuccess) => void;
   onCallEnded?: (summary: {
     callId: string;
     durationSeconds: number;
@@ -115,6 +118,7 @@ export function CallStage({
   callerName,
   callerPhone,
   useCallerNameInGreeting = false,
+  onCallConnected,
   onCallEnded,
   onClose,
 }: CallStageProps) {
@@ -127,6 +131,9 @@ export function CallStage({
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [levels, setLevels] = useState<AudioLevels>({ customer: 0, ai: 0 });
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [errorMeta, setErrorMeta] = useState<string | null>(null);
+  const [copiedErrorCode, setCopiedErrorCode] = useState(false);
   const [isMicError, setIsMicError] = useState(false);
   const [endDuration, setEndDuration] = useState(0);
   const [endResult, setEndResult] = useState<WorkerEndResponse | null>(null);
@@ -147,6 +154,7 @@ export function CallStage({
   const [callbackError, setCallbackError] = useState<string | null>(null);
 
   const controllerRef = useRef<GeminiLiveCallController | null>(null);
+  const wasConnectedRef = useRef(false);
   const endingRef = useRef(false);
   const phaseRef = useRef<StagePhase>('idle');
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -405,7 +413,7 @@ export function CallStage({
 
     const detectedPhone = callerPhone || extractPhoneFromTranscript(finalTranscript) || undefined;
     const summaryText = buildSummaryFromTranscript(finalTranscript, activeBusinessName);
-    if (onCallEnded) {
+    if (onCallEnded && wasConnectedRef.current) {
       onCallEnded({
         callId: sessionId || `test_${Date.now()}`,
         durationSeconds: finalDuration,
@@ -414,6 +422,7 @@ export function CallStage({
         summary: summaryText,
       });
     }
+    wasConnectedRef.current = false;
 
     setMuted(false);
     setPhase('ended');
@@ -876,13 +885,19 @@ export function CallStage({
   const handleStartCall = async () => {
     if (disabledReason) {
       setErrorMessage(disabledReason);
+      setErrorCode('CALL_GUARDRAIL_BLOCKED');
+      setErrorMeta(null);
+      setCopiedErrorCode(false);
       setIsMicError(false);
       setPhase('error');
       return;
     }
 
     if (!workerUrl.trim()) {
-      setErrorMessage('সার্ভিস এখনো চালু হয়নি, অ্যাডমিনের সাথে যোগাযোগ করুন।');
+      setErrorMessage('ভয়েস সার্ভার URL যুক্ত নেই — অ্যাডমিন সেটিংস যাচাই করুন।');
+      setErrorCode('CFG_NO_WORKER_URL');
+      setErrorMeta('/v1/session');
+      setCopiedErrorCode(false);
       setIsMicError(false);
       setPhase('error');
       return;
@@ -892,15 +907,18 @@ export function CallStage({
       const rateCheck = checkWidgetCallRateLimit(widgetKey, rateLimitPerMinute);
       if (!rateCheck.allowed) {
         setErrorMessage(
-          `অল্প সময়ে অনেকগুলো কল শুরু হয়েছে — অনুগ্রহ করে ${toBanglaNumber(rateCheck.retryAfterSeconds)} সেকেন্ড পরে আবার চেষ্টা করুন।`,
+          `অল্প সময়ে অনেকগুলো কল হয়েছে — অনুগ্রহ করে ${toBanglaNumber(rateCheck.retryAfterSeconds)} সেকেন্ড পরে আবার চেষ্টা করুন।`,
         );
+        setErrorCode('CLIENT_RATE_LIMITED');
+        setErrorMeta(null);
+        setCopiedErrorCode(false);
         setIsMicError(false);
         setPhase('error');
         return;
       }
-      recordWidgetCallAttempt(widgetKey);
     }
 
+    wasConnectedRef.current = false;
     endingRef.current = false;
     handoffInProgressRef.current = false;
     handoffConnectedRef.current = false;
@@ -909,6 +927,9 @@ export function CallStage({
     appliedStaffIceRef.current = new Set();
     pendingStaffIceRef.current = [];
     setErrorMessage(null);
+    setErrorCode(null);
+    setErrorMeta(null);
+    setCopiedErrorCode(false);
     setIsMicError(false);
     setTranscript([]);
     setElapsedSeconds(0);
@@ -948,6 +969,10 @@ export function CallStage({
           setPhase(next);
         },
         onConnected: (session: WorkerSessionSuccess) => {
+          wasConnectedRef.current = true;
+          if (rateLimitPerMinute && rateLimitPerMinute > 0) {
+            recordWidgetCallAttempt(widgetKey);
+          }
           if (session.businessName) setActiveBusinessName(session.businessName);
           if (session.botName) setActiveBotName(session.botName);
           if (typeof session.inOfficeHours === 'boolean') {
@@ -968,6 +993,7 @@ export function CallStage({
           const effectiveMax =
             sessionMax > 0 && cap > 0 ? Math.min(sessionMax, cap) : cap || sessionMax;
           setMaxDurationSeconds(effectiveMax);
+          onCallConnected?.(session);
         },
         onTranscriptUpdate: (entries) => {
           setTranscript(entries);
@@ -999,11 +1025,21 @@ export function CallStage({
       await ctrl.start();
     } catch (err) {
       controllerRef.current = null;
+      wasConnectedRef.current = false;
       if (err instanceof CallStartError) {
         setErrorMessage(err.message);
+        setErrorCode(err.supportCode || err.code);
+        const metaParts: string[] = [];
+        if (err.endpoint) metaParts.push(err.endpoint);
+        if (typeof err.httpStatus === 'number' && err.httpStatus > 0) {
+          metaParts.push(`HTTP ${err.httpStatus}`);
+        }
+        setErrorMeta(metaParts.length > 0 ? metaParts.join(' · ') : null);
         setIsMicError(err.code === 'MIC_DENIED');
       } else {
         setErrorMessage('কল সংযোগ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
+        setErrorCode('CALL_START_UNKNOWN');
+        setErrorMeta(null);
         setIsMicError(false);
       }
       setPhase('error');
@@ -1018,7 +1054,11 @@ export function CallStage({
 
   const handleResetToIdle = () => {
     cleanupHandoffRtcAndTimers();
+    wasConnectedRef.current = false;
     setErrorMessage(null);
+    setErrorCode(null);
+    setErrorMeta(null);
+    setCopiedErrorCode(false);
     setIsMicError(false);
     setTranscript([]);
     setElapsedSeconds(0);
@@ -1194,22 +1234,62 @@ export function CallStage({
       {/* CENTRE STAGE */}
       <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-5 py-4 text-center overflow-y-auto">
         {phase === 'error' ? (
-          <div className="max-w-sm w-full space-y-5">
-            <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-full border border-[#E4572E]/45 bg-[#E4572E]/14 text-[#FF9D82] shadow-[0_0_40px_-8px_rgba(228,87,46,0.5)]">
+          <div className="max-w-sm w-full space-y-4">
+            <div className="mx-auto flex h-18 w-18 items-center justify-center rounded-full border border-[#E4572E]/45 bg-[#E4572E]/14 text-[#FF9D82] shadow-[0_0_40px_-8px_rgba(228,87,46,0.5)]">
               {isMicError ? (
-                <MicOff className="h-9 w-9" strokeWidth={1.7} />
+                <MicOff className="h-8 w-8" strokeWidth={1.7} />
               ) : (
-                <AlertCircle className="h-9 w-9" strokeWidth={1.7} />
+                <AlertCircle className="h-8 w-8" strokeWidth={1.7} />
               )}
             </div>
             <div>
               <h2 className="font-serif-bn text-xl sm:text-2xl font-bold text-[#FAF6F0]">
                 {isMicError ? 'মাইক্রোফোন চালু করা প্রয়োজন' : 'কল শুরু করা যায়নি'}
               </h2>
-              <p className="mt-2.5 text-sm text-[#B9CFC9] leading-relaxed">
+              <p className="mt-2 text-sm text-[#D6EAE5] leading-relaxed">
                 {errorMessage || 'সংযোগ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'}
               </p>
             </div>
+
+            <div className="rounded-xl border border-[#FAF6F0]/14 bg-[#0A2E27]/85 px-3.5 py-2.5 text-left space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[#B9CFC9]">সাপোর্ট কোড</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const copyText = [errorCode || 'CALL_ERROR', errorMeta].filter(Boolean).join(' · ');
+                    void navigator.clipboard?.writeText(copyText).then(() => {
+                      setCopiedErrorCode(true);
+                      window.setTimeout(() => setCopiedErrorCode(false), 2000);
+                    }).catch(() => undefined);
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#E9A426] hover:underline cursor-pointer"
+                >
+                  {copiedErrorCode ? (
+                    <>
+                      <Check className="h-3 w-3" strokeWidth={2.5} />
+                      <span>কপি হয়েছে</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" strokeWidth={2} />
+                      <span>কপি</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <p className="font-mono text-xs text-[#FFBE9F] break-all select-all">
+                {errorCode || 'CALL_START_UNKNOWN'}
+                {errorMeta ? ` · ${errorMeta}` : ''}
+              </p>
+            </div>
+
+            {demoMode && (
+              <p className="text-[11px] text-[#7CE8AB]">
+                ব্যর্থ চেষ্টায় আপনার আজকের ডেমো কোটা কাটা হয়নি।
+              </p>
+            )}
+
             <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
               <button
                 type="button"

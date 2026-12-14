@@ -1,10 +1,19 @@
 import type { IntegrationEventKey, IntegrationProviderId } from '../types/xona';
 
+export type IntegrationCategory = 'website_cms' | 'api_webhook' | 'automation_crm';
+
 export interface IntegrationProviderMeta {
   id: IntegrationProviderId;
   name: string;
+  category: IntegrationCategory;
+  categoryLabel: string;
   tagline: string;
   description: string;
+  accentHex: string;
+  cardTintClass: string;
+  supportsEmbed: boolean;
+  embedWhereHint?: string;
+  setupSteps: string[];
   endpointLabel: string;
   endpointPlaceholder: string;
   storeDomainLabel?: string;
@@ -12,6 +21,16 @@ export interface IntegrationProviderMeta {
   defaultEvents: IntegrationEventKey[];
   docsHint: string;
 }
+
+export const INTEGRATION_CATEGORY_TABS: {
+  id: 'all' | IntegrationCategory;
+  label: string;
+}[] = [
+  { id: 'all', label: 'সব প্ল্যাটফর্ম' },
+  { id: 'website_cms', label: 'ওয়েবসাইট ও CMS' },
+  { id: 'api_webhook', label: 'API ও ওয়েববুক' },
+  { id: 'automation_crm', label: 'অটোমেশন ও CRM' },
+];
 
 export const INTEGRATION_EVENT_OPTIONS: {
   key: IntegrationEventKey;
@@ -30,7 +49,7 @@ export const INTEGRATION_EVENT_OPTIONS: {
   },
   {
     key: 'callback.created',
-    label: 'কলব্যাক টিকেট তৈরি হলে',
+    label: 'কলব্যাক রিকোয়েস্ট',
     description: 'নতুন কলব্যাক রিকোয়েস্ট যুক্ত হলে নোটিফাই করবে',
   },
   {
@@ -47,130 +66,198 @@ export const INTEGRATION_EVENT_OPTIONS: {
 
 export const INTEGRATION_PROVIDERS: IntegrationProviderMeta[] = [
   {
-    id: 'kenax',
-    name: 'KenaX',
-    tagline: 'ই-কমার্স ও অর্ডার অটোমেশন',
+    id: 'website',
+    name: 'যেকোনো ওয়েবসাইট',
+    category: 'website_cms',
+    categoryLabel: 'ইউনিভার্সাল এমবেড কোড',
+    tagline: 'এক লাইনের স্ক্রিপ্ট বসালেই যেকোনো ওয়েবসাইটে AI কল বাটন চালু',
     description:
-      'KenaX স্টোরের অর্ডার স্ট্যাটাস, কাস্টমার কল কনফার্মেশন এবং লাইভ স্টক সিঙ্ক করুন।',
-    endpointLabel: 'KenaX ওয়েববুক URL',
-    endpointPlaceholder: 'https://api.kenax.io/webhooks/xona-call',
-    storeDomainLabel: 'KenaX স্টোর ডোমেইন / আইডি (ঐচ্ছিক)',
-    storeDomainPlaceholder: 'myshop.kenax.io',
-    defaultEvents: ['order.confirmed', 'call.ended', 'callback.created'],
-    docsHint: 'Xona প্রতিটি রিকোয়েস্টে X-Xona-Signature হেডার পাঠাবে।',
-  },
-  {
-    id: 'payverify',
-    name: 'PayVerify',
-    tagline: 'পেমেন্ট যাচাই ও কল ফলো-আপ',
-    description:
-      'PayVerify পেমেন্ট কনফার্মেশন এবং ইনভয়েস ভেরিফিকেশন ইভেন্ট আপনার সার্ভারে সিঙ্ক রাখুন।',
-    endpointLabel: 'PayVerify কলব্যাক / সিঙ্ক URL',
-    endpointPlaceholder: 'https://api.yourshop.com.bd/payverify/xona-sync',
-    defaultEvents: ['order.confirmed', 'call.ended'],
-    docsHint: 'মিনিট রিচার্জের PayVerify গেটওয়ে আলাদাভাবে সক্রিয় আছে; এটি আপনার ব্যবসায়িক ওয়েববুক সিঙ্ক।',
+      'HTML, React, Next.js, Laravel, PHP বা যেকোনো কাস্টম ওয়েবসাইটের </body> ট্যাগের ঠিক আগে এমবেড কোডটি বসান। ভিজিটর ব্রাউজার থেকেই সরাসরি বাংলায় কথা বলতে পারবে।',
+    accentHex: '#0E6B5C',
+    cardTintClass:
+      'bg-gradient-to-br from-[#06231E]/[0.04] via-transparent to-[#E9A426]/[0.07] dark:from-[#0E6B5C]/24 dark:via-[#0A2E27]/65 dark:to-[#E9A426]/10',
+    supportsEmbed: true,
+    embedWhereHint: 'আপনার ওয়েবসাইটের index.html বা মূল লেআউটের </body>-এর ঠিক আগে পেস্ট করুন।',
+    setupSteps: [
+      'নিচের এক লাইনের এমবেড কোডটি কপি করুন।',
+      'আপনার ওয়েবসাইটের ফুটার বা </body> ট্যাগের ঠিক আগে পেস্ট করে সেভ করুন।',
+      'ঐচ্ছিকভাবে নিচে আপনার সার্ভারের ওয়েববুক URL যোগ করে সংযোগ টেস্ট করুন।',
+    ],
+    endpointLabel: 'ওয়েবসাইট ইভেন্ট কলব্যাক URL (ঐচ্ছিক)',
+    endpointPlaceholder: 'https://yourwebsite.com/api/xona-events',
+    storeDomainLabel: 'আপনার ওয়েবসাইট ডোমেইন',
+    storeDomainPlaceholder: 'https://yourwebsite.com',
+    defaultEvents: ['call.ended', 'call.missed', 'callback.created'],
+    docsHint: 'প্রতিটি রিকোয়েস্টে নিরাপদ X-Xona-Signature হেডার যুক্ত থাকবে।',
   },
   {
     id: 'wordpress',
-    name: 'WordPress / WooCommerce',
-    tagline: 'WooCommerce অর্ডার ও কাস্টমার সিঙ্ক',
+    name: 'WordPress',
+    category: 'website_cms',
+    categoryLabel: 'WordPress ও WooCommerce',
+    tagline: 'WPCode স্নিপেটে ভয়েস কল বাটন ও WooCommerce অর্ডার সিঙ্ক',
     description:
-      'WooCommerce REST এন্ডপয়েন্টে কল কনফার্মেশন, অর্ডার নোট এবং মিসড-কল ফলো-আপ পাঠান।',
-    endpointLabel: 'WooCommerce ওয়েববুক URL',
-    endpointPlaceholder: 'https://yourshop.com.bd/wp-json/xona/v1/events',
+      'WordPress সাইটে কোড ছাড়াই কল উইজেট যোগ করুন এবং WooCommerce REST API বা ওয়েববুকে অর্ডার কনফার্মেশন ও কল নোট পাঠান।',
+    accentHex: '#21759B',
+    cardTintClass:
+      'bg-gradient-to-br from-[#21759B]/[0.06] via-transparent to-transparent dark:from-[#21759B]/18 dark:via-[#0A2E27]/60 dark:to-transparent',
+    supportsEmbed: true,
+    embedWhereHint: 'WordPress ড্যাশবোর্ড → Code Snippets / WPCode → Footer সেকশনে পেস্ট করুন।',
+    setupSteps: [
+      'WordPress অ্যাডমিনে WPCode (বা থিমের footer.php) খুলুন।',
+      'নিচের এমবেড স্ক্রিপ্টটি Footer অংশে পেস্ট করে Activate করুন।',
+      'WooCommerce অর্ডার সিঙ্ক করতে নিচে আপনার /wp-json/ ওয়েববুক URL দিয়ে টেস্ট করুন।',
+    ],
+    endpointLabel: 'WordPress / WooCommerce ওয়েববুক URL',
+    endpointPlaceholder: 'https://yourshop.com/wp-json/xona/v1/events',
     storeDomainLabel: 'WordPress সাইট URL (ঐচ্ছিক)',
-    storeDomainPlaceholder: 'https://yourshop.com.bd',
+    storeDomainPlaceholder: 'https://yourshop.com',
     defaultEvents: ['order.confirmed', 'call.ended', 'call.missed'],
-    docsHint: 'WooCommerce REST API অথবা কাস্টম প্লাগইন হুকে JSON POST পাঠানো হবে।',
+    docsHint: 'WooCommerce REST এন্ডপয়েন্টে JSON POST ও সাইনিং হেডার পাঠানো হবে।',
   },
   {
     id: 'shopify',
     name: 'Shopify',
-    tagline: 'Shopify স্টোর ও অর্ডার ফলো-আপ',
+    category: 'website_cms',
+    categoryLabel: 'ই-কমার্স স্টোর',
+    tagline: 'theme.liquid-এ কল উইজেট ও Shopify Flow অর্ডার অটোমেশন',
     description:
-      'Shopify স্টোরের অর্ডার কনফার্মেশন কল, কাস্টমার ট্যাগ এবং কলব্যাক লগ সিঙ্ক করুন।',
-    endpointLabel: 'Shopify অ্যাপ / ফ্লো ওয়েববুক URL',
-    endpointPlaceholder: 'https://apps.yourshop.com.bd/shopify/xona-webhook',
+      'আপনার Shopify স্টোরে সরাসরি ভয়েস সাপোর্ট উইজেট বসান এবং Shopify Flow বা কাস্টম অ্যাপ এন্ডপয়েন্টে কল ও অর্ডার কনফার্মেশন সিঙ্ক করুন।',
+    accentHex: '#5E8E3E',
+    cardTintClass:
+      'bg-gradient-to-br from-[#5E8E3E]/[0.07] via-transparent to-transparent dark:from-[#5E8E3E]/18 dark:via-[#0A2E27]/60 dark:to-transparent',
+    supportsEmbed: true,
+    embedWhereHint: 'Shopify Admin → Online Store → Themes → Edit code → layout/theme.liquid-এ </body>-এর আগে বসান।',
+    setupSteps: [
+      'Shopify Admin থেকে Online Store → Themes → Edit code খুলুন।',
+      'layout/theme.liquid ফাইলে </body> ট্যাগের আগে এমবেড কোডটি পেস্ট করে সেভ করুন।',
+      'অর্ডার ট্যাগ বা ফলো-আপ সিঙ্কের জন্য Shopify Flow ওয়েববুক URL যুক্ত করে টেস্ট করুন।',
+    ],
+    endpointLabel: 'Shopify অ্যাপ / Flow ওয়েববুক URL',
+    endpointPlaceholder: 'https://apps.yourstore.com/shopify/xona-webhook',
     storeDomainLabel: 'Shopify স্টোর ডোমেইন',
     storeDomainPlaceholder: 'your-store.myshopify.com',
     defaultEvents: ['order.confirmed', 'call.ended', 'callback.created'],
-    docsHint: 'Shopify Flow বা কাস্টম অ্যাপ এন্ডপয়েন্ট দিয়ে সুরক্ষিত HTTPS সিঙ্ক চালু করুন।',
+    docsHint: 'Shopify Flow বা কাস্টম অ্যাপ এন্ডপয়েন্টে সুরক্ষিত HTTPS সিঙ্ক কাজ করবে।',
   },
   {
-    id: 'pathao',
-    name: 'Pathao Courier',
-    tagline: 'কনফার্মড অর্ডার সরাসরি পাঠাও পার্সেলে পাঠান',
+    id: 'wix',
+    name: 'Wix',
+    category: 'website_cms',
+    categoryLabel: 'ড্র্যাগ-অ্যান্ড-ড্রপ ওয়েবসাইট',
+    tagline: 'Wix Custom Code-এ ১ মিনিটে কল উইজেট ও Velo অটোমেশন',
     description:
-      'AI বা স্টাফ কলে অর্ডার কনফার্ম হলেই আপনার Pathao ব্রিজ / মিডলওয়্যার ওয়েববুকে ঠিকানা, ফোন ও ক্যাশ-অন-ডেলিভারি তথ্য পাঠান।',
-    endpointLabel: 'Pathao ওয়েববুক / ব্রিজ URL',
-    endpointPlaceholder: 'https://api.yourshop.com.bd/courier/pathao-booking',
-    storeDomainLabel: 'Pathao স্টোর আইডি (ঐচ্ছিক)',
-    storeDomainPlaceholder: 'store_12345',
-    defaultEvents: ['order.confirmed'],
-    docsHint: 'সরাসরি পার্সেল বুকিংয়ের জন্য আপনার Pathao Merchant API ব্রিজ URL দিন।',
+      'Wix সাইটের Settings → Custom Code থেকে কোড বসিয়ে সব পেজে ভয়েস কল বাটন চালু করুন এবং Wix Automations বা Velo HTTP ফাংশনে কল ইভেন্ট নিন।',
+    accentHex: '#1F2937',
+    cardTintClass:
+      'bg-gradient-to-br from-[#1F2937]/[0.05] via-transparent to-transparent dark:from-[#FAF6F0]/[0.07] dark:via-[#0A2E27]/60 dark:to-transparent',
+    supportsEmbed: true,
+    embedWhereHint: 'Wix Dashboard → Settings → Custom Code → Body - End অপশনে কোডটি যোগ করুন।',
+    setupSteps: [
+      'Wix Dashboard থেকে Settings → Custom Code সেকশনে যান।',
+      '“Add Custom Code” ক্লিক করে নিচের এমবেড কোডটি “Body - end” এবং “All pages”-এ সেভ করুন।',
+      'কল ডেটা নিতে চাইলে নিচে আপনার Wix Velo / Automations HTTPS URL দিয়ে টেস্ট করুন।',
+    ],
+    endpointLabel: 'Wix Velo / Automations ওয়েববুক URL',
+    endpointPlaceholder: 'https://yourwixsite.com/_functions/xonaWebhook',
+    storeDomainLabel: 'Wix সাইট URL (ঐচ্ছিক)',
+    storeDomainPlaceholder: 'https://yourwixsite.com',
+    defaultEvents: ['call.ended', 'callback.created', 'order.confirmed'],
+    docsHint: 'Wix Automations Webhook Trigger অথবা Velo http-functions.js-এর সাথে সম্পূর্ণ সামঞ্জস্যপূর্ণ।',
   },
   {
-    id: 'steadfast',
-    name: 'Steadfast Courier',
-    tagline: 'অর্ডার কনফার্ম হলেই স্টেডফাস্ট এন্ট্রি',
+    id: 'custom_api',
+    name: 'Custom Website / API',
+    category: 'api_webhook',
+    categoryLabel: 'ডেভেলপার REST API',
+    tagline: 'নিজস্ব ব্যাকএন্ড, মোবাইল অ্যাপ বা ERP-এর সাথে সরাসরি API সংযোগ',
     description:
-      'Steadfast Courier পার্সেল এন্ট্রি এবং ডেলিভারি ট্র্যাকিং আপডেট সিঙ্ক করতে আপনার HTTPS ব্রিজ এন্ডপয়েন্ট সংযুক্ত করুন।',
-    endpointLabel: 'Steadfast ব্রিজ / ওয়েববুক URL',
-    endpointPlaceholder: 'https://api.yourshop.com.bd/courier/steadfast-entry',
-    storeDomainLabel: 'Steadfast মার্চেন্ট কোড (ঐচ্ছিক)',
-    storeDomainPlaceholder: 'SF-BD-001',
-    defaultEvents: ['order.confirmed'],
-    docsHint: 'কনফার্ম হওয়া অর্ডারের JSON পেলোড নিরাপদ সাইনিং হেডারসহ পাঠানো হবে।',
-  },
-  {
-    id: 'whatsapp',
-    name: 'WhatsApp Business',
-    tagline: 'মিসড কল ও অর্ডারে তাৎক্ষণিক WhatsApp মেসেজ',
-    description:
-      'WhatsApp Cloud API বা আপনার মেসেজিং গেটওয়ে এন্ডপয়েন্টের মাধ্যমে মিসড কল ফলো-আপ, লোকেশন ও অর্ডার কনফার্মেশন মেসেজ পাঠান।',
-    endpointLabel: 'WhatsApp গেটওয়ে / ক্লাউড ব্রিজ URL',
-    endpointPlaceholder: 'https://api.yourshop.com.bd/whatsapp/send-template',
-    storeDomainLabel: 'WhatsApp বিজনেস নম্বর (ঐচ্ছিক)',
-    storeDomainPlaceholder: '+8801XXXXXXXXX',
-    defaultEvents: ['call.missed', 'order.confirmed', 'callback.created'],
-    docsHint: 'আপনার WhatsApp Cloud API ব্রিজ বা n8n/Make এন্ডপয়েন্ট যুক্ত করে টেস্ট পিং করুন।',
-  },
-  {
-    id: 'sms',
-    name: 'বাল্ক SMS গেটওয়ে (BD)',
-    tagline: 'SSL Wireless / BulkSMSBD / কাস্টম SMS',
-    description:
-      'মিসড কল, কলব্যাক টিকেট বা অর্ডার নিশ্চিত হলেই বাংলা/ইংরেজি SMS পাঠাতে আপনার SMS গেটওয়ে ব্রিজ URL যুক্ত করুন।',
-    endpointLabel: 'SMS গেটওয়ে ওয়েববুক URL',
-    endpointPlaceholder: 'https://api.yourshop.com.bd/sms/dispatch',
-    storeDomainLabel: 'Sender ID / মাস্কিং নাম (ঐচ্ছিক)',
-    storeDomainPlaceholder: 'YOURSHOP',
-    defaultEvents: ['call.missed', 'order.confirmed'],
-    docsHint: 'সকল রিকোয়েস্টে কাস্টমার ফোন, ইভেন্ট ও কল সারাংশ JSON আকারে পাঠানো হবে।',
-  },
-  {
-    id: 'google_sheets',
-    name: 'Google Sheets',
-    tagline: 'প্রতিটি কল, লিড ও অর্ডার স্বয়ংক্রিয়ভাবে শিটে সেভ',
-    description:
-      'Google Apps Script Web App URL যুক্ত করে প্রতিটি কল সারাংশ, কলব্যাক ও কনফার্মড অর্ডার সরাসরি আপনার Google Sheet-এ সারি হিসেবে জমা রাখুন।',
-    endpointLabel: 'Google Apps Script Web App URL',
-    endpointPlaceholder: 'https://script.google.com/macros/s/AKfycb.../exec',
-    storeDomainLabel: 'শিট ট্যাবের নাম (ঐচ্ছিক)',
-    storeDomainPlaceholder: 'Xona_Calls_Log',
-    defaultEvents: ['call.ended', 'order.confirmed', 'callback.created'],
-    docsHint: 'Google Sheet → Extensions → Apps Script থেকে Deploy as Web App (Anyone) করে HTTPS URL বসান।',
+      'আপনার নিজস্ব সার্ভার (Node.js, Python, Laravel, Go) থেকে Bearer API কী ব্যবহার করে কল লগ, কাস্টমার ডেটা ও ইভেন্ট সিঙ্ক করুন।',
+    accentHex: '#0E6B5C',
+    cardTintClass:
+      'bg-gradient-to-br from-[#0E6B5C]/[0.07] via-transparent to-transparent dark:from-[#0E6B5C]/22 dark:via-[#0A2E27]/60 dark:to-transparent',
+    supportsEmbed: false,
+    setupSteps: [
+      '“API কী ভল্ট” ট্যাব থেকে আপনার ব্যাকএন্ডের জন্য একটি সুরক্ষিত API কী তৈরি করুন।',
+      'নিচে আপনার সার্ভারের HTTPS কলব্যাক URL ও প্রয়োজনীয় ইভেন্টগুলো নির্বাচন করুন।',
+      'সংরক্ষণ করে “টেস্ট পিং” বাটনে ক্লিক করে HTTP 200 সাড়া নিশ্চিত করুন।',
+    ],
+    endpointLabel: 'আপনার সার্ভার REST API URL',
+    endpointPlaceholder: 'https://api.yourwebsite.com/v1/xona/events',
+    storeDomainLabel: 'অ্যাপ / সার্ভার ডোমেইন (ঐচ্ছিক)',
+    storeDomainPlaceholder: 'api.yourwebsite.com',
+    defaultEvents: ['call.ended', 'call.missed', 'order.confirmed', 'campaign.completed'],
+    docsHint: 'Authorization: Bearer <API_KEY> এবং X-Xona-Signature হেডার ব্যবহার করুন।',
   },
   {
     id: 'webhook',
-    name: 'কাস্টম Webhook',
-    tagline: 'যেকোনো ERP, CRM বা নিজস্ব সার্ভার',
+    name: 'Webhook',
+    category: 'api_webhook',
+    categoryLabel: 'রিয়েল-টাইম HTTP পুশ',
+    tagline: 'প্রতিটি কল ও ইভেন্টে তাৎক্ষণিক স্বাক্ষরিত JSON POST',
     description:
-      'আপনার নিজস্ব ব্যাকএন্ড, Zapier, Make বা n8n এন্ডপয়েন্টে রিয়েল-টাইম কল ইভেন্ট পাঠান।',
-    endpointLabel: 'কাস্টম HTTPS এন্ডপয়েন্ট URL',
-    endpointPlaceholder: 'https://api.yourbusiness.com.bd/xona/webhook',
-    defaultEvents: ['call.ended', 'call.missed', 'callback.created', 'campaign.completed'],
-    docsHint: 'কেবল HTTPS এন্ডপয়েন্ট অনুমোদিত; রিকোয়েস্টে সাইনিং সিক্রেট হেডার যুক্ত থাকবে।',
+      'যেকোনো HTTPS এন্ডপয়েন্টে কল শেষ হওয়া, মিসড কল, কলব্যাক ও অর্ডার কনফার্মেশনের লাইভ JSON পেলোড পাঠান HMAC সাইনিং সিক্রেটসহ।',
+    accentHex: '#C4820C',
+    cardTintClass:
+      'bg-gradient-to-br from-[#E9A426]/[0.08] via-transparent to-transparent dark:from-[#E9A426]/14 dark:via-[#0A2E27]/60 dark:to-transparent',
+    supportsEmbed: false,
+    setupSteps: [
+      'আপনার সার্ভারে একটি HTTPS POST রিসিভার এন্ডপয়েন্ট প্রস্তুত রাখুন।',
+      'নিচে URL বসিয়ে যে ইভেন্টগুলো পেতে চান তা টিক দিন এবং সেভ করুন।',
+      'এককালীন সাইনিং সিক্রেট কপি করে সার্ভারে X-Xona-Signature যাচাই চালু করুন।',
+    ],
+    endpointLabel: 'HTTPS ওয়েববুক এন্ডপয়েন্ট URL',
+    endpointPlaceholder: 'https://hooks.yourcompany.com/xona-events',
+    defaultEvents: ['call.ended', 'call.missed', 'callback.created', 'order.confirmed'],
+    docsHint: 'কেবল পাবলিক HTTPS URL অনুমোদিত; প্রতিটি ডেলিভারি ওয়েববুক লগে সংরক্ষিত হয়।',
+  },
+  {
+    id: 'zapier',
+    name: 'Zapier / Make',
+    category: 'automation_crm',
+    categoryLabel: 'নো-কোড অটোমেশন',
+    tagline: 'Zapier, Make.com ও n8n-এ Google Sheets, Slack, Email অটোমেশন',
+    description:
+      'কোনো কোড না লিখেই Zapier Catch Hook বা Make Custom Webhook যুক্ত করুন এবং প্রতিটি কল শেষে স্বয়ংক্রিয়ভাবে Google Sheets, Slack, Notion বা ইমেইলে তথ্য পাঠান।',
+    accentHex: '#FF4F00',
+    cardTintClass:
+      'bg-gradient-to-br from-[#FF4F00]/[0.06] via-transparent to-transparent dark:from-[#FF4F00]/16 dark:via-[#0A2E27]/60 dark:to-transparent',
+    supportsEmbed: false,
+    setupSteps: [
+      'Zapier-এ “Webhooks by Zapier → Catch Hook” (অথবা Make-এ Custom Webhook) তৈরি করুন।',
+      'তৈরি হওয়া https://hooks.zapier.com/... বা https://hook.eu2.make.com/... URL এখানে পেস্ট করুন।',
+      'সেভ করে “টেস্ট পিং” পাঠালে Zapier/Make স্বয়ংক্রিয়ভাবে সব JSON ফিল্ড চিনে নেবে।',
+    ],
+    endpointLabel: 'Zapier / Make Webhook URL',
+    endpointPlaceholder: 'https://hooks.zapier.com/hooks/catch/123456/abcdef/',
+    storeDomainLabel: 'ওয়ার্কফ্লো / Zap নাম (ঐচ্ছিক)',
+    storeDomainPlaceholder: 'New Call → Google Sheet & Slack',
+    defaultEvents: ['call.ended', 'call.missed', 'callback.created'],
+    docsHint: 'Zapier, Make.com, Pabbly Connect এবং n8n — সব নো-কোড টুলের সাথেই কাজ করে।',
+  },
+  {
+    id: 'crm',
+    name: 'CRM',
+    category: 'automation_crm',
+    categoryLabel: 'কাস্টমার ও লিড সিঙ্ক',
+    tagline: 'HubSpot, Zoho, Pipedrive বা নিজস্ব CRM-এ কাস্টমার ও কল নোট',
+    description:
+      'প্রতিটি ভয়েস কলের কাস্টমার নাম, ফোন, কল সারাংশ ও ফলো-আপ টাস্ক স্বয়ংক্রিয়ভাবে আপনার ব্যবসার CRM পাইপলাইনে যুক্ত রাখুন।',
+    accentHex: '#4F46E5',
+    cardTintClass:
+      'bg-gradient-to-br from-[#4F46E5]/[0.06] via-transparent to-transparent dark:from-[#4F46E5]/18 dark:via-[#0A2E27]/60 dark:to-transparent',
+    supportsEmbed: false,
+    setupSteps: [
+      'আপনার CRM (HubSpot, Zoho CRM, Pipedrive বা কাস্টম CRM)-এ ইনকামিং ওয়েববুক বা ব্রিজ URL তৈরি করুন।',
+      'নিচে সেই HTTPS URL এবং চাইলে CRM প্ল্যাটফর্মের নাম লিখে সেভ করুন।',
+      '“টেস্ট পিং” পাঠিয়ে CRM-এ টেস্ট কন্টাক্ট ও কল সারাংশ ঠিকমতো আসছে কিনা যাচাই করুন।',
+    ],
+    endpointLabel: 'CRM ইনকামিং ওয়েববুক / সিঙ্ক URL',
+    endpointPlaceholder: 'https://api.yourcrm.com/webhooks/xona-leads',
+    storeDomainLabel: 'CRM প্ল্যাটফর্ম / ওয়ার্কস্পেস (ঐচ্ছিক)',
+    storeDomainPlaceholder: 'HubSpot / Zoho / Pipedrive',
+    defaultEvents: ['call.ended', 'callback.created', 'order.confirmed'],
+    docsHint: 'কাস্টমারের নাম, ফোন, কল সারাংশ ও সময়কাল স্ট্রাকচার্ড JSON আকারে পাঠানো হয়।',
   },
 ];
 
@@ -192,7 +279,6 @@ function isPrivateOrBlockedHost(hostname: string): boolean {
     return true;
   }
 
-  // Block IPv6 link-local / unique-local literals
   if (host.includes(':')) {
     if (host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) {
       return true;
@@ -209,10 +295,10 @@ function isPrivateOrBlockedHost(hostname: string): boolean {
       return true;
     }
     if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true; // Cloud metadata / link-local
-    if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
-    if (a === 192 && b === 168) return true; // RFC1918
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
   }
 
   return false;
@@ -220,7 +306,6 @@ function isPrivateOrBlockedHost(hostname: string): boolean {
 
 /**
  * Strict SSRF-safe HTTPS validator for merchant webhooks and live-data endpoints.
- * Rejects non-HTTPS schemes, embedded credentials, localhost, RFC1918, and cloud metadata IPs.
  */
 export function isSafeIntegrationHttpsUrl(rawUrl?: string | null): boolean {
   if (!rawUrl || typeof rawUrl !== 'string') return false;
@@ -277,7 +362,6 @@ export async function hashIntegrationSecret(rawSecret: string): Promise<string> 
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
   }
-  // Fallback deterministic non-plaintext fingerprint (should not be hit in modern browser/Node 20+)
   let h1 = 0xdeadbeef;
   let h2 = 0x41c6ce57;
   for (let i = 0; i < normalized.length; i++) {
@@ -331,10 +415,10 @@ export function buildWebhookTestPayload(params: {
   };
 }
 
-export function getProviderLabel(providerId: IntegrationProviderId | 'general'): string {
+export function getProviderLabel(providerId: IntegrationProviderId | 'general' | string): string {
   if (providerId === 'general') return 'সকল API (সাধারণ)';
   const found = INTEGRATION_PROVIDERS.find((p) => p.id === providerId);
-  return found ? found.name : providerId;
+  return found ? found.name : 'কাস্টম ইন্টিগ্রেশন';
 }
 
 export function getEventLabel(event: IntegrationEventKey | 'test.ping'): string {

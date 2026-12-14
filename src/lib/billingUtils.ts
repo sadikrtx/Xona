@@ -822,7 +822,7 @@ export function getOrderStatusMeta(status: BillingOrderStatus): {
 } {
   switch (status) {
     case 'paid':
-      return { label: 'পরিশোধিত (PayVerify)', tone: 'emerald', isCredited: true };
+      return { label: 'পরিশোধিত (অনলাইন)', tone: 'emerald', isCredited: true };
     case 'manual-approved':
       return { label: 'ম্যানুয়াল অনুমোদিত', tone: 'emerald', isCredited: true };
     case 'pending':
@@ -1007,7 +1007,7 @@ export function buildUsageLedgerEntries(
       subtitle:
         ord.status === 'manual-approved'
           ? 'ম্যানুয়াল অনুমোদিত ক্রেডিট'
-          : 'PayVerify স্বয়ংক্রিয় ক্রেডিট',
+          : 'অনলাইন স্বয়ংক্রিয় ক্রেডিট',
       reference: ord.orderId,
       timestampMs: tsMs,
       timestampRaw: tsRaw,
@@ -1151,7 +1151,7 @@ export function downloadOrderInvoiceHtml(
       <tr><td>মূল মিনিট</td><td>${escapeInvoiceHtml(formatBnNumber(order.planSnapshot.minutes))} মিনিট</td></tr>
       ${order.planSnapshot.bonusMinutes > 0 ? `<tr><td>বোনাস মিনিট</td><td>+${escapeInvoiceHtml(formatBnNumber(order.planSnapshot.bonusMinutes))} মিনিট</td></tr>` : ''}
       <tr><td>মোট ক্রেডিট মিনিট</td><td>${escapeInvoiceHtml(formatBnNumber(totalMinutes))} মিনিট (${escapeInvoiceHtml(formatBnPerMinuteRate(perMin))})</td></tr>
-      ${order.paymentRef ? `<tr><td>PayVerify রেফারেন্স</td><td style="font-family:monospace">${escapeInvoiceHtml(order.paymentRef)}</td></tr>` : ''}
+      ${order.paymentRef ? `<tr><td>পেমেন্ট রেফারেন্স</td><td style="font-family:monospace">${escapeInvoiceHtml(order.paymentRef)}</td></tr>` : ''}
       ${order.tenantTrxNote ? `<tr><td>TrxID নোট</td><td style="font-family:monospace">${escapeInvoiceHtml(order.tenantTrxNote)}</td></tr>` : ''}
       <tr class="total"><td>পরিশোধিত মূল্য</td><td>${escapeInvoiceHtml(formatBnBdt(order.amountBdt))}</td></tr>
     </table>

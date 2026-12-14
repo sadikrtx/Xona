@@ -144,12 +144,51 @@ export function BrainWorkerCard() {
           typeof payload.version === 'string' && payload.version.trim()
             ? ` (v${payload.version.trim()})`
             : '';
-        setHealthResult({
-          state: 'ok',
-          message: `সংযোগ ঠিক আছে — Brain Worker সচল আছে${version}`,
-          rawDetail,
-          timeLabel,
-        });
+
+        // Probe POST /v1/session with a non-existent key to verify Firestore Admin access
+        // without minting a Gemini token or consuming any tenant minutes.
+        let sessionDetail = '';
+        let sessionCrash = false;
+        try {
+          const probeRes = await fetch(`${targetBase}/v1/session`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ widgetKey: '__xona_health_probe__' }),
+            signal: controller.signal,
+          });
+          const probeText = await probeRes.text();
+          let probePayload: Record<string, unknown> | null = null;
+          try {
+            probePayload = probeText ? (JSON.parse(probeText) as Record<string, unknown>) : null;
+          } catch {
+            probePayload = null;
+          }
+          const probeCode =
+            typeof probePayload?.code === 'string' ? probePayload.code : '';
+          sessionDetail = ` · /v1/session HTTP ${probeRes.status}${probeCode ? ` (${probeCode})` : ''}`;
+          if (probeRes.status >= 500 || probeCode === 'server_error') {
+            sessionCrash = true;
+          }
+        } catch (probeErr) {
+          sessionCrash = true;
+          sessionDetail = ` · /v1/session প্রোব ব্যর্থ (${probeErr instanceof Error ? probeErr.message : 'network'})`;
+        }
+
+        if (sessionCrash) {
+          setHealthResult({
+            state: 'error',
+            message: `Worker /health সচল${version}, কিন্তু /v1/session HTTP 500 ত্রুটি দিচ্ছে — Cloudflare Worker-এ xonacall প্রোজেক্টের Firebase Service Account সিক্রেট ও GEMINI_API_KEY আপডেট করে পুনরায় ডিপ্লয় করুন।`,
+            rawDetail: `${rawDetail}${sessionDetail}`,
+            timeLabel,
+          });
+        } else {
+          setHealthResult({
+            state: 'ok',
+            message: `সংযোগ ঠিক আছে — Brain Worker ও Firestore সেশন প্রোব সচল${version}`,
+            rawDetail: `${rawDetail}${sessionDetail}`,
+            timeLabel,
+          });
+        }
       } else if (res.ok && payload && payload.ok === false) {
         const detail =
           typeof payload.message === 'string' && payload.message.trim()

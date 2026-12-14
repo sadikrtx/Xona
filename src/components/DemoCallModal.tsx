@@ -197,50 +197,63 @@ export function DemoCallModal({ open, onClose }: DemoCallModalProps) {
 
   const visitorQuotaExceeded = visitorCallsToday >= maxCallsPerVisitor;
 
-  const handleConfirmConsentAndProceed = useCallback(async () => {
+  const handleConfirmConsentAndProceed = useCallback(() => {
     if (!privacyChecked || !widgetConfig || visitorQuotaExceeded) return;
     setStartingSession(true);
     try {
-      const visitorId = getOrCreateVisitorId();
-      const sessionId = createDemoSessionId();
-      const origin = typeof window !== 'undefined' ? window.location.origin.slice(0, 200) : '';
-      activeDemoSessionIdRef.current = sessionId;
-
-      try {
-        window.localStorage.setItem(DEMO_LAST_SESSION_STORAGE_KEY, sessionId);
-      } catch {
-        // Ignore storage error
-      }
-
-      const nextCount = incrementVisitorDailyCallCount(todayKey);
-      setVisitorCallsToday(nextCount);
-
-      // Record anonymous demo session start (zero PII)
-      try {
-        await setDoc(doc(db, 'demoSessions', sessionId), {
-          sessionId,
-          visitorId,
-          widgetKey: widgetConfig.widgetKey,
-          tenantId: DEMO_TENANT_ID,
-          origin,
-          status: 'started',
-          durationSeconds: 0,
-          minutesUsed: 0,
-          endedByCap: false,
-          privacyAccepted: true,
-          dateKey: todayKey,
-          convertedToSignup: false,
-          createdAt: serverTimestamp(),
-        });
-      } catch (err) {
-        console.warn('Demo session start log skipped:', err);
-      }
-
+      // Do NOT consume visitor daily quota or create a demo session yet —
+      // only count once the call actually connects (onCallConnected).
+      activeDemoSessionIdRef.current = null;
+      usageRecordedForSessionRef.current = null;
+      setCallFinishedBanner(null);
       setConsentConfirmed(true);
     } finally {
       setStartingSession(false);
     }
-  }, [privacyChecked, widgetConfig, visitorQuotaExceeded, todayKey]);
+  }, [privacyChecked, widgetConfig, visitorQuotaExceeded]);
+
+  const handleDemoCallConnected = useCallback(async () => {
+    if (!widgetConfig) return;
+    const visitorId = getOrCreateVisitorId();
+    const sessionId = createDemoSessionId();
+    const origin = typeof window !== 'undefined' ? window.location.origin.slice(0, 200) : '';
+    const resolvedDemoTenantId =
+      widgetConfig.tenantId?.trim() || launchSettings.demoTenantId?.trim() || DEMO_TENANT_ID;
+
+    activeDemoSessionIdRef.current = sessionId;
+    usageRecordedForSessionRef.current = null;
+
+    try {
+      window.localStorage.setItem(DEMO_LAST_SESSION_STORAGE_KEY, sessionId);
+    } catch {
+      // Ignore storage error
+    }
+
+    // Only count daily demo quota once the call actually connects
+    const nextCount = incrementVisitorDailyCallCount(todayKey);
+    setVisitorCallsToday(nextCount);
+
+    // Record anonymous connected demo session (zero PII)
+    try {
+      await setDoc(doc(db, 'demoSessions', sessionId), {
+        sessionId,
+        visitorId,
+        widgetKey: widgetConfig.widgetKey,
+        tenantId: resolvedDemoTenantId,
+        origin,
+        status: 'started',
+        durationSeconds: 0,
+        minutesUsed: 0,
+        endedByCap: false,
+        privacyAccepted: true,
+        dateKey: todayKey,
+        convertedToSignup: false,
+        createdAt: serverTimestamp(),
+      });
+    } catch (err) {
+      console.warn('Demo session start log skipped:', err);
+    }
+  }, [widgetConfig, launchSettings.demoTenantId, todayKey]);
 
   const handleDemoCallEnded = useCallback(
     async (summary: { durationSeconds: number }) => {
@@ -364,6 +377,9 @@ export function DemoCallModal({ open, onClose }: DemoCallModalProps) {
               }
               rateLimitPerMinute={widgetConfig.widgetRateLimitPerMinute ?? 3}
               fullScreen={false}
+              onCallConnected={() => {
+                void handleDemoCallConnected();
+              }}
               onCallEnded={(summary) => {
                 void handleDemoCallEnded(summary);
               }}
@@ -460,7 +476,7 @@ export function DemoCallModal({ open, onClose }: DemoCallModalProps) {
               <button
                 type="button"
                 disabled={!privacyChecked || startingSession}
-                onClick={() => void handleConfirmConsentAndProceed()}
+                onClick={handleConfirmConsentAndProceed}
                 className="xona-btn-primary flex-1 py-3 text-sm disabled:opacity-45 cursor-pointer"
               >
                 {startingSession ? (

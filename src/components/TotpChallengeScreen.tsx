@@ -67,32 +67,58 @@ export function TotpChallengeScreen({
       }`}
     >
       <div className="mb-6">
-        <BrandWordmark className="text-2xl" />
+        <BrandWordmark className="text-2xl" forceLightOnDark={darkSurface} />
       </div>
 
-      <section className="xona-glass w-full max-w-md p-5 sm:p-8 space-y-5">
+      <section
+        className={`w-full max-w-md rounded-[24px] p-5 sm:p-8 space-y-5 backdrop-blur-xl ${
+          darkSurface
+            ? 'border border-[#FAF6F0]/14 bg-[#0A2E27]/88 text-[#FAF6F0] shadow-[0_28px_64px_-20px_rgba(0,0,0,0.65)]'
+            : 'xona-glass'
+        }`}
+      >
         <div className="flex items-center gap-3">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#0E6B5C]/15 text-[#0E6B5C] dark:bg-[#E9A426]/16 dark:text-[#E9A426]">
+          <div
+            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${
+              darkSurface
+                ? 'bg-[#E9A426]/16 text-[#E9A426]'
+                : 'bg-[#0E6B5C]/15 text-[#0E6B5C] dark:bg-[#E9A426]/16 dark:text-[#E9A426]'
+            }`}
+          >
             <ShieldCheck className="h-5 w-5" strokeWidth={2} />
           </div>
           <div className="min-w-0">
-            <p className="text-[11px] font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+            <p
+              className={`text-[11px] font-semibold ${
+                darkSurface ? 'text-[#E9A426]' : 'text-[#0E6B5C] dark:text-[#E9A426]'
+              }`}
+            >
               {siteName} নিরাপত্তা
             </p>
-            <h1 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+            <h1
+              className={`font-serif-bn text-xl font-bold ${
+                darkSurface ? 'text-[#FAF6F0]' : 'text-[#06231E] dark:text-[#FAF6F0]'
+              }`}
+            >
               {portalLabel}
             </h1>
           </div>
         </div>
 
-        <p className="text-xs sm:text-sm text-[#42665E] dark:text-[#B9CFC9] leading-relaxed break-words">
+        <p
+          className={`text-xs sm:text-sm leading-relaxed break-words ${
+            darkSurface ? 'text-[#B9CFC9]' : 'text-[#42665E] dark:text-[#B9CFC9]'
+          }`}
+        >
           {activeUser?.email ? `${activeUser.email} অ্যাকাউন্টের জন্য` : 'আপনার অ্যাকাউন্টে'} Authenticator অ্যাপের ৬ সংখ্যার কোড অথবা একবার ব্যবহারযোগ্য ব্যাকআপ কোড দিন।
         </p>
 
         {error && (
           <div
             role="alert"
-            className="rounded-2xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-4 py-3 text-xs sm:text-sm text-[#B53714] dark:text-[#FFB09A]"
+            className={`rounded-2xl border border-[#E4572E]/45 bg-[#E4572E]/12 px-4 py-3 text-xs sm:text-sm ${
+              darkSurface ? 'text-[#FFB09A]' : 'text-[#B53714] dark:text-[#FFB09A]'
+            }`}
           >
             {error}
           </div>
@@ -102,7 +128,9 @@ export function TotpChallengeScreen({
           <div>
             <label
               htmlFor="totp-challenge-input"
-              className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+              className={`block text-xs font-semibold mb-1.5 ${
+                darkSurface ? 'text-[#FAF6F0]' : 'text-[#274640] dark:text-[#FAF6F0]'
+              }`}
             >
               যাচাই কোড (৬ সংখ্যা বা XXXX-XXXX ব্যাকআপ কোড)
             </label>
@@ -115,7 +143,11 @@ export function TotpChallengeScreen({
               value={code}
               onChange={(e) => setCode(e.target.value)}
               placeholder="123456"
-              className="xona-input font-mono text-center tracking-widest text-base"
+              className={
+                darkSurface
+                  ? 'w-full min-h-[48px] rounded-2xl border border-[#FAF6F0]/18 bg-[#06231E]/85 px-4 py-3 font-mono text-center tracking-widest text-base text-[#FAF6F0] placeholder:text-[#B9CFC9]/45 focus:outline-none focus:border-[#E9A426] focus:ring-2 focus:ring-[#E9A426]/25'
+                  : 'xona-input font-mono text-center tracking-widest text-base'
+              }
             />
           </div>
 

@@ -329,16 +329,6 @@ export function DemoCallModal({ open, onClose }: DemoCallModalProps) {
     [capMinutes, todayKey],
   );
 
-  if (!open) return null;
-
-  const canRunRealDemo = Boolean(
-    settingsLoaded &&
-      demoAvailability.available &&
-      VALID_KEY_PATTERN.test(demoWidgetKey) &&
-      widgetConfig &&
-      !visitorQuotaExceeded,
-  );
-
   const demoSalesConfig = useMemo<DemoSalesStageConfig>(() => {
     const sellablePlans = getSellableDemoPlans(activePlans);
     return {
@@ -348,6 +338,16 @@ export function DemoCallModal({ open, onClose }: DemoCallModalProps) {
       greetingInstruction: buildDemoSalesGreetingInstruction(sellablePlans, siteName),
     };
   }, [activePlans, launchSettings.demoTenantId, siteName]);
+
+  if (!open) return null;
+
+  const canRunRealDemo = Boolean(
+    settingsLoaded &&
+      demoAvailability.available &&
+      VALID_KEY_PATTERN.test(demoWidgetKey) &&
+      widgetConfig &&
+      !visitorQuotaExceeded,
+  );
 
   const remainingVisitorCalls = Math.max(0, maxCallsPerVisitor - visitorCallsToday);
 

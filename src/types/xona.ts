@@ -328,6 +328,7 @@ export interface XadikSupportAdminSettings {
   supportTenantId: string;
   supportWidgetKey: string;
   supportCallCapMinutes: number;
+  environment?: 'test' | 'production';
   updatedAt?: Timestamp | null;
   updatedByEmail?: string | null;
 }
@@ -987,6 +988,17 @@ export interface PaymentSettings {
   payBaseUrl: string;
   payWebUrl: string;
   supportWhatsApp?: string;
+  environment?: 'test' | 'production';
+  updatedAt?: Timestamp | null;
+}
+
+/** Private Super Admin PayVerify store credentials (settings/paymentSecrets — NEVER readable by merchants) */
+export interface PayVerifyConnectionSecrets {
+  environment: 'test' | 'production';
+  storeId: string;
+  storeKey: string;
+  webhookSecret: string;
+  updatedByEmail?: string | null;
   updatedAt?: Timestamp | null;
 }
 

@@ -79,6 +79,7 @@ import {
   DEMO_TENANT_ID,
   downloadCsvFile,
   logAdminAudit,
+  seedTestEnvironmentDemoTenants,
 } from '../lib/adminOpsUtils';
 import {
   DEFAULT_PAYVERIFY_BASE_URL,
@@ -90,7 +91,13 @@ import {
   getOrderStatusMeta,
   manualAdjustTenantMinutesTx,
 } from '../lib/billingUtils';
-import { evaluatePublicDemoAvailability } from '../lib/launchDefaults';
+import {
+  ACTIVE_FIREBASE_PROJECT_ID,
+  DEFAULT_WORKER_URL_FOR_ENV,
+  IS_PRODUCTION,
+  IS_TEST,
+} from '../lib/environment';
+import { DEFAULT_LAUNCH_SETTINGS, evaluatePublicDemoAvailability } from '../lib/launchDefaults';
 import { DEFAULT_TRIAL_MINUTES } from '../lib/securityUtils';
 import {
   answerIncomingCallTx,
@@ -339,21 +346,22 @@ export function AdminPanel() {
 
   const bootstrappedProjectRef = useRef(false);
 
-  // One-time non-destructive bootstrap for fresh xonacall project when Super Admin first signs in.
-  // Never overwrites existing saved siteName, workerUrl, trialMinutes, PayVerify state, or plans.
+  // One-time non-destructive bootstrap for fresh project when Super Admin first signs in.
+  // Production keeps real merchants, packages, and saved settings completely untouched.
+  // TEST never copies production Worker/PayVerify defaults and seeds only test/demo tenants when empty.
   useEffect(() => {
     if (!authReady || !user || !isSuperAdmin || bootstrappedProjectRef.current) return;
     bootstrappedProjectRef.current = true;
 
     void (async () => {
       try {
-        // 1. Ensure settings/site has siteName='Xona', workerUrl, and trialMinutes=5 if missing
+        // 1. Ensure settings/site exists with env-safe defaults (TEST never defaults to prod Worker URL)
         const siteRef = doc(db, 'settings', 'site');
         const siteSnap = await getDoc(siteRef);
         if (!siteSnap.exists()) {
           await setDoc(siteRef, {
             siteName: 'Xona',
-            workerUrl: 'https://xona.muktasadik8.workers.dev',
+            workerUrl: DEFAULT_WORKER_URL_FOR_ENV,
             trialMinutes: DEFAULT_TRIAL_MINUTES,
             updatedAt: serverTimestamp(),
           });
@@ -364,7 +372,7 @@ export function AdminPanel() {
             patch.siteName = 'Xona';
           }
           if (typeof siteData.workerUrl !== 'string') {
-            patch.workerUrl = 'https://xona.muktasadik8.workers.dev';
+            patch.workerUrl = DEFAULT_WORKER_URL_FOR_ENV;
           }
           if (typeof siteData.trialMinutes !== 'number') {
             patch.trialMinutes = DEFAULT_TRIAL_MINUTES;
@@ -375,16 +383,20 @@ export function AdminPanel() {
           }
         }
 
-        // 2. Ensure settings/payment exists with PayVerify ON & existing URLs (never clobbers existing doc)
-        const paymentRef = doc(db, 'settings', 'payment');
-        const paymentSnap = await getDoc(paymentRef);
-        if (!paymentSnap.exists()) {
-          await setDoc(paymentRef, {
-            payVerifyEnabled: true,
-            payBaseUrl: DEFAULT_PAYVERIFY_BASE_URL,
-            payWebUrl: DEFAULT_PAYVERIFY_WEB_URL,
-            updatedAt: serverTimestamp(),
-          });
+        // 2. On PRODUCTION only, ensure settings/payment exists (never clobbers existing doc).
+        // On TEST, keep PayVerify OFF until Super Admin explicitly saves the TEST PayVerify store.
+        if (IS_PRODUCTION) {
+          const paymentRef = doc(db, 'settings', 'payment');
+          const paymentSnap = await getDoc(paymentRef);
+          if (!paymentSnap.exists()) {
+            await setDoc(paymentRef, {
+              payVerifyEnabled: true,
+              payBaseUrl: DEFAULT_PAYVERIFY_BASE_URL,
+              payWebUrl: DEFAULT_PAYVERIFY_WEB_URL,
+              environment: 'production',
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
 
         // 3. Silently seed the 3 canonical active plans ONLY if the collection is completely empty
@@ -392,8 +404,21 @@ export function AdminPanel() {
         if (plansSnap.empty) {
           await executePlanDedupeAndCanonicalSync(db, []);
         }
+
+        // 4. On TEST only: seed ONLY the isolated test/demo tenants if TEST DB has no tenants yet
+        if (IS_TEST && user.email) {
+          const tenantsSnap = await getDocs(query(collection(db, 'tenants'), limit(1)));
+          if (tenantsSnap.empty) {
+            await seedTestEnvironmentDemoTenants(db, {
+              activePlans: [],
+              existingLaunch: DEFAULT_LAUNCH_SETTINGS,
+              actorUid: user.uid,
+              actorEmail: user.email,
+            });
+          }
+        }
       } catch (err) {
-        console.warn('Initial xonacall admin bootstrap skipped/partial:', err);
+        console.warn(`Initial ${ACTIVE_FIREBASE_PROJECT_ID} admin bootstrap skipped/partial:`, err);
       }
     })();
   }, [authReady, user, isSuperAdmin]);
@@ -1570,7 +1595,7 @@ export function AdminPanel() {
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 lg:pl-[264px]">
         {/* Top Bar */}
-        <header className="sticky top-0 z-20 h-16 sm:h-[72px] border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#FAF6F0]/88 dark:bg-[#06231E]/86 backdrop-blur-xl px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3">
+        <header className="sticky top-[var(--xona-test-bar-h,0px)] z-20 h-16 sm:h-[72px] border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#FAF6F0]/88 dark:bg-[#06231E]/86 backdrop-blur-xl px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="lg:hidden shrink-0">
               <BrandWordmark className="text-xl" />
@@ -2018,7 +2043,9 @@ export function AdminPanel() {
                           </span>
                         </div>
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[#4C7169] dark:text-[#B9CFC9]">Firestore (xonacall)</span>
+                          <span className="text-[#4C7169] dark:text-[#B9CFC9]">
+                            Firestore ({ACTIVE_FIREBASE_PROJECT_ID})
+                          </span>
                           <span className="font-bold text-[#2FBF71]">সংযুক্ত</span>
                         </div>
                       </div>

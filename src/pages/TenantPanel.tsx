@@ -971,7 +971,7 @@ export function TenantPanel() {
       {/* MAIN COLUMN */}
       <div className="flex-1 flex flex-col min-w-0 lg:pl-[264px]">
         {/* Top Bar */}
-        <header className="sticky top-0 z-20 h-16 sm:h-[72px] border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#FAF6F0]/88 dark:bg-[#06231E]/86 backdrop-blur-xl px-3.5 sm:px-6 lg:px-8 flex items-center justify-between gap-2.5">
+        <header className="sticky top-[var(--xona-test-bar-h,0px)] z-20 h-16 sm:h-[72px] border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#FAF6F0]/88 dark:bg-[#06231E]/86 backdrop-blur-xl px-3.5 sm:px-6 lg:px-8 flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="lg:hidden shrink-0">
               <BrandWordmark className="text-xl" />

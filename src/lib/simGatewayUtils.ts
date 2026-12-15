@@ -7,6 +7,7 @@ import {
   writeBatch,
   type Firestore,
 } from 'firebase/firestore';
+import { ACTIVE_FIREBASE_PROJECT_ID } from './environment';
 import { getTimestampMs } from './staffUtils';
 import type {
   SimDialCommand,
@@ -45,7 +46,7 @@ export function formatPairingCodeDisplay(code: string): string {
 }
 
 export function buildSimPairingQrPayload(code: string): string {
-  return `xona-sim://pair?code=${encodeURIComponent(code)}&project=xonacall`;
+  return `xona-sim://pair?code=${encodeURIComponent(code)}&project=${encodeURIComponent(ACTIVE_FIREBASE_PROJECT_ID)}`;
 }
 
 export type SimGatewayEffectiveStatus = 'online' | 'busy' | 'paused' | 'offline' | 'unpaired';

@@ -17,6 +17,12 @@ import {
   normalizeBillingPlanDoc,
   translateFirestoreBillingError,
 } from '../lib/billingUtils';
+import {
+  DEFAULT_WORKER_URL_FOR_ENV,
+  IS_TEST,
+  isProductionWorkerUrl,
+  sanitizeWorkerUrlForEnv,
+} from '../lib/environment';
 import { adminAuth, adminDb, db, handleAdminFirestoreError, OperationType } from '../lib/firebase';
 import { DEFAULT_LAUNCH_SETTINGS, mergeLaunchSettings } from '../lib/launchDefaults';
 import {
@@ -37,7 +43,7 @@ import type {
 } from '../types/xona';
 
 const DEFAULT_SITE_NAME = 'Xona';
-const DEFAULT_WORKER_URL = 'https://xona.muktasadik8.workers.dev';
+const DEFAULT_WORKER_URL = DEFAULT_WORKER_URL_FOR_ENV;
 
 interface SiteSettingsContextValue {
   siteName: string;
@@ -138,12 +144,13 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
               ? data.siteName.trim()
               : DEFAULT_SITE_NAME;
           setSiteName(configured);
-          const configuredWorker =
+          const rawWorker =
             typeof data?.workerUrl === 'string' && data.workerUrl.trim().length > 0
               ? data.workerUrl.trim().replace(/\/+$/, '')
               : data?.workerUrl === ''
                 ? ''
                 : DEFAULT_WORKER_URL;
+          const configuredWorker = sanitizeWorkerUrlForEnv(rawWorker);
           setWorkerUrl(configuredWorker);
           const hasSiteTrial =
             data?.trialMinutes !== null &&
@@ -318,9 +325,10 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
     };
   }, []);
 
-  // Keep page <title> and og:title dynamically synced with siteName
+  // Keep page <title> and og:title dynamically synced with siteName (+ [TEST] prefix in TEST env only)
   useEffect(() => {
-    const fullTitle = `${siteName} — আপনার ব্যবসার AI কল সেন্টার`;
+    const baseTitle = `${siteName} — আপনার ব্যবসার AI কল সেন্টার`;
+    const fullTitle = IS_TEST ? `[TEST] ${baseTitle}` : baseTitle;
     document.title = fullTitle;
     const ogTitle = document.querySelector('meta[property="og:title"]');
     if (ogTitle) {
@@ -380,6 +388,11 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
           }
         } catch {
           throw new Error('সঠিক https:// Worker URL লিখুন।');
+        }
+        if (IS_TEST && isProductionWorkerUrl(clean)) {
+          throw new Error(
+            'TEST পরিবেশে প্রোডাকশন Worker URL (xona.muktasadik8.workers.dev) ব্যবহার করা যাবে না — আলাদা TEST Worker URL দিন।',
+          );
         }
       }
 

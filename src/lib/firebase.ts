@@ -1,19 +1,20 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, type Auth } from 'firebase/auth';
 import { doc, getDocFromServer, initializeFirestore } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { ACTIVE_FIREBASE_CONFIG, ACTIVE_FIREBASE_PROJECT_ID, APP_ENV } from './environment';
 
 // Primary Firebase App ([DEFAULT]) — exclusively for Merchant / Staff & public sessions
-const app = initializeApp(firebaseConfig);
+// Automatically isolated by hostname: xonacall (PRODUCTION) vs xona-call-test (TEST).
+const app = initializeApp(ACTIVE_FIREBASE_CONFIG);
 export const db = initializeFirestore(app, {
   experimentalAutoDetectLongPolling: true,
 });
 export const auth = getAuth(app);
 
-// Secondary isolated Firebase App ('xona-admin') — exclusively for Super Admin Console.
+// Secondary isolated Firebase App — exclusively for Super Admin Console.
 // Firebase Auth keys IndexedDB storage per app name, keeping /admin sessions strictly isolated
 // from /app merchant sessions across same-tab navigation, reloads, and multi-tab browsing.
-const adminApp = initializeApp(firebaseConfig, 'xona-admin');
+const adminApp = initializeApp(ACTIVE_FIREBASE_CONFIG, `xona-admin-${APP_ENV}`);
 export const adminDb = initializeFirestore(adminApp, {
   experimentalAutoDetectLongPolling: true,
 });
@@ -97,7 +98,7 @@ async function testConnection() {
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.warn(
-        `Firestore connection unavailable for project "${firebaseConfig.projectId}". Verify Cloud Firestore API is enabled, the (default) database exists, and API key restrictions allow firestore.googleapis.com.`,
+        `Firestore connection unavailable for project "${ACTIVE_FIREBASE_PROJECT_ID}". Verify Cloud Firestore API is enabled, the (default) database exists, and API key restrictions allow firestore.googleapis.com.`,
       );
     }
   }
@@ -117,7 +118,7 @@ export function translateAuthError(error: unknown): string {
     message.includes('the client is offline') ||
     message.includes('permission denied on the service')
   ) {
-    return `Firestore সার্ভারে সংযোগ করা যাচ্ছে না (${firebaseConfig.projectId})। Firebase Console থেকে Firestore Database (default) তৈরি ও Cloud Firestore API চালু আছে কিনা নিশ্চিত করুন।`;
+    return `Firestore সার্ভারে সংযোগ করা যাচ্ছে না (${ACTIVE_FIREBASE_PROJECT_ID})। Firebase Console থেকে Firestore Database (default) তৈরি ও Cloud Firestore API চালু আছে কিনা নিশ্চিত করুন।`;
   }
 
   switch (code) {

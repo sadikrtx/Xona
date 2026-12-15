@@ -48,7 +48,7 @@ export function PolicyPage({ type }: { type: PolicyPageType }) {
 
   return (
     <div className="min-h-screen bg-[#FAF6F0] text-[#06231E] dark:bg-[#06231E] dark:text-[#FAF6F0] flex flex-col">
-      <header className="sticky top-0 z-30 border-b border-[#0E6B5C]/12 bg-[#FAF6F0]/90 dark:border-[#FAF6F0]/10 dark:bg-[#06231E]/88 backdrop-blur-xl">
+      <header className="sticky top-[var(--xona-test-bar-h,0px)] z-30 border-b border-[#0E6B5C]/12 bg-[#FAF6F0]/90 dark:border-[#FAF6F0]/10 dark:bg-[#06231E]/88 backdrop-blur-xl">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-4 sm:px-6 h-16">
           <Link to="/" className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E9A426] rounded-md">
             <BrandWordmark className="text-2xl" />

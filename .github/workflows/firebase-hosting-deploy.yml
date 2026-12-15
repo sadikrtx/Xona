@@ -1,4 +1,4 @@
-name: Deploy to Firebase (Firestore Rules + Hosting)
+name: Deploy TEST (xona-call-test)
 
 on:
   push:
@@ -7,7 +7,8 @@ on:
   workflow_dispatch:
 
 jobs:
-  build_and_deploy:
+  deploy_test:
+    name: Build & Deploy TEST (xona-call-test)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -27,16 +28,16 @@ jobs:
       - name: Build
         run: bun run build
 
-      - name: Deploy Firestore Rules to xonacall
+      - name: Deploy Firestore Rules to TEST (xona-call-test)
         env:
-          FIREBASE_PROJECT_ID: xonacall
-          FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_XONA }}
+          FIREBASE_PROJECT_ID: xona-call-test
+          FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_XONA_TEST }}
         run: node .github/scripts/deploy-firestore-rules.mjs
 
-      - name: Deploy to Firebase Hosting
+      - name: Deploy Firebase Hosting to TEST (xona-call-test.web.app)
         uses: FirebaseExtended/action-hosting-deploy@v0
         with:
           repoToken: ${{ secrets.GITHUB_TOKEN }}
-          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_XONA }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_XONA_TEST }}
           channelId: live
-          projectId: xonacall
+          projectId: xona-call-test

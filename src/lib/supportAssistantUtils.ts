@@ -11,6 +11,7 @@ import {
 } from 'firebase/firestore';
 import { logAdminAudit } from './adminOpsUtils';
 import { formatBnNumber, isSafeHttpsUrl } from './billingUtils';
+import { IS_PRODUCTION } from './environment';
 import { getDhakaDateKey } from './launchDefaults';
 import {
   buildSupportKnowledgeItems,
@@ -385,11 +386,13 @@ export async function provisionSupportAssistantTenant(
   );
   const currentOrigin =
     typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+  const envOrigins = IS_PRODUCTION
+    ? ['https://xonacall.web.app', 'https://xonacall.firebaseapp.com']
+    : ['https://xona-call-test.web.app', 'https://xona-call-test.firebaseapp.com'];
   const safeOrigins = Array.from(
     new Set(
       [
-        'https://xonacall.web.app',
-        'https://xonacall.firebaseapp.com',
+        ...envOrigins,
         currentOrigin,
         ...(params.allowedOrigins ?? []),
       ]

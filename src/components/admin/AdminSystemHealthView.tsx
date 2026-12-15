@@ -29,6 +29,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useSiteSettings } from '../../contexts/SiteSettingsContext';
 import { logAdminAudit } from '../../lib/adminOpsUtils';
 import { formatBnNumber } from '../../lib/billingUtils';
+import { ACTIVE_FIREBASE_PROJECT_ID } from '../../lib/environment';
 import { adminDb as db } from '../../lib/firebase';
 import { evaluatePublicDemoAvailability } from '../../lib/launchDefaults';
 import {
@@ -103,7 +104,7 @@ export function AdminSystemHealthView() {
       setFirestoreProbe({
         ok: true,
         latencyMs: fsLatency,
-        detail: `Firestore (xonacall) সফল · ${formatBnNumber(fsLatency)} ms`,
+        detail: `Firestore (${ACTIVE_FIREBASE_PROJECT_ID}) সফল · ${formatBnNumber(fsLatency)} ms`,
       });
     } catch (err) {
       setFirestoreProbe({
@@ -303,7 +304,7 @@ export function AdminSystemHealthView() {
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
               <Database className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" />
-              <span>Firestore (xonacall)</span>
+              <span>Firestore ({ACTIVE_FIREBASE_PROJECT_ID})</span>
             </span>
             {firestoreProbe?.ok ? (
               <CheckCircle2 className="h-4 w-4 text-[#2FBF71]" />

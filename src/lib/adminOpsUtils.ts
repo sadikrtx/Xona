@@ -8,6 +8,7 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import { formatBnBdt, formatBnNumber } from './billingUtils';
+import { ACTIVE_APP_ORIGIN, IS_TEST } from './environment';
 import { DEFAULT_DEMO_ALLOWED_ORIGINS, getDhakaDateKey } from './launchDefaults';
 import type {
   AdminAuditCategory,
@@ -19,6 +20,8 @@ import type {
 
 export const DEMO_TENANT_ID = 'xona_public_demo';
 export const DEMO_WIDGET_KEY = 'xona_demo_live_key';
+export const TEST_SHOP_TENANT_ID = 'xona_test_shop';
+export const TEST_SHOP_WIDGET_KEY = 'xona_test_shop_key';
 
 export const LAUNCH_SECTION_LABELS: Record<LaunchSectionKey, string> = {
   demo_hero: 'হিরো ও পাবলিক লাইভ ডেমো',
@@ -146,7 +149,7 @@ export async function seedAndEnablePublicDemoTx(
     businessName: 'Xona Demo',
     businessType: 'AI ভয়েস কল সেন্টার (পাবলিক ডেমো)',
     ownerName: 'Xona Public Demo',
-    websiteUrl: 'https://xonacall.web.app',
+    websiteUrl: ACTIVE_APP_ORIGIN,
     plan: 'business',
     minutesBalance: demoBudgetMinutes,
     status: 'active',
@@ -509,3 +512,224 @@ export function downloadCsvFile(filename: string, csvContent: string): void {
   document.body.removeChild(link);
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+/**
+ * Seeds ONLY the sandbox test/demo tenants (`xona_public_demo` and `xona_test_shop`)
+ * into the TEST Firebase project (`xona-call-test`).
+ * Strictly blocked from running in PRODUCTION (`xonacall`).
+ */
+export async function seedTestEnvironmentDemoTenants(
+  db: Firestore,
+  params: {
+    activePlans: BillingPlanRecord[];
+    existingLaunch: LaunchSettings;
+    actorUid: string;
+    actorEmail: string;
+  },
+): Promise<{ seededTenants: string[]; knowledgeCount: number }> {
+  if (!IS_TEST) {
+    throw new Error('প্রোডাকশন পরিবেশে TEST ডেমো টেন্যান্ট সিড করা সম্পূর্ণ নিষিদ্ধ।');
+  }
+
+  const currentOrigin =
+    typeof window !== 'undefined' &&
+    window.location?.origin &&
+    window.location.origin.startsWith('https://')
+      ? window.location.origin.replace(/\/+$/, '')
+      : '';
+
+  const testOrigins = Array.from(
+    new Set(
+      [
+        ...DEFAULT_DEMO_ALLOWED_ORIGINS,
+        ...(currentOrigin ? [currentOrigin] : []),
+      ].filter((o) => o.startsWith('https://')),
+    ),
+  ).slice(0, 10);
+
+  // 1. Seed Public Demo Tenant (xona_public_demo) with TEST origins only
+  const demoRes = await seedAndEnablePublicDemoTx(db, {
+    activePlans: params.activePlans,
+    existingLaunch: params.existingLaunch,
+    actorUid: params.actorUid,
+    actorEmail: params.actorEmail,
+    demoAllowedOrigins: testOrigins,
+  });
+
+  // 2. Seed dedicated TEST sandbox merchant tenant (xona_test_shop) — never touches real merchants
+  const testShopRef = doc(db, 'tenants', TEST_SHOP_TENANT_ID);
+  const existingShopSnap = await getDoc(testShopRef);
+
+  const testShopEditable = {
+    businessName: 'Xona Test Shop',
+    businessType: 'ই-কমার্স / এফ-কমার্স',
+    ownerName: 'Xona Test Owner',
+    phone: '01700000000',
+    address: 'ঢাকা (TEST স্যান্ডবক্স)',
+    websiteUrl: ACTIVE_APP_ORIGIN,
+    plan: 'starter',
+    minutesBalance: 50,
+    status: 'active',
+    setup: {
+      websiteConnected: true,
+      knowledgeAdded: true,
+      numberConfigured: false,
+    },
+    aiSettings: {
+      botName: 'জোনা টেস্ট',
+      voice: 'Aoede',
+      greeting:
+        'আসসালামু আলাইকুম! Xona Test Shop-এ স্বাগতম। এটি TEST পরিবেশের ডেমো শপ — পণ্য, দাম বা ডেলিভারি নিয়ে যেকোনো প্রশ্ন করতে পারেন।',
+    },
+    officeHours: {
+      openTime: '09:00',
+      closeTime: '22:00',
+      holidays: [],
+    },
+    aiRules: {
+      neverSay: 'কখনো ভুয়া ডিসকাউন্ট বা আসল পেমেন্টের প্রতিশ্রুতি দেবেন না।',
+      handoffWhen: 'কাস্টমার স্টাফ বা হিউম্যান সাপোর্ট চাইলে স্টাফের কাছে ট্রান্সফার করুন।',
+    },
+    widgetKey: TEST_SHOP_WIDGET_KEY,
+    allowedOrigins: testOrigins,
+    widgetSettings: {
+      color: 'teal',
+      position: 'bottom-right',
+      welcomeText: 'Xona Test Shop-এর TEST AI অ্যাসিস্ট্যান্টের সাথে কথা বলুন।',
+    },
+    abuseSettings: {
+      widgetRateLimitPerMinute: 6,
+      maxCallDurationMinutes: 5,
+      dailyMinuteCap: 100,
+      blockedPhones: [],
+      blockedOrigins: [],
+    },
+    recordingConsentEnabled: true,
+    language: 'bn',
+    timezone: 'Asia/Dhaka',
+    updatedAt: serverTimestamp(),
+  };
+
+  if (!existingShopSnap.exists()) {
+    await setDoc(testShopRef, {
+      tenantId: TEST_SHOP_TENANT_ID,
+      ownerUid: params.actorUid,
+      ownerEmail: params.actorEmail,
+      todayCalls: 0,
+      totalCalls: 0,
+      ...testShopEditable,
+      createdAt: serverTimestamp(),
+    });
+  } else {
+    await setDoc(testShopRef, testShopEditable, { merge: true });
+  }
+
+  const batch = writeBatch(db);
+  batch.set(
+    doc(db, 'publicWidgets', TEST_SHOP_WIDGET_KEY),
+    {
+      widgetKey: TEST_SHOP_WIDGET_KEY,
+      tenantId: TEST_SHOP_TENANT_ID,
+      businessName: 'Xona Test Shop',
+      botName: 'জোনা টেস্ট',
+      color: 'teal',
+      position: 'bottom-right',
+      welcomeText: 'Xona Test Shop-এর TEST AI অ্যাসিস্ট্যান্টের সাথে কথা বলুন।',
+      maxCallDurationMinutes: 5,
+      widgetRateLimitPerMinute: 6,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true },
+  );
+
+  const shopKnowledge: {
+    id: string;
+    type: 'faq' | 'block';
+    category: 'business' | 'products' | 'delivery';
+    title: string;
+    body: string;
+    sortOrder: number;
+  }[] = [
+    {
+      id: 'test_shop_products',
+      type: 'block',
+      category: 'products',
+      title: 'টেস্ট শপের ডেমো পণ্য ও দাম',
+      body: 'Xona Test Shop-এ টেস্ট পণ্য হিসেবে প্রিমিয়াম কটন পাঞ্জাবি ১,২৫০ টাকা, অর্গানিক মধু (৫০০ গ্রাম) ৬৫০ টাকা এবং চামড়ার ওয়ালেট ৮৯০ টাকা রয়েছে। সবগুলোই TEST ডেমো ডেটা।',
+      sortOrder: 1,
+    },
+    {
+      id: 'test_shop_delivery',
+      type: 'faq',
+      category: 'delivery',
+      title: 'ডেলিভারি চার্জ ও সময় কত?',
+      body: 'ঢাকার ভেতরে ডেলিভারি চার্জ ৭০ টাকা (২৪ ঘণ্টা) এবং ঢাকার বাইরে ১৩০ টাকা (২-৩ দিন)। ক্যাশ অন ডেলিভারি সুবিধা আছে।',
+      sortOrder: 2,
+    },
+    {
+      id: 'test_shop_about',
+      type: 'block',
+      category: 'business',
+      title: 'Xona Test Shop পরিচিতি',
+      body: 'এটি শুধুমাত্র Xona TEST পরিবেশের স্যান্ডবক্স ডেমো শপ। এখানে করা কোনো কল বা অর্ডার প্রোডাকশন ডাটাবেসে যায় না।',
+      sortOrder: 3,
+    },
+  ];
+
+  const kbSnaps = await Promise.all(
+    shopKnowledge.map((item) =>
+      getDoc(doc(db, 'tenants', TEST_SHOP_TENANT_ID, 'knowledgeItems', item.id)),
+    ),
+  );
+
+  for (let i = 0; i < shopKnowledge.length; i++) {
+    const item = shopKnowledge[i];
+    const kbRef = doc(db, 'tenants', TEST_SHOP_TENANT_ID, 'knowledgeItems', item.id);
+    if (!kbSnaps[i].exists()) {
+      batch.set(kbRef, {
+        tenantId: TEST_SHOP_TENANT_ID,
+        type: item.type,
+        category: item.category,
+        title: item.title,
+        body: item.body,
+        active: true,
+        sortOrder: item.sortOrder,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(
+        kbRef,
+        {
+          type: item.type,
+          category: item.category,
+          title: item.title,
+          body: item.body,
+          active: true,
+          sortOrder: item.sortOrder,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+    }
+  }
+
+  await batch.commit();
+
+  void logAdminAudit(db, {
+    action: 'seed_test_environment_demo_tenants',
+    category: 'demo',
+    targetType: 'tenant',
+    targetId: TEST_SHOP_TENANT_ID,
+    targetLabel: 'TEST স্যান্ডবক্স সিড (Xona Demo + Xona Test Shop)',
+    details: `শুধুমাত্র TEST প্রোজেক্টে ডেমো ও টেস্ট টেন্যান্ট সিড সম্পন্ন হয়েছে।`,
+    actorUid: params.actorUid,
+    actorEmail: params.actorEmail,
+  });
+
+  return {
+    seededTenants: [DEMO_TENANT_ID, TEST_SHOP_TENANT_ID],
+    knowledgeCount: demoRes.knowledgeCount + shopKnowledge.length,
+  };
+}
+

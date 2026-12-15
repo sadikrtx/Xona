@@ -22,6 +22,7 @@ import {
   writeBatch,
   type Firestore,
 } from 'firebase/firestore';
+import { ACTIVE_FIREBASE_PROJECT_ID } from '../lib/environment';
 import {
   adminAuth,
   adminDb,
@@ -375,14 +376,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         lower.includes('offline')
       ) {
         setFirestoreError(
-          'Firestore ডাটাবেসে সংযোগ পাওয়া যায়নি। Firebase Console (xonacall) থেকে Firestore Database (default) তৈরি, Cloud Firestore API সক্রিয়, এবং API Key-তে সীমদ্ধতা নেই কিনা নিশ্চিত করুন।',
+          `Firestore ডাটাবেসে সংযোগ পাওয়া যায়নি। Firebase Console (${ACTIVE_FIREBASE_PROJECT_ID}) থেকে Firestore Database (default) তৈরি, Cloud Firestore API সক্রিয়, এবং API Key-তে সীমাবদ্ধতা নেই কিনা নিশ্চিত করুন।`,
         );
       } else if (
         errCode === 'permission-denied' ||
         lower.includes('missing or insufficient permissions')
       ) {
         setFirestoreError(
-          'Firestore অ্যাক্সেস অনুমোদিত নয়। Firebase Console (xonacall → Firestore Database → Rules) থেকে প্রজেক্টের firestore.rules পাবলিশ করে আবার চেষ্টা করুন।',
+          `Firestore অ্যাক্সেস অনুমোদিত নয়। Firebase Console (${ACTIVE_FIREBASE_PROJECT_ID} → Firestore Database → Rules) থেকে প্রজেক্টের firestore.rules পাবলিশ করে আবার চেষ্টা করুন।`,
         );
       } else {
         setFirestoreError('ডাটাবেস থেকে আপনার প্রোফাইল লোড করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');

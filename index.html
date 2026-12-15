@@ -49,6 +49,17 @@
             document.documentElement.classList.add('dark');
           }
         } catch (e) {}
+        try {
+          var host = (window.location.hostname || '').toLowerCase();
+          var isProd = host === 'xonacall.web.app' || host === 'xonacall.firebaseapp.com';
+          if (!isProd) {
+            if (document.title && document.title.indexOf('[TEST]') !== 0) {
+              document.title = '[TEST] ' + document.title;
+            }
+            var robots = document.querySelector('meta[name="robots"]');
+            if (robots) robots.setAttribute('content', 'noindex, nofollow');
+          }
+        } catch (e2) {}
       })();
     </script>
   </head>

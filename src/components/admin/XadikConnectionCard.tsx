@@ -16,6 +16,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useSiteSettings } from '../../contexts/SiteSettingsContext';
 import { logAdminAudit } from '../../lib/adminOpsUtils';
 import { formatBnNumber, isSafeHttpsUrl } from '../../lib/billingUtils';
+import { ACTIVE_FIREBASE_PROJECT_ID, APP_ENV, IS_TEST } from '../../lib/environment';
 import { adminDb } from '../../lib/firebase';
 import {
   maskSecretValue,
@@ -139,7 +140,8 @@ export function XadikConnectionCard() {
           supportTenantId,
           supportWidgetKey,
           supportCallCapMinutes: safeCap,
-          updatedBy: adminUser.email,
+          environment: APP_ENV,
+          updatedByEmail: adminUser.email,
           updatedAt: serverTimestamp(),
         },
         { merge: true },
@@ -270,13 +272,17 @@ export function XadikConnectionCard() {
         <div>
           <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
             <Headphones className="h-4 w-4" strokeWidth={1.8} />
-            <span>কানেকশন · মার্চেন্ট XADIK AI সাপোর্ট</span>
+            <span>
+              কানেকশন · মার্চেন্ট XADIK AI সাপোর্ট ({IS_TEST ? 'TEST পরিবেশ' : 'প্রোডাকশন'} · {ACTIVE_FIREBASE_PROJECT_ID})
+            </span>
           </p>
           <h2 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
             XADIK AI চ্যাট ও ফ্রি ভয়েস সাপোর্ট সংযোগ
           </h2>
           <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-            কী ও XADIK URL শুধুমাত্র সুপার অ্যাডমিনের জন্য সংরক্ষিত — মার্চেন্ট কখনোই এগুলো দেখতে পায় না।
+            {IS_TEST
+              ? 'এটি শুধুমাত্র TEST সাইটের XADIK সংযোগ — প্রোডাকশন কানেকশনের সাথে কখনোই মিশবে না। কী ও URL সংরক্ষণের পর মাস্ক ও লক থাকে।'
+              : 'কী ও XADIK URL শুধুমাত্র সুপার অ্যাডমিনের জন্য সংরক্ষিত ও লক থাকে — মার্চেন্ট কখনোই এগুলো দেখতে পায় না।'}
           </p>
         </div>
 

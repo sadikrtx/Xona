@@ -1,5 +1,7 @@
 {
   "projects": {
-    "default": "xonacall"
+    "default": "xonacall",
+    "production": "xonacall",
+    "test": "xona-call-test"
   }
 }

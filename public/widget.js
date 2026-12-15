@@ -22,7 +22,17 @@
     // Fallback to current origin
   }
 
-  var FIREBASE_PROJECT_ID = 'xonacall';
+  var appHost = '';
+  try {
+    appHost = new URL(appOrigin).hostname.toLowerCase();
+  } catch (_e2) {
+    appHost = '';
+  }
+
+  var FIREBASE_PROJECT_ID =
+    appHost === 'xonacall.web.app' || appHost === 'xonacall.firebaseapp.com'
+      ? 'xonacall'
+      : 'xona-call-test';
   var CONFIG_ENDPOINT =
     'https://firestore.googleapis.com/v1/projects/' +
     FIREBASE_PROJECT_ID +

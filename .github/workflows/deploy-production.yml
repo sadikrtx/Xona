@@ -1,0 +1,51 @@
+name: Deploy PRODUCTION (xonacall) — Manual Only
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_production:
+        description: 'Type PRODUCTION to confirm deploying to live xonacall.web.app'
+        required: true
+        type: string
+
+jobs:
+  deploy_production:
+    name: Build & Deploy PRODUCTION (xonacall)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify manual production confirmation
+        if: ${{ inputs.confirm_production != 'PRODUCTION' }}
+        run: |
+          echo "::error::Production deploy cancelled — you must type PRODUCTION in confirm_production."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build
+        run: bun run build
+
+      - name: Deploy Firestore Rules to PRODUCTION (xonacall)
+        env:
+          FIREBASE_PROJECT_ID: xonacall
+          FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_XONA }}
+        run: node .github/scripts/deploy-firestore-rules.mjs
+
+      - name: Deploy Firebase Hosting to PRODUCTION (xonacall.web.app)
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_XONA }}
+          channelId: live
+          projectId: xonacall

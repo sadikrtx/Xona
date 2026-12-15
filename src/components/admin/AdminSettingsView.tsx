@@ -11,6 +11,7 @@ import {
   ExternalLink,
   Eye,
   FileJson,
+  FlaskConical,
   Globe,
   KeyRound,
   Loader2,
@@ -47,7 +48,9 @@ import {
   validateSuperAdminEmailListUpdate,
   type BackupPreviewSummary,
 } from '../../lib/adminAuditUtils';
-import { formatBnNumber } from '../../lib/billingUtils';
+import { seedTestEnvironmentDemoTenants } from '../../lib/adminOpsUtils';
+import { executePlanDedupeAndCanonicalSync, formatBnNumber } from '../../lib/billingUtils';
+import { ACTIVE_FIREBASE_PROJECT_ID, IS_TEST } from '../../lib/environment';
 import { adminDb as db } from '../../lib/firebase';
 import {
   buildOtpAuthUri,
@@ -71,6 +74,7 @@ import {
   type TenantRecord,
 } from '../../types/xona';
 import { BrainWorkerCard } from './BrainWorkerCard';
+import { PayVerifyConnectionCard } from './PayVerifyConnectionCard';
 import { XadikConnectionCard } from './XadikConnectionCard';
 
 interface AdminSettingsViewProps {
@@ -157,6 +161,9 @@ export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewP
   // Launch checklist live worker test
   const [workerHealthOk, setWorkerHealthOk] = useState<boolean | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
+
+  // TEST-only sandbox seeder state (never active in production)
+  const [seedingTestSandbox, setSeedingTestSandbox] = useState(false);
 
   // Shared toast / banner
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -704,6 +711,31 @@ export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewP
     }
   };
 
+  const handleSeedTestSandbox = async () => {
+    if (!IS_TEST || !user?.email || seedingTestSandbox) return;
+    setSeedingTestSandbox(true);
+    setErrorMsg(null);
+    try {
+      const plansSnap = await getDocs(query(collection(db, 'plans'), limit(1)));
+      if (plansSnap.empty) {
+        await executePlanDedupeAndCanonicalSync(db, []);
+      }
+      const res = await seedTestEnvironmentDemoTenants(db, {
+        activePlans,
+        existingLaunch: launchSettings,
+        actorUid: user.uid,
+        actorEmail: user.email,
+      });
+      showToast(
+        `TEST ডেমো সিড সম্পন্ন হয়েছে (${res.seededTenants.join(', ')} · ${formatBnNumber(res.knowledgeCount)}টি জ্ঞানভাণ্ডার আইটেম)`,
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'TEST ডেমো সিড করা যায়নি।');
+    } finally {
+      setSeedingTestSandbox(false);
+    }
+  };
+
   const backupAgeDays = useMemo(() => {
     if (!lastBackupAt || typeof lastBackupAt.toDate !== 'function') return null;
     const diffMs = Date.now() - lastBackupAt.toDate().getTime();
@@ -810,6 +842,40 @@ export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewP
 
       {/* Row 1B: XADIK AI Merchant Support Connection (Masked & Locked after save) */}
       <XadikConnectionCard />
+
+      {/* Row 1C: PayVerify Store Connection (Environment-isolated, Masked & Locked after save) */}
+      <PayVerifyConnectionCard />
+
+      {/* Row 1D: TEST-only Sandbox Demo Seeder (NEVER rendered on Production) */}
+      {IS_TEST && (
+        <section className="rounded-3xl border border-amber-500/45 bg-amber-500/10 p-6 sm:p-7 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="space-y-1.5 max-w-2xl">
+            <p className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-700 dark:text-amber-300">
+              <FlaskConical className="h-4 w-4" strokeWidth={2} />
+              <span>TEST স্যান্ডবক্স ডেটা সিড ({ACTIVE_FIREBASE_PROJECT_ID})</span>
+            </p>
+            <h2 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              TEST পরিবেশে ডেমো ও টেস্ট টেন্যান্ট সিড করুন
+            </h2>
+            <p className="text-xs text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
+              শুধুমাত্র TEST ডাটাবেসে (<span className="font-mono">{ACTIVE_FIREBASE_PROJECT_ID}</span>) <span className="font-mono">xona_public_demo</span> (Xona Demo) ও <span className="font-mono">xona_test_shop</span> (Xona Test Shop) এবং ৩টি প্যাকেজ সিড করবে। প্রোডাকশন (<span className="font-mono">xonacall</span>) কখনোই স্পর্শ করবে না।
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={seedingTestSandbox}
+            onClick={() => void handleSeedTestSandbox()}
+            className="inline-flex items-center justify-center gap-2 rounded-2xl bg-amber-500 text-[#1F1300] px-5 py-3 text-xs sm:text-sm font-bold hover:brightness-105 transition-all cursor-pointer disabled:opacity-55 shrink-0"
+          >
+            {seedingTestSandbox ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <FlaskConical className="h-4 w-4" />
+            )}
+            <span>{seedingTestSandbox ? 'সিড হচ্ছে...' : 'TEST ডেমো টেন্যান্ট সিড করুন'}</span>
+          </button>
+        </section>
+      )}
 
       {/* Row 2: Super Admin 2FA + Session Idle Timeout + Platform Default Limits */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">

@@ -12,6 +12,11 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useSiteSettings } from '../../contexts/SiteSettingsContext';
+import {
+  ACTIVE_FIREBASE_PROJECT_ID,
+  IS_TEST,
+  isProductionWorkerUrl,
+} from '../../lib/environment';
 
 type HealthStatus =
   | { state: 'ok'; message: string; rawDetail: string; timeLabel: string }
@@ -76,6 +81,13 @@ export function BrainWorkerCard() {
       }
     } catch {
       setErrorMsg('সঠিক https:// Worker URL লিখুন।');
+      return;
+    }
+
+    if (IS_TEST && isProductionWorkerUrl(trimmed)) {
+      setErrorMsg(
+        'TEST পরিবেশে প্রোডাকশন Worker URL (xona.muktasadik8.workers.dev) ব্যবহার করা যাবে না — আলাদা TEST Worker URL দিন।',
+      );
       return;
     }
 
@@ -177,7 +189,7 @@ export function BrainWorkerCard() {
         if (sessionCrash) {
           setHealthResult({
             state: 'error',
-            message: `Worker /health সচল${version}, কিন্তু /v1/session HTTP 500 ত্রুটি দিচ্ছে — Cloudflare Worker-এ xonacall প্রোজেক্টের Firebase Service Account সিক্রেট ও GEMINI_API_KEY আপডেট করে পুনরায় ডিপ্লয় করুন।`,
+            message: `Worker /health সচল${version}, কিন্তু /v1/session HTTP 500 ত্রুটি দিচ্ছে — Cloudflare Worker-এ ${ACTIVE_FIREBASE_PROJECT_ID} প্রোজেক্টের Firebase Service Account সিক্রেট ও GEMINI_API_KEY আপডেট করে পুনরায় ডিপ্লয় করুন।`,
             rawDetail: `${rawDetail}${sessionDetail}`,
             timeLabel,
           });
@@ -235,7 +247,9 @@ export function BrainWorkerCard() {
           <div>
             <div className="inline-flex items-center gap-2 text-[#0E6B5C] dark:text-[#E9A426] mb-2">
               <Cpu className="h-4 w-4" strokeWidth={1.8} />
-              <span className="text-xs font-semibold">ভয়েস ইঞ্জিন সংযোগ</span>
+              <span className="text-xs font-semibold">
+                ভয়েস ইঞ্জিন সংযোগ · {IS_TEST ? 'TEST Worker' : 'প্রোডাকশন Worker'} ({ACTIVE_FIREBASE_PROJECT_ID})
+              </span>
             </div>
             <h2 className="font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
               Brain Worker
@@ -357,7 +371,11 @@ export function BrainWorkerCard() {
                 maxLength={500}
                 value={draftUrl}
                 onChange={(e) => setDraftUrl(e.target.value)}
-                placeholder="https://xona.muktasadik8.workers.dev"
+                placeholder={
+                  IS_TEST
+                    ? 'https://xona-test.your-subdomain.workers.dev'
+                    : 'https://xona.muktasadik8.workers.dev'
+                }
                 className="xona-input font-mono text-sm"
               />
             </div>

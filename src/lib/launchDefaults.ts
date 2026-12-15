@@ -1,4 +1,5 @@
 import { computePlanPerMinuteRate } from './billingUtils';
+import { IS_PRODUCTION } from './environment';
 import type { BillingPlanRecord, DemoUsageSnapshot, LaunchSettings } from '../types/xona';
 
 export const BUSINESS_TYPE_OPTIONS: string[] = [
@@ -12,7 +13,9 @@ export const BUSINESS_TYPE_OPTIONS: string[] = [
   'অন্যান্য ব্যবসা',
 ];
 
-export const DEFAULT_DEMO_ALLOWED_ORIGINS = ['https://xonacall.web.app'];
+export const DEFAULT_DEMO_ALLOWED_ORIGINS = IS_PRODUCTION
+  ? ['https://xonacall.web.app']
+  : ['https://xona-call-test.web.app', 'https://xona-call-test.firebaseapp.com'];
 
 export const DEFAULT_LAUNCH_SETTINGS: LaunchSettings = {
   heroTitle: 'আপনার ব্যবসার AI কল সেন্টার',

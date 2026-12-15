@@ -182,7 +182,7 @@ export function LandingPage() {
       )}
 
       {/* TOP BAR */}
-      <header className="sticky top-0 z-40 border-b border-[#0E6B5C]/12 bg-[#FAF6F0]/90 dark:border-[#FAF6F0]/10 dark:bg-[#06231E]/86 backdrop-blur-xl">
+      <header className="sticky top-[var(--xona-test-bar-h,0px)] z-40 border-b border-[#0E6B5C]/12 bg-[#FAF6F0]/90 dark:border-[#FAF6F0]/10 dark:bg-[#06231E]/86 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8 h-16 sm:h-[72px]">
           <Link
             to="/"

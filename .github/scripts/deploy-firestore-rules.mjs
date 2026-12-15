@@ -33,14 +33,16 @@ function resolveRulesPath(cwd) {
 
 function parseServiceAccount(rawJson) {
   if (!rawJson || !rawJson.trim()) {
-    throw new Error("Missing GitHub Actions secret FIREBASE_SERVICE_ACCOUNT_XONA.");
+    throw new Error(
+      `Missing Firebase service account JSON in FIREBASE_SA_JSON for project ${PROJECT_ID}.`,
+    );
   }
 
   let sa;
   try {
     sa = JSON.parse(rawJson);
   } catch {
-    throw new Error("FIREBASE_SERVICE_ACCOUNT_XONA is not valid JSON.");
+    throw new Error(`FIREBASE_SA_JSON for project ${PROJECT_ID} is not valid JSON.`);
   }
 
   if (!sa.client_email || !sa.private_key) {
@@ -146,7 +148,7 @@ function formatApiError(action, status, data) {
   const details = data?.error?.details ? `\nDetails: ${JSON.stringify(data.error.details, null, 2)}` : "";
   const permissionHint =
     status === 401 || status === 403
-      ? "\nEnsure the FIREBASE_SERVICE_ACCOUNT_XONA service account has IAM role roles/firebase.admin or roles/firebaserules.admin on GCP project xonacall."
+      ? `\nEnsure the service account has IAM role roles/firebase.admin or roles/firebaserules.admin on GCP project ${PROJECT_ID}.`
       : "";
   return `${action} failed (HTTP ${status}): ${apiMsg}${details}${permissionHint}`;
 }

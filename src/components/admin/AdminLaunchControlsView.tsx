@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   BarChart3,
   CheckCircle2,
+  Circle,
   Clock,
   ExternalLink,
   FileText,
@@ -21,6 +22,7 @@ import {
   Sparkles,
   Trash2,
   Wrench,
+  XCircle,
 } from 'lucide-react';
 import {
   collection,
@@ -35,11 +37,15 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { useSiteSettings } from '../../contexts/SiteSettingsContext';
 import {
+  createInitialDemoSeedSteps,
   DEMO_TENANT_ID,
   DEMO_WIDGET_KEY,
+  DemoSeedStepError,
+  extractFirebaseErrorCode,
   logAdminAudit,
   seedAndEnablePublicDemoTx,
   translateDemoSeedErrorBn,
+  type DemoSeedStepProgress,
 } from '../../lib/adminOpsUtils';
 import { formatBnNumber } from '../../lib/billingUtils';
 import { adminAuth, adminDb as db } from '../../lib/firebase';
@@ -100,6 +106,7 @@ export function AdminLaunchControlsView({
   );
   const [savingSection, setSavingSection] = useState<LaunchSectionKey | null>(null);
   const [seedingDemo, setSeedingDemo] = useState(false);
+  const [seedSteps, setSeedSteps] = useState<DemoSeedStepProgress[] | null>(null);
   const [resettingTodayCap, setResettingTodayCap] = useState(false);
   const [sectionFeedback, setSectionFeedback] = useState<{
     section: LaunchSectionKey | 'demo_seed';
@@ -175,11 +182,41 @@ export function AdminLaunchControlsView({
     return cleaned.length > 0 ? cleaned : [...DEFAULT_DEMO_ALLOWED_ORIGINS];
   };
 
-  // One-click Public Live Demo Seeder & Activator
+  // One-click Public Live Demo Seeder & Activator (never silent)
   const handleEnableAndSeedPublicDemo = async () => {
-    if (!adminUser?.uid || !adminUser?.email) return;
+    if (!adminUser?.uid || !adminUser?.email) {
+      const msg =
+        'সুপার অ্যাডমিন সেশন বা ইমেইল যাচাই হয়নি (unauthenticated) — অনুগ্রহ করে পুনরায় লগইন করে আবার চেষ্টা করুন।';
+      console.error('[DemoSeed] FAIL missing_admin_session', {
+        hasUid: Boolean(adminUser?.uid),
+        hasEmail: Boolean(adminUser?.email),
+      });
+      const failedInit = createInitialDemoSeedSteps().map((step, idx) =>
+        idx === 0
+          ? {
+              ...step,
+              status: 'error' as const,
+              errorCode: 'unauthenticated',
+              errorMessageBn: msg,
+            }
+          : step,
+      );
+      setSeedSteps(failedInit);
+      setSectionFeedback({
+        section: 'demo_seed',
+        type: 'err',
+        text: msg,
+      });
+      return;
+    }
+
     setSeedingDemo(true);
     setSectionFeedback(null);
+    setSeedSteps(createInitialDemoSeedSteps());
+    console.info(
+      `[DemoSeed] CLICK actorEmail=${adminUser.email} actorUid=${adminUser.uid} cap=${draft.demoCapMinutes}m budget=${draft.demoBudgetMinutes}m daily=${draft.demoDailyCapMinutes}m`,
+    );
+
     try {
       const allowedOrigins = parseOrigins();
       const res = await seedAndEnablePublicDemoTx(db, {
@@ -193,7 +230,22 @@ export function AdminLaunchControlsView({
         demoMaxCallsPerVisitorPerDay: draft.demoMaxCallsPerVisitorPerDay,
         demoAllowedOrigins: allowedOrigins,
         refreshAuthToken: async () => {
-          await adminAuth.currentUser?.getIdToken(true);
+          const current = adminAuth.currentUser;
+          if (!current) {
+            const authErr = new Error('অ্যাডমিন অথেনটিকেশন সেশন পাওয়া যায়নি।') as Error & {
+              code?: string;
+            };
+            authErr.code = 'unauthenticated';
+            throw authErr;
+          }
+          await current.getIdToken(true);
+        },
+        onStepProgress: (update) => {
+          setSeedSteps((prev) =>
+            (prev ?? createInitialDemoSeedSteps()).map((step) =>
+              step.stepId === update.stepId ? update : step,
+            ),
+          );
         },
       });
       setDraft((prev) => ({
@@ -203,16 +255,45 @@ export function AdminLaunchControlsView({
         demoWidgetKey: res.demoWidgetKey,
         demoAllowedOrigins: allowedOrigins,
       }));
+      const auditWarn =
+        !res.auditLogged || !res.historyLogged
+          ? ' (নোট: অডিট বা ইতিহাস লগ লেখা আংশিক বাকি থাকতে পারে)'
+          : '';
       setSectionFeedback({
         section: 'demo_seed',
         type: 'ok',
-        text: `পাবলিক লাইভ ডেমো চালু হয়েছে — আলাদা "${res.demoTenantId}" টেন্যান্ট, ${formatBnNumber(res.knowledgeCount)}টি বাংলা জ্ঞানভাণ্ডার আইটেম এবং "${res.demoWidgetKey}" উইজেট কী সিঙ্ক করা হয়েছে।`,
+        text: `পাবলিক লাইভ ডেমো চালু হয়েছে — "${res.demoTenantId}" টেন্যান্ট, এজেন্ট "${res.agentId}", ${formatBnNumber(res.knowledgeCount)}টি বাংলা জ্ঞানভাণ্ডার আইটেম এবং "${res.demoWidgetKey}" উইজেট কী সিঙ্ক করা হয়েছে।${auditWarn}`,
       });
     } catch (err) {
+      const code = extractFirebaseErrorCode(err);
+      const stepErr = err instanceof DemoSeedStepError ? err : null;
+      const reasonBn = stepErr ? stepErr.message : translateDemoSeedErrorBn('পাবলিক ডেমো চালু', err);
+      console.error(
+        `[DemoSeed] CATCH step=${stepErr?.stepId ?? 'unknown'} path=${stepErr?.docPath ?? 'unknown'} code=${code}`,
+        err,
+      );
+      setSeedSteps((prev) => {
+        const list = prev ?? createInitialDemoSeedSteps();
+        if (list.some((s) => s.status === 'error')) return list;
+        const targetIdx = list.findIndex((s) => s.status === 'running');
+        const idxToMark = targetIdx !== -1 ? targetIdx : 0;
+        return list.map((s, idx) =>
+          idx === idxToMark
+            ? {
+                ...s,
+                status: 'error',
+                errorCode: code,
+                errorMessageBn: reasonBn,
+              }
+            : s,
+        );
+      });
       setSectionFeedback({
         section: 'demo_seed',
         type: 'err',
-        text: translateDemoSeedErrorBn('পাবলিক ডেমো চালু', err),
+        text: stepErr
+          ? `${stepErr.stepLabelBn} (${stepErr.docPath}): ${reasonBn}`
+          : reasonBn,
       });
     } finally {
       setSeedingDemo(false);
@@ -220,8 +301,16 @@ export function AdminLaunchControlsView({
   };
 
   const handleToggleDemoEnabled = async (nextEnabled: boolean) => {
+    if (!adminUser?.uid || !adminUser?.email) {
+      const msg =
+        'সুপার অ্যাডমিন সেশন যাচাই হয়নি (unauthenticated) — অনুগ্রহ করে পুনরায় লগইন করে চেষ্টা করুন।';
+      console.error('[DemoToggle] FAIL missing_admin_session');
+      setSectionFeedback({ section: 'demo_seed', type: 'err', text: msg });
+      return;
+    }
     setSavingSection('demo_hero');
     setSectionFeedback(null);
+    console.info(`[DemoToggle] START nextEnabled=${nextEnabled} path=settings/launch`);
     try {
       await adminAuth.currentUser?.getIdToken(true).catch(() => undefined);
       const allowedOrigins = parseOrigins();
@@ -233,8 +322,8 @@ export function AdminLaunchControlsView({
           demoAllowedOrigins: allowedOrigins,
         },
         nextEnabled ? 'পাবলিক লাইভ ডেমো চালু করা হয়েছে' : 'পাবলিক লাইভ ডেমো সাময়িকভাবে বন্ধ করা হয়েছে',
-        adminUser?.uid,
-        adminUser?.email,
+        adminUser.uid,
+        adminUser.email,
       );
       setDraft((prev) => ({ ...prev, demoEnabled: nextEnabled }));
       void logAdminAudit(db, {
@@ -244,19 +333,22 @@ export function AdminLaunchControlsView({
         targetId: 'launch',
         targetLabel: 'পাবলিক লাইভ ডেমো',
         details: nextEnabled ? 'পাবলিক লাইভ ডেমো চালু করা হয়েছে।' : 'পাবলিক লাইভ ডেমো বন্ধ করা হয়েছে।',
-        actorUid: adminUser?.uid,
-        actorEmail: adminUser?.email,
+        actorUid: adminUser.uid,
+        actorEmail: adminUser.email,
       });
+      console.info(`[DemoToggle] OK nextEnabled=${nextEnabled} path=settings/launch`);
       setSectionFeedback({
-        section: 'demo_hero',
+        section: 'demo_seed',
         type: 'ok',
         text: nextEnabled
           ? 'পাবলিক লাইভ ডেমো চালু হয়েছে — ল্যান্ডিং পেজে এখন লাইভ কল বাটন দেখাবে।'
           : 'পাবলিক লাইভ ডেমো বন্ধ করা হয়েছে — ল্যান্ডিং পেজে "শীঘ্রই চালু হচ্ছে" দেখাবে।',
       });
     } catch (err) {
+      const code = extractFirebaseErrorCode(err);
+      console.error(`[DemoToggle] FAIL nextEnabled=${nextEnabled} path=settings/launch code=${code}`, err);
       setSectionFeedback({
-        section: 'demo_hero',
+        section: 'demo_seed',
         type: 'err',
         text: translateDemoSeedErrorBn(
           nextEnabled ? 'পাবলিক ডেমো চালু' : 'পাবলিক ডেমো বন্ধ',
@@ -269,8 +361,16 @@ export function AdminLaunchControlsView({
   };
 
   const handleResetTodayDemoQuota = async () => {
+    if (!adminUser?.uid || !adminUser?.email) {
+      const msg =
+        'সুপার অ্যাডমিন সেশন যাচাই হয়নি (unauthenticated) — অনুগ্রহ করে পুনরায় লগইন করে চেষ্টা করুন।';
+      console.error('[DemoQuotaReset] FAIL missing_admin_session');
+      setSectionFeedback({ section: 'demo_seed', type: 'err', text: msg });
+      return;
+    }
     setResettingTodayCap(true);
     setSectionFeedback(null);
+    console.info('[DemoQuotaReset] START path=settings/demoUsage');
     try {
       await adminAuth.currentUser?.getIdToken(true).catch(() => undefined);
       await setDoc(doc(db, 'settings', 'demoUsage'), {
@@ -288,15 +388,18 @@ export function AdminLaunchControlsView({
         targetId: 'demoUsage',
         targetLabel: 'পাবলিক ডেমো দৈনিক কোটা',
         details: 'আজকের পাবলিক ডেমো ব্যবহৃত মিনিট কাউন্টার রিসেট করা হয়েছে।',
-        actorUid: adminUser?.uid,
-        actorEmail: adminUser?.email,
+        actorUid: adminUser.uid,
+        actorEmail: adminUser.email,
       });
+      console.info('[DemoQuotaReset] OK path=settings/demoUsage');
       setSectionFeedback({
         section: 'demo_seed',
         type: 'ok',
         text: 'আজকের পাবলিক ডেমো মিনিট কাউন্টার রিসেট করা হয়েছে।',
       });
     } catch (err) {
+      const code = extractFirebaseErrorCode(err);
+      console.error(`[DemoQuotaReset] FAIL path=settings/demoUsage code=${code}`, err);
       setSectionFeedback({
         section: 'demo_seed',
         type: 'err',
@@ -599,6 +702,57 @@ export function AdminLaunchControlsView({
             )}
           </div>
         </div>
+
+        {seedSteps && (
+          <div className="rounded-2xl border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 bg-[#FAF6F0]/80 dark:bg-[#06231E]/80 p-3.5 sm:p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                ১-ক্লিক পাবলিক ডেমো চালুর ধাপসমূহ
+              </span>
+              <span className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                সম্পন্ন: {formatBnNumber(seedSteps.filter((s) => s.status === 'done').length)}/
+                {formatBnNumber(seedSteps.length)}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+              {seedSteps.map((step) => (
+                <div
+                  key={step.stepId}
+                  className={`rounded-xl border px-3 py-2 text-xs flex items-start gap-2 ${
+                    step.status === 'done'
+                      ? 'border-[#2FBF71]/40 bg-[#2FBF71]/10 text-[#177442] dark:text-[#7CE8AB]'
+                      : step.status === 'error'
+                        ? 'border-[#E4572E]/50 bg-[#E4572E]/12 text-[#B53714] dark:text-[#FFB09A]'
+                        : step.status === 'running'
+                          ? 'border-[#E9A426]/50 bg-[#E9A426]/12 text-[#8C5B04] dark:text-[#F6C86E]'
+                          : 'border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-transparent text-[#4C7169] dark:text-[#B9CFC9]'
+                  }`}
+                >
+                  {step.status === 'done' ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-[#2FBF71]" />
+                  ) : step.status === 'error' ? (
+                    <XCircle className="h-4 w-4 shrink-0 mt-0.5 text-[#E4572E]" />
+                  ) : step.status === 'running' ? (
+                    <Loader2 className="h-4 w-4 shrink-0 mt-0.5 animate-spin text-[#E9A426]" />
+                  ) : (
+                    <Circle className="h-4 w-4 shrink-0 mt-0.5 opacity-60" />
+                  )}
+                  <div className="min-w-0">
+                    <p className="font-bold leading-snug">{step.labelBn}</p>
+                    <p className="text-[10px] font-mono opacity-80 truncate" title={step.docPath}>
+                      {step.docPath}
+                    </p>
+                    {step.status === 'error' && step.errorCode && (
+                      <p className="text-[10px] font-mono font-semibold mt-0.5">
+                        কোড: {step.errorCode}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {renderSectionFeedback('demo_seed')}
 

@@ -21,8 +21,113 @@ import type {
 
 export const DEMO_TENANT_ID = 'xona_public_demo';
 export const DEMO_WIDGET_KEY = 'xona_demo_live_key';
+export const DEMO_AGENT_ID = 'demo_primary_agent';
 export const TEST_SHOP_TENANT_ID = 'xona_test_shop';
 export const TEST_SHOP_WIDGET_KEY = 'xona_test_shop_key';
+
+export type DemoSeedStepId = 'business' | 'widget' | 'agent' | 'balance' | 'enable';
+export type DemoSeedStepStatus = 'pending' | 'running' | 'done' | 'error';
+
+export interface DemoSeedStepProgress {
+  stepId: DemoSeedStepId;
+  labelBn: string;
+  docPath: string;
+  status: DemoSeedStepStatus;
+  errorCode?: string;
+  errorMessageBn?: string;
+}
+
+export function createInitialDemoSeedSteps(): DemoSeedStepProgress[] {
+  return [
+    {
+      stepId: 'business',
+      labelBn: 'ডেমো ব্যবসা',
+      docPath: `tenants/${DEMO_TENANT_ID}`,
+      status: 'pending',
+    },
+    {
+      stepId: 'widget',
+      labelBn: 'উইজেট',
+      docPath: `publicWidgets/${DEMO_WIDGET_KEY}`,
+      status: 'pending',
+    },
+    {
+      stepId: 'agent',
+      labelBn: 'এজেন্ট',
+      docPath: `tenants/${DEMO_TENANT_ID}/aiAgents/${DEMO_AGENT_ID} + knowledgeItems/*`,
+      status: 'pending',
+    },
+    {
+      stepId: 'balance',
+      labelBn: 'ব্যালান্স',
+      docPath: 'settings/demoUsage',
+      status: 'pending',
+    },
+    {
+      stepId: 'enable',
+      labelBn: 'চালু',
+      docPath: 'settings/launch',
+      status: 'pending',
+    },
+  ];
+}
+
+export class DemoSeedStepError extends Error {
+  readonly stepId: DemoSeedStepId;
+  readonly stepLabelBn: string;
+  readonly docPath: string;
+  readonly errorCode: string;
+
+  constructor(params: {
+    stepId: DemoSeedStepId;
+    stepLabelBn: string;
+    docPath: string;
+    errorCode: string;
+    message: string;
+  }) {
+    super(params.message);
+    this.name = 'DemoSeedStepError';
+    this.stepId = params.stepId;
+    this.stepLabelBn = params.stepLabelBn;
+    this.docPath = params.docPath;
+    this.errorCode = params.errorCode;
+  }
+}
+
+export function extractFirebaseErrorCode(err: unknown): string {
+  if (typeof err === 'object' && err !== null && 'code' in err) {
+    const raw = String((err as { code?: unknown }).code ?? '').trim();
+    if (raw) return raw.toLowerCase();
+  }
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err ?? '').toLowerCase();
+  if (msg.includes('missing or insufficient permissions') || msg.includes('permission-denied')) {
+    return 'permission-denied';
+  }
+  if (msg.includes('unauthenticated')) return 'unauthenticated';
+  if (msg.includes('deadline-exceeded') || msg.includes('timeout')) return 'deadline-exceeded';
+  if (msg.includes('unavailable') || msg.includes('offline') || msg.includes('network')) {
+    return 'unavailable';
+  }
+  return 'unknown';
+}
+
+async function withSeedTimeout<T>(promise: Promise<T>, label: string, ms = 15000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = globalThis.setTimeout(() => {
+      const err = new Error(`Firestore timeout (${ms}ms) at ${label}`) as Error & { code?: string };
+      err.code = 'deadline-exceeded';
+      reject(err);
+    }, ms);
+  });
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timer !== undefined) {
+      globalThis.clearTimeout(timer);
+    }
+  }
+}
 
 export const LAUNCH_SECTION_LABELS: Record<LaunchSectionKey, string> = {
   demo_hero: 'হিরো ও পাবলিক লাইভ ডেমো',
@@ -44,10 +149,7 @@ export interface LogAdminAuditParams {
 }
 
 export function translateDemoSeedErrorBn(stepLabel: string, err: unknown): string {
-  const code =
-    typeof err === 'object' && err !== null && 'code' in err
-      ? String((err as { code?: string }).code).toLowerCase()
-      : '';
+  const code = extractFirebaseErrorCode(err);
   const rawMessage = err instanceof Error ? err.message : String(err ?? '');
   const lower = rawMessage.toLowerCase();
 
@@ -57,16 +159,16 @@ export function translateDemoSeedErrorBn(stepLabel: string, err: unknown): strin
     lower.includes('permission-denied') ||
     lower.includes('permission denied')
   ) {
-    return `${stepLabel} ধাপে অনুমোদিত অ্যাক্সেস পাওয়া যায়নি — অনুগ্রহ করে নিশ্চিত করুন আপনার অ্যাকাউন্ট সুপার অ্যাডমিন হিসেবে অনুমোদিত এবং পুনরায় লগইন করে চেষ্টা করুন।`;
+    return `${stepLabel} ধাপে অনুমোদিত অ্যাক্সেস পাওয়া যায়নি (permission-denied) — অনুগ্রহ করে নিশ্চিত করুন আপনার অ্যাকাউন্ট সুপার অ্যাডমিন হিসেবে অনুমোদিত এবং সর্বশেষ Firestore Rules প্রকাশিত আছে।`;
   }
   if (code === 'unauthenticated' || lower.includes('unauthenticated')) {
-    return `${stepLabel} ধাপে অ্যাডমিন সেশন যাচাই হয়নি — অনুগ্রহ করে পুনরায় লগইন করে চেষ্টা করুন।`;
+    return `${stepLabel} ধাপে অ্যাডমিন সেশন যাচাই হয়নি (unauthenticated) — অনুগ্রহ করে পুনরায় লগইন করে চেষ্টা করুন।`;
   }
   if (code === 'unavailable' || lower.includes('offline') || lower.includes('network')) {
-    return `${stepLabel} ধাপে সার্ভারে সংযোগ পাওয়া যায়নি — ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।`;
+    return `${stepLabel} ধাপে সার্ভারে সংযোগ পাওয়া যায়নি (unavailable) — ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।`;
   }
   if (code === 'deadline-exceeded' || lower.includes('timeout')) {
-    return `${stepLabel} ধাপে সংযোগে বেশি সময় লেগেছে — অনুগ্রহ করে আবার চেষ্টা করুন।`;
+    return `${stepLabel} ধাপে সংযোগে বেশি সময় লেগেছে (deadline-exceeded) — অনুগ্রহ করে আবার চেষ্টা করুন।`;
   }
 
   const hasBangla = /[\u0980-\u09FF]/.test(rawMessage);
@@ -79,7 +181,7 @@ export function translateDemoSeedErrorBn(stepLabel: string, err: unknown): strin
     return rawMessage.trim();
   }
 
-  return `${stepLabel} ধাপে প্রক্রিয়া সম্পন্ন করা যায়নি — অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।`;
+  return `${stepLabel} ধাপে প্রক্রিয়া সম্পন্ন করা যায়নি (${code}) — অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।`;
 }
 
 function isFirestoreTimestamp(value: unknown): value is Timestamp {
@@ -146,22 +248,31 @@ export async function logAdminAudit(
   db: Firestore,
   params: LogAdminAuditParams,
 ): Promise<boolean> {
+  const ref = doc(collection(db, 'adminAuditLogs'));
+  const docPath = `adminAuditLogs/${ref.id}`;
   try {
-    const ref = doc(collection(db, 'adminAuditLogs'));
-    await setDoc(ref, {
-      action: params.action.slice(0, 80),
-      category: params.category,
-      targetType: params.targetType.slice(0, 40),
-      targetId: params.targetId.slice(0, 128),
-      targetLabel: params.targetLabel.slice(0, 160),
-      details: params.details.slice(0, 600),
-      actorUid: (params.actorUid || 'admin').slice(0, 128),
-      actorEmail: (params.actorEmail || 'super-admin').slice(0, 254),
-      createdAt: serverTimestamp(),
-    });
+    await withSeedTimeout(
+      setDoc(ref, {
+        action: params.action.slice(0, 80),
+        category: params.category,
+        targetType: params.targetType.slice(0, 40),
+        targetId: params.targetId.slice(0, 128),
+        targetLabel: params.targetLabel.slice(0, 160),
+        details: params.details.slice(0, 600),
+        actorUid: (params.actorUid || 'admin').slice(0, 128),
+        actorEmail: (params.actorEmail || 'super-admin').slice(0, 254),
+        createdAt: serverTimestamp(),
+      }),
+      docPath,
+      10000,
+    );
+    console.info(`[AdminAudit] OK path=${docPath} action=${params.action}`);
     return true;
   } catch (err) {
-    console.warn('Admin audit log write skipped:', err);
+    console.error(
+      `[AdminAudit] FAIL path=${docPath} code=${extractFirebaseErrorCode(err)}`,
+      err,
+    );
     return false;
   }
 }
@@ -175,19 +286,28 @@ export async function logLaunchHistory(
     actorEmail?: string | null;
   },
 ): Promise<boolean> {
+  const ref = doc(collection(db, 'launchHistory'));
+  const docPath = `launchHistory/${ref.id}`;
   try {
-    const ref = doc(collection(db, 'launchHistory'));
-    await setDoc(ref, {
-      section: params.section,
-      sectionLabel: LAUNCH_SECTION_LABELS[params.section],
-      summary: params.summary.slice(0, 400),
-      actorUid: (params.actorUid || 'admin').slice(0, 128),
-      actorEmail: (params.actorEmail || 'super-admin').slice(0, 254),
-      createdAt: serverTimestamp(),
-    });
+    await withSeedTimeout(
+      setDoc(ref, {
+        section: params.section,
+        sectionLabel: LAUNCH_SECTION_LABELS[params.section],
+        summary: params.summary.slice(0, 400),
+        actorUid: (params.actorUid || 'admin').slice(0, 128),
+        actorEmail: (params.actorEmail || 'super-admin').slice(0, 254),
+        createdAt: serverTimestamp(),
+      }),
+      docPath,
+      10000,
+    );
+    console.info(`[LaunchHistory] OK path=${docPath} section=${params.section}`);
     return true;
   } catch (err) {
-    console.warn('Launch history write skipped:', err);
+    console.error(
+      `[LaunchHistory] FAIL path=${docPath} code=${extractFirebaseErrorCode(err)}`,
+      err,
+    );
     return false;
   }
 }
@@ -219,27 +339,23 @@ export async function seedAndEnablePublicDemoTx(
     demoMaxCallsPerVisitorPerDay?: number;
     demoAllowedOrigins?: string[];
     refreshAuthToken?: () => Promise<void>;
+    onStepProgress?: (update: DemoSeedStepProgress) => void;
   },
 ): Promise<{
   demoTenantId: string;
   demoWidgetKey: string;
+  agentId: string;
   knowledgeCount: number;
+  auditLogged: boolean;
+  historyLogged: boolean;
 }> {
   const runWithTokenRetry = async <T>(fn: () => Promise<T>): Promise<T> => {
     try {
       return await fn();
     } catch (err) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: string }).code).toLowerCase()
-          : '';
-      const msg = err instanceof Error ? err.message.toLowerCase() : String(err ?? '').toLowerCase();
-      if (
-        params.refreshAuthToken &&
-        (code === 'permission-denied' ||
-          msg.includes('missing or insufficient permissions') ||
-          msg.includes('permission-denied'))
-      ) {
+      const code = extractFirebaseErrorCode(err);
+      if (params.refreshAuthToken && code === 'permission-denied') {
+        console.info('[DemoSeed] Retrying after forced Admin ID token refresh...');
         await params.refreshAuthToken();
         return await fn();
       }
@@ -247,11 +363,46 @@ export async function seedAndEnablePublicDemoTx(
     }
   };
 
+  const executeStep = async <T>(
+    stepId: DemoSeedStepId,
+    labelBn: string,
+    docPath: string,
+    fn: () => Promise<T>,
+  ): Promise<T> => {
+    console.info(`[DemoSeed] START step=${stepId} path=${docPath}`);
+    params.onStepProgress?.({ stepId, labelBn, docPath, status: 'running' });
+    try {
+      const result = await runWithTokenRetry(() => withSeedTimeout(fn(), docPath, 15000));
+      console.info(`[DemoSeed] OK step=${stepId} path=${docPath}`);
+      params.onStepProgress?.({ stepId, labelBn, docPath, status: 'done' });
+      return result;
+    } catch (err) {
+      const errorCode = extractFirebaseErrorCode(err);
+      const banglaMessage = translateDemoSeedErrorBn(labelBn, err);
+      console.error(`[DemoSeed] FAIL step=${stepId} path=${docPath} code=${errorCode}`, err);
+      params.onStepProgress?.({
+        stepId,
+        labelBn,
+        docPath,
+        status: 'error',
+        errorCode,
+        errorMessageBn: banglaMessage,
+      });
+      throw new DemoSeedStepError({
+        stepId,
+        stepLabelBn: labelBn,
+        docPath,
+        errorCode,
+        message: banglaMessage,
+      });
+    }
+  };
+
   if (params.refreshAuthToken) {
     try {
       await params.refreshAuthToken();
-    } catch {
-      // Non-fatal pre-refresh; proceed and let Firestore report real errors if any
+    } catch (refreshErr) {
+      console.warn('[DemoSeed] Pre-refresh warning:', refreshErr);
     }
   }
   const demoCapMinutes = Math.max(
@@ -296,33 +447,17 @@ export async function seedAndEnablePublicDemoTx(
 
   const launchRef = doc(db, 'settings', 'launch');
   let baseLaunch = params.existingLaunch;
-  let wasEnabledBefore = Boolean(params.existingLaunch.demoEnabled);
   try {
-    const existingLaunchSnap = await getDoc(launchRef);
+    const existingLaunchSnap = await withSeedTimeout(getDoc(launchRef), 'settings/launch', 10000);
     if (existingLaunchSnap.exists()) {
       const liveRaw = existingLaunchSnap.data() as Partial<LaunchSettings>;
-      wasEnabledBefore = liveRaw.demoEnabled === true;
       baseLaunch = mergeLaunchSettings({ ...liveRaw, ...params.existingLaunch });
     }
-  } catch {
-    // Non-fatal: continue with caller's existingLaunch
+  } catch (err) {
+    console.warn('[DemoSeed] Could not pre-read settings/launch (using local draft):', err);
   }
 
-  const rollbackHalfEnabledLaunch = async () => {
-    if (!wasEnabledBefore) return;
-    try {
-      await setDoc(
-        launchRef,
-        buildCleanLaunchSettingsDoc(baseLaunch, {
-          demoEnabled: false,
-        }),
-      );
-    } catch {
-      // Best-effort rollback only
-    }
-  };
-
-  // Step 1: Dedicated isolated Demo Tenant (NEVER touches Xona Test Shop or any real merchant)
+  // Step 1: ডেমো ব্যবসা (Dedicated isolated Demo Tenant — NEVER touches Xona Test Shop or any real merchant)
   const demoTenantRef = doc(db, 'tenants', DEMO_TENANT_ID);
   const demoTenantEditableFields = {
     businessName: 'Xona Demo',
@@ -374,8 +509,11 @@ export async function seedAndEnablePublicDemoTx(
     updatedAt: serverTimestamp(),
   };
 
-  try {
-    await runWithTokenRetry(async () => {
+  await executeStep(
+    'business',
+    'ডেমো ব্যবসা (Xona Demo)',
+    `tenants/${DEMO_TENANT_ID}`,
+    async () => {
       const existingTenantSnap = await getDoc(demoTenantRef);
       const existingData = existingTenantSnap.exists()
         ? (existingTenantSnap.data() as Record<string, unknown>)
@@ -420,16 +558,16 @@ export async function seedAndEnablePublicDemoTx(
         ...demoTenantEditableFields,
         createdAt,
       });
-    });
-  } catch (err) {
-    await rollbackHalfEnabledLaunch();
-    throw new Error(translateDemoSeedErrorBn('ডেমো ব্যবসা প্রোফাইল (Xona Demo)', err));
-  }
+    },
+  );
 
-  // Step 2: Public Widget doc (strict public metadata only, clean overwrite)
-  try {
-    const publicWidgetRef = doc(db, 'publicWidgets', DEMO_WIDGET_KEY);
-    await runWithTokenRetry(async () => {
+  // Step 2: উইজেট (strict public metadata only, deterministic ID = idempotent)
+  await executeStep(
+    'widget',
+    'উইজেট',
+    `publicWidgets/${DEMO_WIDGET_KEY}`,
+    async () => {
+      const publicWidgetRef = doc(db, 'publicWidgets', DEMO_WIDGET_KEY);
       await setDoc(publicWidgetRef, {
         widgetKey: DEMO_WIDGET_KEY,
         tenantId: DEMO_TENANT_ID,
@@ -442,13 +580,10 @@ export async function seedAndEnablePublicDemoTx(
         widgetRateLimitPerMinute: 3,
         updatedAt: serverTimestamp(),
       });
-    });
-  } catch (err) {
-    await rollbackHalfEnabledLaunch();
-    throw new Error(translateDemoSeedErrorBn('পাবলিক ডেমো উইজেট', err));
-  }
+    },
+  );
 
-  // Step 3: Curated Bangla Knowledge Base for Public Demo (6 deterministic items — clean full docs)
+  // Step 3: এজেন্ট ও বাংলা জ্ঞানভাণ্ডার (deterministic aiAgents/demo_primary_agent + 6 deterministic knowledge items)
   const demoKnowledge: {
     id: string;
     type: 'faq' | 'block';
@@ -507,21 +642,53 @@ export async function seedAndEnablePublicDemoTx(
     },
   ];
 
-  try {
-    await runWithTokenRetry(async () => {
-      const kbSnaps = await Promise.all(
-        demoKnowledge.map((item) =>
-          getDoc(doc(db, 'tenants', DEMO_TENANT_ID, 'knowledgeItems', item.id)),
+  await executeStep(
+    'agent',
+    'এজেন্ট ও জ্ঞানভাণ্ডার',
+    `tenants/${DEMO_TENANT_ID}/aiAgents/${DEMO_AGENT_ID} + knowledgeItems/*`,
+    async () => {
+      const demoAgentRef = doc(db, 'tenants', DEMO_TENANT_ID, 'aiAgents', DEMO_AGENT_ID);
+      const [existingAgentSnap, kbSnaps] = await Promise.all([
+        getDoc(demoAgentRef),
+        Promise.all(
+          demoKnowledge.map((item) =>
+            getDoc(doc(db, 'tenants', DEMO_TENANT_ID, 'knowledgeItems', item.id)),
+          ),
         ),
-      );
-      const kbBatch = writeBatch(db);
+      ]);
+
+      const prevAgent = existingAgentSnap.exists()
+        ? (existingAgentSnap.data() as Record<string, unknown>)
+        : null;
+      const agentCreatedAt =
+        prevAgent && isFirestoreTimestamp(prevAgent.createdAt)
+          ? prevAgent.createdAt
+          : serverTimestamp();
+
+      const batch = writeBatch(db);
+      batch.set(demoAgentRef, {
+        tenantId: DEMO_TENANT_ID,
+        name: 'জোনা — পাবলিক AI অ্যাসিস্ট্যান্ট',
+        roleTitle: 'পাবলিক লাইভ ভয়েস ডেমো',
+        voice: 'female',
+        tone: 'sales',
+        greeting: demoTenantEditableFields.aiSettings.greeting,
+        instructions:
+          'কাস্টমারের সাথে স্বাভাবিক ও আন্তরিক বাংলায় কথা বলুন। Xona কীভাবে ব্যবসার কল সামলায়, লাইভ প্যাকেজ ও দাম বুঝিয়ে দিন এবং আগ্রহী হলে অর্ডার কার্ডের মাধ্যমে প্যাকেজ নিতে বা ফ্রি ট্রায়াল অ্যাকাউন্ট খুলতে সাহায্য করুন।',
+        channelScope: 'widget',
+        active: true,
+        isDefault: true,
+        createdAt: agentCreatedAt,
+        updatedAt: serverTimestamp(),
+      });
+
       for (let i = 0; i < demoKnowledge.length; i++) {
         const item = demoKnowledge[i];
         const kbRef = doc(db, 'tenants', DEMO_TENANT_ID, 'knowledgeItems', item.id);
         const prevData = kbSnaps[i].exists() ? (kbSnaps[i].data() as Record<string, unknown>) : null;
         const createdAt =
           prevData && isFirestoreTimestamp(prevData.createdAt) ? prevData.createdAt : serverTimestamp();
-        kbBatch.set(kbRef, {
+        batch.set(kbRef, {
           tenantId: DEMO_TENANT_ID,
           type: item.type,
           category: item.category,
@@ -533,88 +700,75 @@ export async function seedAndEnablePublicDemoTx(
           updatedAt: serverTimestamp(),
         });
       }
-      await kbBatch.commit();
-    });
-  } catch (err) {
-    await rollbackHalfEnabledLaunch();
-    throw new Error(translateDemoSeedErrorBn('ডেমো বাংলা জ্ঞানভাণ্ডার', err));
-  }
+      await batch.commit();
+    },
+  );
 
-  // Step 4: Ensure clean settings/demoUsage counter doc exists
-  try {
+  // Step 4: ব্যালান্স ও ব্যবহার কাউন্টার (settings/demoUsage)
+  await executeStep('balance', 'ব্যালান্স ও কাউন্টার', 'settings/demoUsage', async () => {
     const demoUsageRef = doc(db, 'settings', 'demoUsage');
-    await runWithTokenRetry(async () => {
-      const existingUsageSnap = await getDoc(demoUsageRef);
-      const prev = existingUsageSnap.exists()
-        ? (existingUsageSnap.data() as Record<string, unknown>)
-        : null;
-      const totalCalls =
-        prev && typeof prev.totalCalls === 'number' && Number.isFinite(prev.totalCalls) && prev.totalCalls >= 0
-          ? Math.min(10000000, prev.totalCalls)
-          : 0;
-      const totalMinutesUsed =
-        prev &&
-        typeof prev.totalMinutesUsed === 'number' &&
-        Number.isFinite(prev.totalMinutesUsed) &&
-        prev.totalMinutesUsed >= 0
-          ? Math.min(10000000, prev.totalMinutesUsed)
-          : 0;
-      const todayCalls =
-        prev && typeof prev.todayCalls === 'number' && Number.isFinite(prev.todayCalls) && prev.todayCalls >= 0
-          ? Math.min(100000, prev.todayCalls)
-          : 0;
-      const todayMinutesUsed =
-        prev &&
-        typeof prev.todayMinutesUsed === 'number' &&
-        Number.isFinite(prev.todayMinutesUsed) &&
-        prev.todayMinutesUsed >= 0
-          ? Math.min(100000, prev.todayMinutesUsed)
-          : 0;
-      const todayDateKey =
-        prev &&
-        typeof prev.todayDateKey === 'string' &&
-        prev.todayDateKey.length >= 8 &&
-        prev.todayDateKey.length <= 16
-          ? prev.todayDateKey
-          : getDhakaDateKey();
+    const existingUsageSnap = await getDoc(demoUsageRef);
+    const prev = existingUsageSnap.exists()
+      ? (existingUsageSnap.data() as Record<string, unknown>)
+      : null;
+    const totalCalls =
+      prev && typeof prev.totalCalls === 'number' && Number.isFinite(prev.totalCalls) && prev.totalCalls >= 0
+        ? Math.min(10000000, prev.totalCalls)
+        : 0;
+    const totalMinutesUsed =
+      prev &&
+      typeof prev.totalMinutesUsed === 'number' &&
+      Number.isFinite(prev.totalMinutesUsed) &&
+      prev.totalMinutesUsed >= 0
+        ? Math.min(10000000, prev.totalMinutesUsed)
+        : 0;
+    const todayCalls =
+      prev && typeof prev.todayCalls === 'number' && Number.isFinite(prev.todayCalls) && prev.todayCalls >= 0
+        ? Math.min(100000, prev.todayCalls)
+        : 0;
+    const todayMinutesUsed =
+      prev &&
+      typeof prev.todayMinutesUsed === 'number' &&
+      Number.isFinite(prev.todayMinutesUsed) &&
+      prev.todayMinutesUsed >= 0
+        ? Math.min(100000, prev.todayMinutesUsed)
+        : 0;
+    const todayDateKey =
+      prev &&
+      typeof prev.todayDateKey === 'string' &&
+      prev.todayDateKey.length >= 8 &&
+      prev.todayDateKey.length <= 16
+        ? prev.todayDateKey
+        : getDhakaDateKey();
 
-      await setDoc(demoUsageRef, {
-        totalCalls,
-        totalMinutesUsed,
-        todayCalls,
-        todayMinutesUsed,
-        todayDateKey,
-        updatedAt: serverTimestamp(),
-      });
+    await setDoc(demoUsageRef, {
+      totalCalls,
+      totalMinutesUsed,
+      todayCalls,
+      todayMinutesUsed,
+      todayDateKey,
+      updatedAt: serverTimestamp(),
     });
-  } catch (err) {
-    await rollbackHalfEnabledLaunch();
-    throw new Error(translateDemoSeedErrorBn('ডেমো ব্যবহার কাউন্টার', err));
-  }
+  });
 
-  // Step 5 (LAST): Enable settings/launch ONLY AFTER all demo prerequisites have succeeded
-  try {
-    await runWithTokenRetry(async () => {
-      await setDoc(
-        launchRef,
-        buildCleanLaunchSettingsDoc(baseLaunch, {
-          demoEnabled: true,
-          demoTenantId: DEMO_TENANT_ID,
-          demoWidgetKey: DEMO_WIDGET_KEY,
-          demoCapMinutes,
-          demoBudgetMinutes,
-          demoDailyCapMinutes,
-          demoMaxCallsPerVisitorPerDay,
-          demoAllowedOrigins: safeOrigins,
-        }),
-      );
-    });
-  } catch (err) {
-    await rollbackHalfEnabledLaunch();
-    throw new Error(translateDemoSeedErrorBn('পাবলিক ডেমো চালু সেটিংস', err));
-  }
+  // Step 5 (LAST): চালু (Enable settings/launch ONLY AFTER all demo prerequisites have succeeded)
+  await executeStep('enable', 'পাবলিক ডেমো চালু', 'settings/launch', async () => {
+    await setDoc(
+      launchRef,
+      buildCleanLaunchSettingsDoc(baseLaunch, {
+        demoEnabled: true,
+        demoTenantId: DEMO_TENANT_ID,
+        demoWidgetKey: DEMO_WIDGET_KEY,
+        demoCapMinutes,
+        demoBudgetMinutes,
+        demoDailyCapMinutes,
+        demoMaxCallsPerVisitorPerDay,
+        demoAllowedOrigins: safeOrigins,
+      }),
+    );
+  });
 
-  await Promise.all([
+  const [auditLogged, historyLogged] = await Promise.all([
     logAdminAudit(db, {
       action: 'enable_public_demo',
       category: 'demo',
@@ -627,16 +781,23 @@ export async function seedAndEnablePublicDemoTx(
     }),
     logLaunchHistory(db, {
       section: 'demo_hero',
-      summary: `পাবলিক লাইভ ডেমো চালু করা হয়েছে (Xona Demo, উইজেট কী: ${DEMO_WIDGET_KEY}, বাজেট ${formatBnNumber(demoBudgetMinutes)} মিনিট, দৈনিক ${formatBnNumber(demoDailyCapMinutes)} মিনিট)`,
+      summary: `পাবলিক লাইভ ডেমো চালু করা হয়েছে (Xona Demo, এজেন্ট: ${DEMO_AGENT_ID}, উইজেট কী: ${DEMO_WIDGET_KEY}, বাজেট ${formatBnNumber(demoBudgetMinutes)} মিনিট, দৈনিক ${formatBnNumber(demoDailyCapMinutes)} মিনিট)`,
       actorUid: params.actorUid,
       actorEmail: params.actorEmail,
     }),
   ]);
 
+  console.info(
+    `[DemoSeed] COMPLETE tenant=${DEMO_TENANT_ID} widget=${DEMO_WIDGET_KEY} agent=${DEMO_AGENT_ID} kb=${demoKnowledge.length} auditLogged=${auditLogged} historyLogged=${historyLogged}`,
+  );
+
   return {
     demoTenantId: DEMO_TENANT_ID,
     demoWidgetKey: DEMO_WIDGET_KEY,
+    agentId: DEMO_AGENT_ID,
     knowledgeCount: demoKnowledge.length,
+    auditLogged,
+    historyLogged,
   };
 }
 

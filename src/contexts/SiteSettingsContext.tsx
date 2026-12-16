@@ -609,6 +609,7 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
       const merged = mergeLaunchSettings({ ...launchSettings, ...patch });
       const cleanDoc = buildCleanLaunchSettingsDoc(merged);
 
+      console.info(`[LaunchControl] START section=${section} path=settings/launch`);
       try {
         await setDoc(doc(adminDb, 'settings', 'launch'), cleanDoc);
         if (section === 'demo_hero') {
@@ -624,7 +625,9 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
           actorUid,
           actorEmail,
         });
+        console.info(`[LaunchControl] OK section=${section} path=settings/launch`);
       } catch (error) {
+        console.error(`[LaunchControl] FAIL section=${section} path=settings/launch`, error);
         handleAdminFirestoreError(error, OperationType.WRITE, 'settings/launch');
       }
     },
@@ -659,6 +662,11 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
     return rawPlansError;
   }, [plansQueryFailed, catalogFromPlans.length, fallbackCatalogFromSettings.length, rawPlansError]);
 
+  const effectiveLaunchSettings = useMemo<LaunchSettings>(
+    () => ({ ...launchSettings, trialMinutes }),
+    [launchSettings, trialMinutes],
+  );
+
   return (
     <SiteSettingsContext.Provider
       value={{
@@ -673,7 +681,7 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
         plansLoaded,
         plansError,
         retryPlans,
-        launchSettings: { ...launchSettings, trialMinutes },
+        launchSettings: effectiveLaunchSettings,
         demoUsage,
         demoUsageLoaded,
         platformSecurityLoaded,

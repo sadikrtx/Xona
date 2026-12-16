@@ -42,7 +42,7 @@ function maskWorkerUrl(rawUrl: string): string {
   }
 }
 
-export function BrainWorkerCard() {
+export function BrainWorkerCard({ id = 'settings-worker' }: { id?: string }) {
   const { workerUrl, settingsLoaded, updateWorkerUrl } = useSiteSettings();
 
   const [editing, setEditing] = useState(false);
@@ -259,36 +259,50 @@ export function BrainWorkerCard() {
     }
   };
 
+  const statusBadge = !workerUrl
+    ? { label: 'সেট নেই', tone: 'bg-[#E9A426]/15 text-[#8F5F09] dark:text-[#E9A426]' }
+    : healthResult?.state === 'ok'
+      ? { label: 'সচল', tone: 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]' }
+      : healthResult
+        ? { label: 'সমস্যা আছে', tone: 'bg-[#E4572E]/15 text-[#B53714] dark:text-[#FFB09A]' }
+        : { label: 'সংরক্ষিত', tone: 'bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#2FBF71]/15 dark:text-[#7CE8AB]' };
+
   return (
-    <div className="lg:col-span-6 xona-glass p-6 sm:p-8 flex flex-col justify-between">
+    <section
+      id={id}
+      className="scroll-mt-28 xona-glass p-6 sm:p-7 flex flex-col justify-between space-y-5"
+    >
       <div>
-        <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
           <div>
-            <div className="inline-flex items-center gap-2 text-[#0E6B5C] dark:text-[#E9A426] mb-2">
+            <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
               <Cpu className="h-4 w-4" strokeWidth={1.8} />
-              <span className="text-xs font-semibold">
-                ভয়েস ইঞ্জিন সংযোগ · {IS_TEST ? 'TEST Worker' : 'প্রোডাকশন Worker'} ({ACTIVE_FIREBASE_PROJECT_ID})
-              </span>
-            </div>
-            <h2 className="font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              <span>কানেকশন</span>
+            </p>
+            <h2 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
               Brain Worker
             </h2>
           </div>
 
-          {!showEditForm && (
-            <button
-              type="button"
-              onClick={handleOpenEdit}
-              className="xona-btn-secondary px-4 py-2 text-xs sm:text-sm cursor-pointer"
-            >
-              <Pencil className="h-3.5 w-3.5" strokeWidth={1.9} />
-              <span>এডিট</span>
-            </button>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            <span className={`rounded-full px-3 py-1 text-xs font-bold whitespace-nowrap ${statusBadge.tone}`}>
+              {statusBadge.label}
+            </span>
+            {!showEditForm && (
+              <button
+                type="button"
+                onClick={handleOpenEdit}
+                className="xona-btn-secondary px-3.5 py-1.5 text-xs cursor-pointer whitespace-nowrap"
+              >
+                <Pencil className="h-3.5 w-3.5" strokeWidth={1.9} />
+                <span>এডিট</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        <p className="mt-2 text-sm text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
-          Cloudflare-এ চলা <span className="font-mono text-xs">xona-brain</span> Worker-এর বেস URL এখানে যুক্ত করুন। সব কলের সেশন ও মিনিট হিসাব এই Worker-এর মাধ্যমে চলবে।
+        <p className="mt-3 text-xs sm:text-sm text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
+          Cloudflare-এ চলা <span className="font-mono text-xs">xona-brain</span> Worker-এর বেস URL। সব লাইভ কল সেশন ও মিনিট হিসাব এই Worker-এর মাধ্যমে চলে।
         </p>
 
         {!settingsLoaded ? (
@@ -439,6 +453,6 @@ export function BrainWorkerCard() {
           </form>
         )}
       </div>
-    </div>
+    </section>
   );
 }

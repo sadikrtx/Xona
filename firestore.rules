@@ -1192,7 +1192,8 @@ service cloud.firestore {
     function isValidPaymentSettings(d) {
       return d.keys().hasAll(['payVerifyEnabled', 'payBaseUrl', 'payWebUrl', 'updatedAt']) &&
         d.keys().hasOnly(['payVerifyEnabled', 'payBaseUrl', 'payWebUrl', 'supportWhatsApp', 'environment', 'updatedAt']) &&
-        d.payVerifyEnabled is bool && reqStr(d, 'payBaseUrl', 8, 300) && reqStr(d, 'payWebUrl', 8, 300) &&
+        d.payVerifyEnabled is bool && optStrNN(d, 'payBaseUrl', 300) && optStrNN(d, 'payWebUrl', 300) &&
+        (!d.payVerifyEnabled || (reqStr(d, 'payBaseUrl', 8, 300) && reqStr(d, 'payWebUrl', 8, 300))) &&
         optStr(d, 'supportWhatsApp', 30) &&
         (!('environment' in d) || d.environment in ['test', 'production']) &&
         d.updatedAt is timestamp;

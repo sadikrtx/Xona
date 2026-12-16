@@ -1,15 +1,17 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   Check,
+  CheckCircle2,
   Copy,
   KeyRound,
   Loader2,
   Lock,
-  MessageCircle,
   Pencil,
   Save,
   ShieldAlert,
   ShieldCheck,
+  XCircle,
 } from 'lucide-react';
 import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { useAuth } from '../../contexts/AuthContext';
@@ -19,14 +21,16 @@ import {
   DEFAULT_PAYVERIFY_BASE_URL,
   DEFAULT_PAYVERIFY_WEB_URL,
   isSafeHttpsUrl,
+  testWorkerPayVerifyConnection,
   translateFirestoreBillingError,
+  type WorkerPayVerifyTestResult,
 } from '../../lib/billingUtils';
-import { ACTIVE_FIREBASE_PROJECT_ID, APP_ENV, IS_TEST } from '../../lib/environment';
-import { adminDb as db } from '../../lib/firebase';
+import { APP_ENV, IS_TEST, isProductionWorkerUrl } from '../../lib/environment';
+import { adminAuth, adminDb as db } from '../../lib/firebase';
 import { maskSecretValue } from '../../lib/supportAssistantUtils';
 import type { PaymentSettings, PayVerifyConnectionSecrets } from '../../types/xona';
 
-export function PayVerifyConnectionCard() {
+export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: string }) {
   const { adminUser } = useAuth();
   const { workerUrl } = useSiteSettings();
 
@@ -38,21 +42,24 @@ export function PayVerifyConnectionCard() {
 
   const [editing, setEditing] = useState(false);
   const [payVerifyEnabled, setPayVerifyEnabled] = useState(false);
-  const [payBaseUrl, setPayBaseUrl] = useState(DEFAULT_PAYVERIFY_BASE_URL);
-  const [payWebUrl, setPayWebUrl] = useState(DEFAULT_PAYVERIFY_WEB_URL);
-  const [supportWhatsApp, setSupportWhatsApp] = useState('');
+  const [payBaseUrl, setPayBaseUrl] = useState(IS_TEST ? '' : DEFAULT_PAYVERIFY_BASE_URL);
+  const [payWebUrl, setPayWebUrl] = useState(IS_TEST ? '' : DEFAULT_PAYVERIFY_WEB_URL);
   const [storeId, setStoreId] = useState('');
   const [storeKey, setStoreKey] = useState('');
   const [webhookSecret, setWebhookSecret] = useState('');
 
   const [savingPayment, setSavingPayment] = useState(false);
+  const [togglingEnabled, setTogglingEnabled] = useState(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
-  const [paymentSavedNotice, setPaymentSavedNotice] = useState(false);
+  const [paymentSavedNotice, setPaymentSavedNotice] = useState<string | null>(null);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
+
+  const [testingConnection, setTestingConnection] = useState(false);
+  const [testResult, setTestResult] = useState<WorkerPayVerifyTestResult | null>(null);
 
   const paymentDirtyRef = useRef(false);
 
-  // 1. Subscribe to settings/payment (non-secret status & URLs)
+  // 1. Subscribe to settings/payment (non-secret status & URLs; supportWhatsApp preserved via merge:true)
   useEffect(() => {
     const unsub = onSnapshot(
       doc(db, 'settings', 'payment'),
@@ -65,22 +72,22 @@ export function PayVerifyConnectionCard() {
             setPayBaseUrl(
               typeof data.payBaseUrl === 'string' && data.payBaseUrl.trim()
                 ? data.payBaseUrl.trim()
-                : DEFAULT_PAYVERIFY_BASE_URL,
+                : IS_TEST
+                  ? ''
+                  : DEFAULT_PAYVERIFY_BASE_URL,
             );
             setPayWebUrl(
               typeof data.payWebUrl === 'string' && data.payWebUrl.trim()
                 ? data.payWebUrl.trim()
-                : DEFAULT_PAYVERIFY_WEB_URL,
-            );
-            setSupportWhatsApp(
-              typeof data.supportWhatsApp === 'string' ? data.supportWhatsApp : '',
+                : IS_TEST
+                  ? ''
+                  : DEFAULT_PAYVERIFY_WEB_URL,
             );
           } else {
             setSavedPayment(null);
             setPayVerifyEnabled(false);
             setPayBaseUrl(IS_TEST ? '' : DEFAULT_PAYVERIFY_BASE_URL);
             setPayWebUrl(IS_TEST ? '' : DEFAULT_PAYVERIFY_WEB_URL);
-            setSupportWhatsApp('');
           }
         }
         setPaymentLoaded(true);
@@ -123,6 +130,7 @@ export function PayVerifyConnectionCard() {
 
   const hasSavedConnection = Boolean(
     savedPayment?.payBaseUrl ||
+      savedPayment?.payWebUrl ||
       savedSecrets?.storeId ||
       savedSecrets?.storeKey ||
       savedSecrets?.webhookSecret,
@@ -130,10 +138,44 @@ export function PayVerifyConnectionCard() {
   const isLocked = hasSavedConnection && !editing;
   const isReady = paymentLoaded && secretsLoaded;
 
+  const hasUnsavedChanges = useMemo(() => {
+    if (!hasSavedConnection) {
+      // Fresh environment with no saved credentials yet
+      return true;
+    }
+    if (editing) return true;
+    const savedBase = (savedPayment?.payBaseUrl || '').trim();
+    const savedWeb = (savedPayment?.payWebUrl || '').trim();
+    const savedEnabled = savedPayment?.payVerifyEnabled === true;
+    const savedId = (savedSecrets?.storeId || '').trim();
+    const savedKey = (savedSecrets?.storeKey || '').trim();
+    const savedHook = (savedSecrets?.webhookSecret || '').trim();
+    return (
+      payVerifyEnabled !== savedEnabled ||
+      payBaseUrl.trim() !== savedBase ||
+      payWebUrl.trim() !== savedWeb ||
+      storeId.trim() !== savedId ||
+      storeKey.trim() !== savedKey ||
+      webhookSecret.trim() !== savedHook
+    );
+  }, [
+    hasSavedConnection,
+    editing,
+    savedPayment,
+    savedSecrets,
+    payVerifyEnabled,
+    payBaseUrl,
+    payWebUrl,
+    storeId,
+    storeKey,
+    webhookSecret,
+  ]);
+
   const handleOpenEdit = () => {
     paymentDirtyRef.current = false;
     setPaymentError(null);
-    setPaymentSavedNotice(false);
+    setPaymentSavedNotice(null);
+    setTestResult(null);
     setEditing(true);
   };
 
@@ -144,7 +186,6 @@ export function PayVerifyConnectionCard() {
       setPayVerifyEnabled(savedPayment.payVerifyEnabled === true);
       setPayBaseUrl(savedPayment.payBaseUrl || (IS_TEST ? '' : DEFAULT_PAYVERIFY_BASE_URL));
       setPayWebUrl(savedPayment.payWebUrl || (IS_TEST ? '' : DEFAULT_PAYVERIFY_WEB_URL));
-      setSupportWhatsApp(savedPayment.supportWhatsApp || '');
     }
     if (savedSecrets) {
       setStoreId(savedSecrets.storeId || '');
@@ -154,14 +195,78 @@ export function PayVerifyConnectionCard() {
     setEditing(false);
   };
 
+  const handleTogglePayVerifyEnabled = async (nextEnabled: boolean) => {
+    setPaymentError(null);
+    setPaymentSavedNotice(null);
+    setTestResult(null);
+
+    // Inside edit form or initial un-saved setup: update draft only until user saves
+    if (!isLocked) {
+      paymentDirtyRef.current = true;
+      setPayVerifyEnabled(nextEnabled);
+      return;
+    }
+
+    // Locked mode: persist toggle immediately without resetting any credentials or supportWhatsApp
+    const currentBase = (savedPayment?.payBaseUrl || '').trim();
+    const currentWeb = (savedPayment?.payWebUrl || '').trim();
+
+    if (nextEnabled && (!isSafeHttpsUrl(currentBase) || !isSafeHttpsUrl(currentWeb))) {
+      setPaymentError('চালু করার আগে PayVerify API Base URL ও Web URL পূরণ করে সংরক্ষণ করুন।');
+      setEditing(true);
+      setPayVerifyEnabled(true);
+      paymentDirtyRef.current = true;
+      return;
+    }
+
+    setTogglingEnabled(true);
+    setPayVerifyEnabled(nextEnabled);
+    try {
+      await setDoc(
+        doc(db, 'settings', 'payment'),
+        {
+          payVerifyEnabled: nextEnabled,
+          payBaseUrl: currentBase,
+          payWebUrl: currentWeb,
+          environment: APP_ENV,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+
+      if (adminUser?.email) {
+        void logAdminAudit(db, {
+          action: 'toggle_payverify_enabled',
+          category: 'settings',
+          targetType: 'settings',
+          targetId: 'payment',
+          targetLabel: `PayVerify ${IS_TEST ? 'TEST স্টোর' : 'প্রোডাকশন স্টোর'}`,
+          details: `পরিবেশ: ${APP_ENV} · PayVerify ${nextEnabled ? 'চালু করা হয়েছে' : 'বন্ধ করা হয়েছে'}`,
+          actorUid: adminUser.uid,
+          actorEmail: adminUser.email,
+        });
+      }
+
+      setPaymentSavedNotice(
+        nextEnabled ? 'PayVerify পেমেন্ট চালু করা হয়েছে।' : 'PayVerify পেমেন্ট বন্ধ করা হয়েছে।',
+      );
+      window.setTimeout(() => setPaymentSavedNotice(null), 3500);
+    } catch (err) {
+      setPayVerifyEnabled(savedPayment?.payVerifyEnabled === true);
+      setPaymentError(translateFirestoreBillingError(err, 'payment'));
+    } finally {
+      setTogglingEnabled(false);
+    }
+  };
+
   const handleSavePaymentSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     setPaymentError(null);
-    setPaymentSavedNotice(false);
+    setPaymentSavedNotice(null);
+    setTestResult(null);
 
     const cleanBase = payBaseUrl.trim().replace(/\/+$/, '');
     const cleanWeb = payWebUrl.trim().replace(/\/+$/, '');
-    const cleanSupport = supportWhatsApp.trim().slice(0, 30);
     const cleanStoreId = storeId.trim().slice(0, 120);
     const cleanStoreKey = storeKey.trim().slice(0, 300);
     const cleanWebhookSecret = webhookSecret.trim().slice(0, 300);
@@ -177,14 +282,13 @@ export function PayVerifyConnectionCard() {
 
     setSavingPayment(true);
     try {
-      // 1. Merchant-safe payment status & URLs (ZERO keys)
+      // 1. Merchant-safe payment status & URLs (ZERO keys; preserves supportWhatsApp via merge:true)
       await setDoc(
         doc(db, 'settings', 'payment'),
         {
           payVerifyEnabled,
           payBaseUrl: cleanBase,
           payWebUrl: cleanWeb,
-          supportWhatsApp: cleanSupport || null,
           environment: APP_ENV,
           updatedAt: serverTimestamp(),
         },
@@ -220,14 +324,55 @@ export function PayVerifyConnectionCard() {
 
       paymentDirtyRef.current = false;
       setEditing(false);
-      setPaymentSavedNotice(true);
-      window.setTimeout(() => setPaymentSavedNotice(false), 4000);
+      setPaymentSavedNotice('PayVerify সেটিংস নিরাপদে সংরক্ষণ ও লক করা হয়েছে।');
+      window.setTimeout(() => setPaymentSavedNotice(null), 4000);
     } catch (err) {
       console.error('Failed to save payment settings:', err);
-      setPaymentSavedNotice(false);
+      setPaymentSavedNotice(null);
       setPaymentError(translateFirestoreBillingError(err, 'payment'));
     } finally {
       setSavingPayment(false);
+    }
+  };
+
+  const handleTestConnection = async () => {
+    if (hasUnsavedChanges || testingConnection) return;
+
+    setTestingConnection(true);
+    setTestResult(null);
+    setPaymentError(null);
+
+    try {
+      const idToken = adminAuth.currentUser ? await adminAuth.currentUser.getIdToken() : '';
+      const result = await testWorkerPayVerifyConnection({
+        workerUrl,
+        environment: APP_ENV,
+        payVerifyEnabled: savedPayment?.payVerifyEnabled === true,
+        payBaseUrl: savedPayment?.payBaseUrl || '',
+        payWebUrl: savedPayment?.payWebUrl || '',
+        storeId: savedSecrets?.storeId || '',
+        storeKeyPresent: Boolean(savedSecrets?.storeKey?.trim()),
+        webhookSecretPresent: Boolean(savedSecrets?.webhookSecret?.trim()),
+        idToken,
+        isTestEnv: IS_TEST,
+        isProdWorkerUrl: isProductionWorkerUrl(workerUrl),
+      });
+      setTestResult(result);
+    } catch (err) {
+      setTestResult({
+        ok: false,
+        timeLabel: new Intl.DateTimeFormat('bn-BD', {
+          hour: 'numeric',
+          minute: '2-digit',
+          second: '2-digit',
+        }).format(new Date()),
+        message:
+          err instanceof Error && err.message.trim()
+            ? err.message.trim()
+            : 'সংযোগ পরীক্ষা সম্পন্ন করা যায়নি।',
+      });
+    } finally {
+      setTestingConnection(false);
     }
   };
 
@@ -246,38 +391,36 @@ export function PayVerifyConnectionCard() {
   };
 
   return (
-    <section className="xona-glass p-6 sm:p-8 space-y-6">
-      <div className="flex flex-col md:flex-row md:items-start justify-between gap-4 pb-5 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
-        <div className="max-w-2xl">
-          <div className="inline-flex items-center gap-2 text-[#0E6B5C] dark:text-[#E9A426] mb-1.5">
+    <section id={id} className="scroll-mt-28 xona-glass p-6 sm:p-7 space-y-5">
+      {/* Uniform Card Header: Eyebrow + Title + Live Status Badge */}
+      <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
+        <div>
+          <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
             <KeyRound className="h-4 w-4" strokeWidth={1.8} />
-            <span className="text-xs font-semibold">
-              PayVerify গেটওয়ে সংযোগ · {IS_TEST ? 'TEST স্টোর' : 'প্রোডাকশন স্টোর'} ({ACTIVE_FIREBASE_PROJECT_ID})
-            </span>
-          </div>
-          <h2 className="font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            পেমেন্ট ও ওয়েবহুক সেটিংস
+            <span>পেমেন্ট</span>
+          </p>
+          <h2 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+            PayVerify সংযোগ
           </h2>
-          <p className="mt-1.5 text-sm text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
-            {IS_TEST
-              ? 'এখানে শুধুমাত্র TEST পরিবেশের PayVerify টেস্ট স্টোর সংযোগ সংরক্ষিত থাকবে — এটি কখনোই প্রোডাকশন স্টোর বা রিয়েল পেমেন্টের সাথে মিশবে না। সংরক্ষণের পর সব কী মাস্ক ও লক থাকে।'
-              : 'PayVerify প্রোডাকশন স্টোরের Store Key ও Webhook Secret শুধুমাত্র সুপার অ্যাডমিনের জন্য সংরক্ষিত ও লক থাকে এবং Worker সিক্রেটে (wrangler secret put) ব্যবহৃত হয় — মার্চেন্টরা কখনোই কী দেখতে পায় না।'}
+          <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed max-w-2xl">
+            Store Key ও Webhook Secret শুধুমাত্র সুপার অ্যাডমিনের জন্য সংরক্ষিত ও লক থাকে এবং সার্ভার-সাইড Worker ভেরিফিকেশনে ব্যবহৃত হয়।
           </p>
         </div>
 
-        <div className="flex items-center gap-2 text-xs font-semibold shrink-0">
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold whitespace-nowrap shrink-0 ${
+            payVerifyEnabled
+              ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
+              : 'bg-[#E9A426]/15 text-[#8F5F09] dark:text-[#E9A426]'
+          }`}
+        >
           {payVerifyEnabled ? (
-            <span className="inline-flex items-center gap-1.5 text-[#2FBF71]">
-              <ShieldCheck className="h-4 w-4" strokeWidth={2} />
-              <span>PayVerify চালু আছে</span>
-            </span>
+            <ShieldCheck className="h-3.5 w-3.5" strokeWidth={2} />
           ) : (
-            <span className="inline-flex items-center gap-1.5 text-[#E9A426]">
-              <ShieldAlert className="h-4 w-4" strokeWidth={2} />
-              <span>PayVerify বন্ধ আছে</span>
-            </span>
+            <ShieldAlert className="h-3.5 w-3.5" strokeWidth={2} />
           )}
-        </div>
+          <span>{payVerifyEnabled ? 'PayVerify চালু আছে' : 'PayVerify বন্ধ আছে'}</span>
+        </span>
       </div>
 
       {!isReady ? (
@@ -285,15 +428,39 @@ export function PayVerifyConnectionCard() {
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-7 space-y-4">
+            {/* Explicit Enable Toggle — Always directly accessible */}
+            <label className="flex items-center justify-between gap-3 rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/65 px-4 py-3.5 cursor-pointer">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                  PayVerify পেমেন্ট চালু রাখুন
+                </p>
+                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                  চালু থাকলে মার্চেন্ট বিলিংয়ে স্বয়ংক্রিয় মোবাইল ব্যাংকিং পেমেন্ট সচল হয়
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {togglingEnabled && (
+                  <Loader2 className="h-4 w-4 animate-spin text-[#0E6B5C] dark:text-[#E9A426]" />
+                )}
+                <input
+                  type="checkbox"
+                  checked={payVerifyEnabled}
+                  disabled={togglingEnabled || savingPayment}
+                  onChange={(e) => void handleTogglePayVerifyEnabled(e.target.checked)}
+                  className="h-5 w-5 accent-[#0E6B5C] dark:accent-[#E9A426] cursor-pointer"
+                />
+              </div>
+            </label>
+
             {paymentError && (
-              <p className="text-sm text-[#E4572E]" role="alert">
+              <p className="text-xs sm:text-sm font-medium text-[#E4572E]" role="alert">
                 {paymentError}
               </p>
             )}
             {paymentSavedNotice && (
-              <p className="inline-flex items-center gap-1.5 text-sm text-[#2FBF71]">
-                <Check className="h-4 w-4" strokeWidth={2.2} />
-                <span>পেমেন্ট সেটিংস নিরাপদে সংরক্ষণ ও লক করা হয়েছে।</span>
+              <p className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-[#177442] dark:text-[#7CE8AB]">
+                <Check className="h-4 w-4 shrink-0" strokeWidth={2.2} />
+                <span>{paymentSavedNotice}</span>
               </p>
             )}
 
@@ -303,14 +470,12 @@ export function PayVerifyConnectionCard() {
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426]">
                     <Lock className="h-3.5 w-3.5" />
-                    <span>
-                      সংরক্ষিত ও লক করা {IS_TEST ? 'TEST' : 'প্রোডাকশন'} স্টোর কানেকশন (মাস্ক করা)
-                    </span>
+                    <span>সংরক্ষিত ও লক করা কানেকশন (মাস্ক করা)</span>
                   </span>
                   <button
                     type="button"
                     onClick={handleOpenEdit}
-                    className="xona-btn-secondary px-3 py-1.5 text-xs cursor-pointer"
+                    className="xona-btn-secondary px-3 py-1.5 text-xs cursor-pointer whitespace-nowrap"
                   >
                     <Pencil className="h-3.5 w-3.5" />
                     <span>এডিট</span>
@@ -319,7 +484,9 @@ export function PayVerifyConnectionCard() {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <div className="rounded-xl bg-white/80 dark:bg-[#0A2E27]/80 border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 p-3">
-                    <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">PayVerify API Base URL</p>
+                    <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">
+                      PayVerify API Base URL
+                    </p>
                     <p className="mt-1 font-mono font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
                       {savedPayment?.payBaseUrl || 'সেট করা নেই'}
                     </p>
@@ -331,29 +498,29 @@ export function PayVerifyConnectionCard() {
                     </p>
                   </div>
                   <div className="rounded-xl bg-white/80 dark:bg-[#0A2E27]/80 border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 p-3">
-                    <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">
-                      Store ID ({IS_TEST ? 'TEST' : 'প্রোডাকশন'})
-                    </p>
+                    <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">Store ID</p>
                     <p className="mt-1 font-mono font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
                       {savedSecrets?.storeId ? maskSecretValue(savedSecrets.storeId, 4) : 'সেট করা নেই'}
                     </p>
                   </div>
                   <div className="rounded-xl bg-white/80 dark:bg-[#0A2E27]/80 border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 p-3">
-                    <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">Store Key (সুরক্ষিত)</p>
+                    <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">
+                      Store Key (সুরক্ষিত)
+                    </p>
                     <p className="mt-1 font-mono font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
-                      {savedSecrets?.storeKey ? maskSecretValue(savedSecrets.storeKey, 4) : 'Worker সিক্রেটে সেট'}
+                      {savedSecrets?.storeKey
+                        ? maskSecretValue(savedSecrets.storeKey, 4)
+                        : 'সেট করা নেই'}
                     </p>
                   </div>
-                  <div className="rounded-xl bg-white/80 dark:bg-[#0A2E27]/80 border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 p-3">
-                    <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">Webhook Secret (সুরক্ষিত)</p>
-                    <p className="mt-1 font-mono font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
-                      {savedSecrets?.webhookSecret ? maskSecretValue(savedSecrets.webhookSecret, 4) : 'Worker সিক্রেটে সেট'}
+                  <div className="sm:col-span-2 rounded-xl bg-white/80 dark:bg-[#0A2E27]/80 border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 p-3">
+                    <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">
+                      Webhook Secret (সুরক্ষিত)
                     </p>
-                  </div>
-                  <div className="rounded-xl bg-white/80 dark:bg-[#0A2E27]/80 border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 p-3">
-                    <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">সাপোর্ট WhatsApp</p>
                     <p className="mt-1 font-mono font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
-                      {savedPayment?.supportWhatsApp || 'সেট করা নেই'}
+                      {savedSecrets?.webhookSecret
+                        ? maskSecretValue(savedSecrets.webhookSecret, 4)
+                        : 'সেট করা নেই'}
                     </p>
                   </div>
                 </div>
@@ -361,26 +528,6 @@ export function PayVerifyConnectionCard() {
             ) : (
               /* EDITABLE FORM */
               <form onSubmit={handleSavePaymentSettings} className="space-y-4">
-                <label className="flex items-center justify-between gap-3 rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/65 px-4 py-3.5 cursor-pointer">
-                  <div>
-                    <p className="text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
-                      PayVerify অনলাইন পেমেন্ট চালু করুন
-                    </p>
-                    <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                      চালু করলে কাস্টমাররা বিলিং ট্যাব থেকে সরাসরি মোবাইল ব্যাংকিং রিচার্জ করতে পারবেন
-                    </p>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={payVerifyEnabled}
-                    onChange={(e) => {
-                      paymentDirtyRef.current = true;
-                      setPayVerifyEnabled(e.target.checked);
-                    }}
-                    className="h-5 w-5 accent-[#0E6B5C] dark:accent-[#E9A426] cursor-pointer"
-                  />
-                </label>
-
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label
@@ -435,7 +582,7 @@ export function PayVerifyConnectionCard() {
                       htmlFor="pay-store-id"
                       className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
                     >
-                      PayVerify Store ID ({IS_TEST ? 'TEST স্টোর' : 'প্রোডাকশন স্টোর'})
+                      PayVerify Store ID
                     </label>
                     <input
                       id="pay-store-id"
@@ -494,38 +641,11 @@ export function PayVerifyConnectionCard() {
                   </div>
                 </div>
 
-                <div>
-                  <label
-                    htmlFor="pay-support-whatsapp"
-                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
-                  >
-                    সাপোর্ট WhatsApp নাম্বার (ঐচ্ছিক — সবসময় এডিটযোগ্য)
-                  </label>
-                  <div className="relative">
-                    <MessageCircle
-                      className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#4C7169] dark:text-[#B9CFC9]"
-                      strokeWidth={1.8}
-                    />
-                    <input
-                      id="pay-support-whatsapp"
-                      type="text"
-                      maxLength={30}
-                      value={supportWhatsApp}
-                      onChange={(e) => {
-                        paymentDirtyRef.current = true;
-                        setSupportWhatsApp(e.target.value);
-                      }}
-                      placeholder="01XXXXXXXXX"
-                      className="xona-input pl-10 font-mono text-sm"
-                    />
-                  </div>
-                </div>
-
                 <div className="flex flex-wrap items-center gap-2.5">
                   <button
                     type="submit"
                     disabled={savingPayment}
-                    className="xona-btn-primary px-6 py-2.5 text-sm cursor-pointer"
+                    className="xona-btn-primary px-6 py-2.5 text-sm cursor-pointer disabled:opacity-55"
                   >
                     {savingPayment ? (
                       <>
@@ -553,16 +673,76 @@ export function PayVerifyConnectionCard() {
                 </div>
               </form>
             )}
+
+            {/* Honest Server-Side Connection Test Bar */}
+            <div className="pt-2 space-y-2.5">
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  disabled={hasUnsavedChanges || testingConnection}
+                  onClick={() => void handleTestConnection()}
+                  className="xona-btn-secondary px-4 py-2 text-xs font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+                >
+                  {testingConnection ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
+                      <span>টেস্ট হচ্ছে...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Activity className="h-3.5 w-3.5" strokeWidth={2} />
+                      <span>সংযোগ টেস্ট করুন</span>
+                    </>
+                  )}
+                </button>
+
+                {hasUnsavedChanges && (
+                  <span className="text-xs font-medium text-[#8F5F09] dark:text-[#E9A426]">
+                    আগে সংরক্ষণ করুন — তারপর সংযোগ পরীক্ষা করা যাবে
+                  </span>
+                )}
+              </div>
+
+              {testResult && (
+                <div
+                  role="status"
+                  className={`rounded-2xl border px-4 py-3 text-xs space-y-1 ${
+                    testResult.ok
+                      ? 'border-[#2FBF71]/40 bg-[#2FBF71]/10 text-[#177442] dark:text-[#7CE8AB]'
+                      : 'border-[#E4572E]/45 bg-[#E4572E]/10 text-[#B53714] dark:text-[#FFB09A]'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2 font-semibold">
+                      {testResult.ok ? (
+                        <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" strokeWidth={2} />
+                      ) : (
+                        <XCircle className="h-4 w-4 shrink-0 mt-0.5" strokeWidth={2} />
+                      )}
+                      <span>{testResult.message}</span>
+                    </div>
+                    <span className="text-[11px] opacity-85 tabular-nums shrink-0">
+                      {testResult.timeLabel}
+                    </span>
+                  </div>
+                  {testResult.detail && (
+                    <p className="font-mono text-[11px] pl-6 opacity-85 break-all">
+                      {testResult.detail}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Copyable Worker Webhook URL & Secrets Note */}
           <div className="lg:col-span-5 rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/65 p-5 space-y-4">
             <div>
               <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                PayVerify-তে বসানোর Webhook URL ({IS_TEST ? 'TEST' : 'প্রোডাকশন'})
+                PayVerify Webhook URL
               </p>
               <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
-                নিচের ঠিকানাটি কপি করে আপনার PayVerify {IS_TEST ? 'টেস্ট স্টোর' : 'মার্চেন্ট'} ড্যাশবোর্ডে Webhook URL হিসেবে দিন:
+                নিচের ঠিকানাটি কপি করে আপনার PayVerify স্টোর ড্যাশবোর্ডে Webhook URL হিসেবে দিন:
               </p>
             </div>
 
@@ -591,7 +771,7 @@ export function PayVerifyConnectionCard() {
 
             <div className="pt-2 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 text-xs text-[#355952] dark:text-[#B9CFC9] space-y-1.5 leading-relaxed">
               <p className="font-semibold text-[#06231E] dark:text-[#FAF6F0]">
-                Worker Secrets চেকলিস্ট ({IS_TEST ? 'TEST Worker' : 'Production Worker'}):
+                Worker Secrets চেকলিস্ট:
               </p>
               <p className="font-mono">PAYVERIFY_STORE_KEY</p>
               <p className="font-mono">PAYVERIFY_WEBHOOK_SECRET</p>

@@ -16,7 +16,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useSiteSettings } from '../../contexts/SiteSettingsContext';
 import { logAdminAudit } from '../../lib/adminOpsUtils';
 import { formatBnNumber, isSafeHttpsUrl } from '../../lib/billingUtils';
-import { ACTIVE_FIREBASE_PROJECT_ID, APP_ENV, IS_TEST } from '../../lib/environment';
+import { APP_ENV } from '../../lib/environment';
 import { adminDb } from '../../lib/firebase';
 import {
   maskSecretValue,
@@ -29,7 +29,7 @@ import {
 } from '../../lib/supportKnowledge';
 import type { SupportPublicStatus, XadikSupportAdminSettings } from '../../types/xona';
 
-export function XadikConnectionCard() {
+export function XadikConnectionCard({ id = 'settings-xadik' }: { id?: string }) {
   const { adminUser } = useAuth();
   const { siteName, workerUrl, trialMinutes } = useSiteSettings();
 
@@ -267,37 +267,33 @@ export function XadikConnectionCard() {
   };
 
   return (
-    <section className="xona-glass p-6 sm:p-7 space-y-5">
+    <section id={id} className="scroll-mt-28 xona-glass p-6 sm:p-7 space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
         <div>
           <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
             <Headphones className="h-4 w-4" strokeWidth={1.8} />
-            <span>
-              কানেকশন · মার্চেন্ট XADIK AI সাপোর্ট ({IS_TEST ? 'TEST পরিবেশ' : 'প্রোডাকশন'} · {ACTIVE_FIREBASE_PROJECT_ID})
-            </span>
+            <span>কানেকশন</span>
           </p>
           <h2 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            XADIK AI চ্যাট ও ফ্রি ভয়েস সাপোর্ট সংযোগ
+            XADIK AI সাপোর্ট সংযোগ
           </h2>
           <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-            {IS_TEST
-              ? 'এটি শুধুমাত্র TEST সাইটের XADIK সংযোগ — প্রোডাকশন কানেকশনের সাথে কখনোই মিশবে না। কী ও URL সংরক্ষণের পর মাস্ক ও লক থাকে।'
-              : 'কী ও XADIK URL শুধুমাত্র সুপার অ্যাডমিনের জন্য সংরক্ষিত ও লক থাকে — মার্চেন্ট কখনোই এগুলো দেখতে পায় না।'}
+            সংরক্ষণের পর API কী ও URL মাস্ক ও লক থাকে — মার্চেন্ট প্যানেল কখনোই কী দেখতে পায় না।
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <span
-            className={`rounded-full px-3 py-1 text-[11px] font-bold ${
+            className={`rounded-full px-3 py-1 text-xs font-bold whitespace-nowrap ${
               publicStatus?.chatEnabled
                 ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
                 : 'bg-[#E9A426]/15 text-[#8F5F09] dark:text-[#E9A426]'
             }`}
           >
-            চ্যাট: {publicStatus?.chatEnabled ? 'চালু' : 'শীঘ্রই'}
+            চ্যাট: {publicStatus?.chatEnabled ? 'চালু' : 'বন্ধ'}
           </span>
           <span
-            className={`rounded-full px-3 py-1 text-[11px] font-bold ${
+            className={`rounded-full px-3 py-1 text-xs font-bold whitespace-nowrap ${
               publicStatus?.voiceEnabled
                 ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
                 : 'bg-[#E9A426]/15 text-[#8F5F09] dark:text-[#E9A426]'

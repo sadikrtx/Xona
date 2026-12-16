@@ -4,20 +4,21 @@ import {
   Activity,
   AlertTriangle,
   Check,
-  CheckCircle2,
+  Clock,
   Copy,
+  Cpu,
   DatabaseBackup,
   Download,
   ExternalLink,
   Eye,
   FileJson,
-  FlaskConical,
   Globe,
   KeyRound,
   Loader2,
+  MessageCircle,
   Plus,
   QrCode,
-  Rocket,
+  RotateCcw,
   Save,
   ShieldCheck,
   Sparkles,
@@ -48,9 +49,14 @@ import {
   validateSuperAdminEmailListUpdate,
   type BackupPreviewSummary,
 } from '../../lib/adminAuditUtils';
-import { seedTestEnvironmentDemoTenants } from '../../lib/adminOpsUtils';
-import { executePlanDedupeAndCanonicalSync, formatBnNumber } from '../../lib/billingUtils';
-import { ACTIVE_FIREBASE_PROJECT_ID, IS_TEST } from '../../lib/environment';
+import { logAdminAudit } from '../../lib/adminOpsUtils';
+import {
+  DEFAULT_PAYVERIFY_BASE_URL,
+  DEFAULT_PAYVERIFY_WEB_URL,
+  formatBnNumber,
+  translateFirestoreBillingError,
+} from '../../lib/billingUtils';
+import { APP_ENV, IS_TEST } from '../../lib/environment';
 import { adminDb as db } from '../../lib/firebase';
 import {
   buildOtpAuthUri,
@@ -70,7 +76,7 @@ import {
 import {
   formatBanglaDateTime,
   toBanglaNumber,
-  type AdminTabId,
+  type PaymentSettings,
   type TenantRecord,
 } from '../../types/xona';
 import { BrainWorkerCard } from './BrainWorkerCard';
@@ -79,10 +85,32 @@ import { XadikConnectionCard } from './XadikConnectionCard';
 
 interface AdminSettingsViewProps {
   tenants: TenantRecord[];
-  onNavigateTab?: (tab: AdminTabId) => void;
+  initialSection?: string | null;
+  onSectionHandled?: () => void;
 }
 
-export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewProps) {
+type SettingsSectionId =
+  | 'settings-identity'
+  | 'settings-connections'
+  | 'settings-payment'
+  | 'settings-limits'
+  | 'settings-security'
+  | 'settings-backup';
+
+const SETTINGS_NAV_SECTIONS: { id: SettingsSectionId; label: string }[] = [
+  { id: 'settings-identity', label: 'পরিচিতি' },
+  { id: 'settings-connections', label: 'কানেকশন' },
+  { id: 'settings-payment', label: 'পেমেন্ট' },
+  { id: 'settings-limits', label: 'ট্রায়াল ও সীমা' },
+  { id: 'settings-security', label: 'নিরাপত্তা' },
+  { id: 'settings-backup', label: 'ব্যাকআপ' },
+];
+
+export function AdminSettingsView({
+  tenants,
+  initialSection,
+  onSectionHandled,
+}: AdminSettingsViewProps) {
   const {
     adminUser: user,
     adminTotpEnabled: totpEnabled,
@@ -96,7 +124,6 @@ export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewP
     platformSecurity,
     lastBackupAt,
     activePlans,
-    launchSettings,
     updateSiteName,
     updateTrialMinutes,
     updateDefaultAbuseAndIdle,
@@ -104,11 +131,18 @@ export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewP
     markBackupCompleted,
   } = useSiteSettings();
 
-  // Branding
+  const [activeNavId, setActiveNavId] = useState<SettingsSectionId>('settings-identity');
+
+  // Card A: Branding
   const [draftSiteName, setDraftSiteName] = useState(siteName);
   const [savingBrand, setSavingBrand] = useState(false);
 
-  // Trial & Platform Default Limits
+  // Card B: Support WhatsApp (stored in settings/payment.supportWhatsApp without touching PayVerify credentials)
+  const [supportWhatsApp, setSupportWhatsApp] = useState('');
+  const [supportLoaded, setSupportLoaded] = useState(false);
+  const [savingSupport, setSavingSupport] = useState(false);
+
+  // Card F & G: Trial & Platform Default Limits
   const [draftTrialMinutes, setDraftTrialMinutes] = useState(trialMinutes);
   const [savingTrial, setSavingTrial] = useState(false);
   const [defaultIdleMins, setDefaultIdleMins] = useState(
@@ -127,7 +161,7 @@ export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewP
   );
   const [savingDefaults, setSavingDefaults] = useState(false);
 
-  // Admin 2FA & Session Idle Timeout
+  // Card H & I: Admin 2FA & Admin Session Idle Timeout
   const [adminIdleMinutes, setAdminIdleMinutes] = useState(
     platformSecurity.adminSessionIdleMinutes ?? DEFAULT_SESSION_IDLE_MINUTES,
   );
@@ -140,14 +174,14 @@ export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewP
   const [totpError, setTotpError] = useState<string | null>(null);
   const [revealedBackupCodes, setRevealedBackupCodes] = useState<string[] | null>(null);
 
-  // Super Admin Email Allow-list (settings/superAdmins)
+  // Card J: Super Admin Email Allow-list (settings/superAdmins)
   const [superAdminEmails, setSuperAdminEmails] = useState<string[]>([]);
   const [superAdminsLoading, setSuperAdminsLoading] = useState(true);
   const [newSuperAdminEmail, setNewSuperAdminEmail] = useState('');
   const [superAdminBusy, setSuperAdminBusy] = useState(false);
   const [superAdminErr, setSuperAdminErr] = useState<string | null>(null);
 
-  // Backup & Restore state
+  // Card K & L: Backup & Restore state
   const [exportingBackup, setExportingBackup] = useState(false);
   const [loadingBackupPreview, setLoadingBackupPreview] = useState(false);
   const [backupPreview, setBackupPreview] = useState<BackupPreviewSummary | null>(null);
@@ -155,15 +189,9 @@ export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewP
   const [restoreBundle, setRestoreBundle] = useState<PlatformBackupBundle | null>(null);
   const [restoreMode, setRestoreMode] = useState<'merge' | 'replace'>('merge');
   const [existingPlanIds, setExistingPlanIds] = useState<string[]>([]);
+  const [confirmRestoreOpen, setConfirmRestoreOpen] = useState(false);
   const [applyingRestore, setApplyingRestore] = useState(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
-
-  // Launch checklist live worker test
-  const [workerHealthOk, setWorkerHealthOk] = useState<boolean | null>(null);
-  const [checkingHealth, setCheckingHealth] = useState(false);
-
-  // TEST-only sandbox seeder state (never active in production)
-  const [seedingTestSandbox, setSeedingTestSandbox] = useState(false);
 
   // Shared toast / banner
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -176,6 +204,25 @@ export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewP
   useEffect(() => {
     setDraftTrialMinutes(trialMinutes);
   }, [trialMinutes]);
+
+  useEffect(() => {
+    const unsub = onSnapshot(
+      doc(db, 'settings', 'payment'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as PaymentSettings;
+          setSupportWhatsApp(typeof data.supportWhatsApp === 'string' ? data.supportWhatsApp : '');
+        } else {
+          setSupportWhatsApp('');
+        }
+        setSupportLoaded(true);
+      },
+      () => {
+        setSupportLoaded(true);
+      },
+    );
+    return () => unsub();
+  }, []);
 
   useEffect(() => {
     if (siteSettingsDoc) {
@@ -247,6 +294,33 @@ export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewP
     return () => unsub();
   }, [user?.email]);
 
+  const scrollToSection = (targetId: string) => {
+    const matchedNav = SETTINGS_NAV_SECTIONS.find((s) => s.id === targetId);
+    if (matchedNav) {
+      setActiveNavId(matchedNav.id);
+    } else if (targetId === 'settings-worker' || targetId === 'settings-xadik') {
+      setActiveNavId('settings-connections');
+    } else if (targetId === 'settings-2fa') {
+      setActiveNavId('settings-security');
+    }
+    window.requestAnimationFrame(() => {
+      const el = document.getElementById(targetId);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+  };
+
+  // Scroll to targeted section when navigated from Plans tab or Dashboard alert
+  useEffect(() => {
+    if (!initialSection) return;
+    const timer = window.setTimeout(() => {
+      scrollToSection(initialSection);
+      onSectionHandled?.();
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [initialSection, onSectionHandled]);
+
   const showToast = (msg: string) => {
     setToastMsg(msg);
     window.setTimeout(() => {
@@ -260,11 +334,68 @@ export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewP
     setSavingBrand(true);
     try {
       await updateSiteName(draftSiteName);
-      showToast('প্ল্যাটফর্মের নাম সংরক্ষিত হয়েছে');
+      showToast('সাইটের নাম সংরক্ষিত হয়েছে');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'নাম সংরক্ষণ করা যায়নি');
     } finally {
       setSavingBrand(false);
+    }
+  };
+
+  const handleSaveSupportWhatsApp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    const cleanSupport = supportWhatsApp.trim().slice(0, 30);
+
+    setSavingSupport(true);
+    try {
+      const paymentRef = doc(db, 'settings', 'payment');
+      const existingSnap = await getDoc(paymentRef);
+
+      if (existingSnap.exists()) {
+        await setDoc(
+          paymentRef,
+          {
+            supportWhatsApp: cleanSupport || null,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
+      } else {
+        await setDoc(
+          paymentRef,
+          {
+            payVerifyEnabled: false,
+            payBaseUrl: IS_TEST ? '' : DEFAULT_PAYVERIFY_BASE_URL,
+            payWebUrl: IS_TEST ? '' : DEFAULT_PAYVERIFY_WEB_URL,
+            supportWhatsApp: cleanSupport || null,
+            environment: APP_ENV,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
+      }
+
+      if (user?.email) {
+        void logAdminAudit(db, {
+          action: 'update_support_whatsapp',
+          category: 'settings',
+          targetType: 'settings',
+          targetId: 'payment',
+          targetLabel: 'সাপোর্ট যোগাযোগ (WhatsApp)',
+          details: cleanSupport
+            ? `সাপোর্ট WhatsApp আপডেট: ${cleanSupport}`
+            : 'সাপোর্ট WhatsApp মুছে ফেলা হয়েছে',
+          actorUid: user.uid,
+          actorEmail: user.email,
+        });
+      }
+
+      showToast('সাপোর্ট যোগাযোগ সংরক্ষিত হয়েছে');
+    } catch (err) {
+      setErrorMsg(translateFirestoreBillingError(err, 'payment'));
+    } finally {
+      setSavingSupport(false);
     }
   };
 
@@ -274,7 +405,7 @@ export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewP
     setSavingTrial(true);
     try {
       await updateTrialMinutes(draftTrialMinutes);
-      showToast('ট্রায়াল মিনিট সেটিংস আপডেট হয়েছে');
+      showToast('ফ্রি ট্রায়াল মিনিট সংরক্ষিত হয়েছে');
     } catch {
       setErrorMsg('ট্রায়াল মিনিট সংরক্ষণ করা যায়নি।');
     } finally {
@@ -293,7 +424,7 @@ export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewP
         defaultMaxCallDurationMinutes: defaultMaxDuration,
         defaultDailyMinuteCap: defaultDailyCap,
       });
-      showToast('ডিফল্ট সেশন ও অপব্যবহার সীমা সেভ হয়েছে');
+      showToast('ডিফল্ট কল ও ব্যবহার সীমা সংরক্ষিত হয়েছে');
     } catch {
       setErrorMsg('ডিফল্ট সীমা সংরক্ষণ করা যায়নি।');
     } finally {
@@ -392,9 +523,9 @@ export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewP
         adminSessionIdleMinutes: clean,
       });
       setAdminIdleMinutes(clean);
-      showToast('অ্যাডমিন সেশন টাইমআউট সেভ হয়েছে');
+      showToast('সুপার অ্যাডমিন সেশন টাইমআউট সংরক্ষিত হয়েছে');
     } catch {
-      setErrorMsg('অ্যাডমিন নিরাপত্তা সেটিংস সেভ করা যায়নি।');
+      setErrorMsg('অ্যাডমিন সেশন টাইমআউট সেভ করা যায়নি।');
     } finally {
       setSavingAdminSecurity(false);
     }
@@ -547,6 +678,7 @@ export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewP
 
     setRestoreError(null);
     setRestoreBundle(null);
+    setConfirmRestoreOpen(false);
     setRestoreFileName(file.name);
 
     try {
@@ -683,78 +815,30 @@ export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewP
         await batch.commit();
       }
 
+      setConfirmRestoreOpen(false);
       setRestoreBundle(null);
       setRestoreFileName(null);
       showToast('ব্যাকআপ থেকে প্ল্যাটফর্ম পুনরুদ্ধার সম্পন্ন হয়েছে');
     } catch {
+      setConfirmRestoreOpen(false);
       setRestoreError('পুনরুদ্ধার সম্পন্ন করা যায়নি। আপনার অ্যাডমিন অনুমতি ও ডেটা ফরম্যাট যাচাই করুন।');
     } finally {
       setApplyingRestore(false);
     }
   };
 
-  const runLiveWorkerChecklistProbe = async () => {
-    const clean = workerUrl.trim().replace(/\/+$/, '');
-    if (!clean) {
-      setWorkerHealthOk(false);
-      return;
-    }
-    setCheckingHealth(true);
-    try {
-      const res = await fetch(`${clean}/health`, { method: 'GET' });
-      const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
-      setWorkerHealthOk(Boolean(res.ok && data?.ok === true));
-    } catch {
-      setWorkerHealthOk(false);
-    } finally {
-      setCheckingHealth(false);
-    }
-  };
-
-  const handleSeedTestSandbox = async () => {
-    if (!IS_TEST || !user?.email || seedingTestSandbox) return;
-    setSeedingTestSandbox(true);
-    setErrorMsg(null);
-    try {
-      const plansSnap = await getDocs(query(collection(db, 'plans'), limit(1)));
-      if (plansSnap.empty) {
-        await executePlanDedupeAndCanonicalSync(db, []);
-      }
-      const res = await seedTestEnvironmentDemoTenants(db, {
-        activePlans,
-        existingLaunch: launchSettings,
-        actorUid: user.uid,
-        actorEmail: user.email,
-      });
-      showToast(
-        `TEST ডেমো সিড সম্পন্ন হয়েছে (${res.seededTenants.join(', ')} · ${formatBnNumber(res.knowledgeCount)}টি জ্ঞানভাণ্ডার আইটেম)`,
-      );
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'TEST ডেমো সিড করা যায়নি।');
-    } finally {
-      setSeedingTestSandbox(false);
-    }
-  };
-
-  const backupAgeDays = useMemo(() => {
-    if (!lastBackupAt || typeof lastBackupAt.toDate !== 'function') return null;
-    const diffMs = Date.now() - lastBackupAt.toDate().getTime();
-    return Math.max(0, Math.floor(diffMs / 86_400_000));
-  }, [lastBackupAt]);
-
-  const ownerNeeds2fa = !(totpEnabled || Boolean(platformSecurity.adminTotpEnabled));
-  const ownerNeedsFirstBackup = !lastBackupAt;
+  const has2fa = Boolean(totpEnabled || platformSecurity.adminTotpEnabled);
 
   return (
     <div className="space-y-6">
-      {/* Header */}
+      {/* Page Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-xs sm:text-sm font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-            সুপার অ্যাডমিন · প্ল্যাটফর্ম ও নিরাপত্তা
+            সুপার অ্যাডমিন · প্ল্যাটফর্ম ও সংযোগ
           </p>
           <h1 className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            অ্যাডমিন সেটিংস, ব্যাকআপ ও লঞ্চ নিরাপত্তা
+            অ্যাডমিন সেটিংস
           </h1>
         </div>
 
@@ -762,7 +846,7 @@ export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewP
           to="/status"
           target="_blank"
           rel="noopener noreferrer"
-          className="xona-btn-secondary px-4 py-2 text-xs font-semibold"
+          className="xona-btn-secondary px-4 py-2 text-xs font-semibold whitespace-nowrap"
         >
           <Activity className="h-3.5 w-3.5 text-[#2FBF71]" strokeWidth={2} />
           <span>পাবলিক স্ট্যাটাস পেজ (/status)</span>
@@ -770,528 +854,833 @@ export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewP
         </Link>
       </div>
 
+      {/* Compact Top Status Strip (links directly to respective cards; replaces duplicate bottom checklist) */}
+      <div
+        aria-label="দ্রুত অবস্থা সংক্ষেপ"
+        className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/80 dark:bg-[#0A2E27]/70 px-3.5 py-2.5 text-xs"
+      >
+        <button
+          type="button"
+          onClick={() => scrollToSection('settings-2fa')}
+          className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 font-semibold hover:bg-[#0E6B5C]/10 dark:hover:bg-[#FAF6F0]/10 transition-colors cursor-pointer"
+        >
+          <ShieldCheck
+            className={`h-3.5 w-3.5 shrink-0 ${has2fa ? 'text-[#2FBF71]' : 'text-[#E9A426]'}`}
+          />
+          <span className="text-[#4C7169] dark:text-[#B9CFC9]">2FA:</span>
+          <span className={has2fa ? 'text-[#177442] dark:text-[#7CE8AB]' : 'text-[#8F5F09] dark:text-[#E9A426]'}>
+            {has2fa ? 'চালু' : 'বন্ধ'}
+          </span>
+        </button>
+
+        <span aria-hidden="true" className="text-[#0E6B5C]/25 dark:text-[#FAF6F0]/20">
+          ·
+        </span>
+
+        <button
+          type="button"
+          onClick={() => scrollToSection('settings-backup')}
+          className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 font-semibold hover:bg-[#0E6B5C]/10 dark:hover:bg-[#FAF6F0]/10 transition-colors cursor-pointer"
+        >
+          <DatabaseBackup
+            className={`h-3.5 w-3.5 shrink-0 ${lastBackupAt ? 'text-[#2FBF71]' : 'text-[#E9A426]'}`}
+          />
+          <span className="text-[#4C7169] dark:text-[#B9CFC9]">সর্বশেষ ব্যাকআপ:</span>
+          <span className="text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+            {lastBackupAt ? formatBanglaDateTime(lastBackupAt) : 'নেওয়া হয়নি'}
+          </span>
+        </button>
+
+        <span aria-hidden="true" className="text-[#0E6B5C]/25 dark:text-[#FAF6F0]/20">
+          ·
+        </span>
+
+        <button
+          type="button"
+          onClick={() => scrollToSection('settings-worker')}
+          className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 font-semibold hover:bg-[#0E6B5C]/10 dark:hover:bg-[#FAF6F0]/10 transition-colors cursor-pointer"
+        >
+          <Cpu
+            className={`h-3.5 w-3.5 shrink-0 ${workerUrl ? 'text-[#2FBF71]' : 'text-[#E9A426]'}`}
+          />
+          <span className="text-[#4C7169] dark:text-[#B9CFC9]">Worker:</span>
+          <span className={workerUrl ? 'text-[#177442] dark:text-[#7CE8AB]' : 'text-[#8F5F09] dark:text-[#E9A426]'}>
+            {workerUrl ? 'কনফিগার করা' : 'সেট নেই'}
+          </span>
+        </button>
+      </div>
+
+      {/* Sticky In-Page Section Nav Chips (single compact row, mobile sticky height safe) */}
+      <nav
+        aria-label="সেটিংস সেকশন ন্যাভিগেশন"
+        className="sticky top-2 z-20 rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 bg-[#FAF6F0]/95 dark:bg-[#082A24]/95 backdrop-blur-md px-2 py-1.5 shadow-sm"
+      >
+        <div className="flex items-center gap-1.5 overflow-x-auto xona-scroll-clean">
+          {SETTINGS_NAV_SECTIONS.map((sec) => {
+            const isActive = activeNavId === sec.id;
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                onClick={() => scrollToSection(sec.id)}
+                className={`rounded-xl px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  isActive
+                    ? 'bg-[#0E6B5C] text-[#FAF6F0] dark:bg-[#E9A426] dark:text-[#06231E]'
+                    : 'text-[#355952] dark:text-[#B9CFC9] hover:bg-[#0E6B5C]/10 dark:hover:bg-[#FAF6F0]/10'
+                }`}
+              >
+                {sec.label}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
       {errorMsg && (
         <div
           role="alert"
           className="rounded-2xl border border-[#E4572E]/45 bg-[#E4572E]/10 px-4 py-3 text-sm text-[#B53714] dark:text-[#FFB09A] flex items-center justify-between gap-3"
         >
           <span>{errorMsg}</span>
-          <button type="button" onClick={() => setErrorMsg(null)} className="cursor-pointer">
+          <button type="button" onClick={() => setErrorMsg(null)} className="cursor-pointer shrink-0">
             <X className="h-4 w-4" />
           </button>
         </div>
       )}
 
-      {/* Row 1: Branding + Brain Worker Card */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <section className="lg:col-span-6 xona-glass p-6 sm:p-8 flex flex-col justify-between space-y-5">
-          <div>
-            <div className="inline-flex items-center gap-2 text-[#0E6B5C] dark:text-[#E9A426] mb-2">
-              <Sparkles className="h-4 w-4" strokeWidth={1.8} />
-              <span className="text-xs font-semibold">প্ল্যাটফর্ম পরিচিতি</span>
-            </div>
-            <h2 className="font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              সাইটের নাম ও ব্র্যান্ডিং
-            </h2>
-            <p className="mt-2 text-sm text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
-              সাইনআপ, লগইন, ড্যাশবোর্ড, TOTP 2FA এবং স্ট্যাটাস পেজে প্রদর্শিত প্ল্যাটফর্মের নাম নির্ধারণ করুন।
-            </p>
-          </div>
+      {/* ==================== SECTION 1: পরিচিতি ==================== */}
+      <section id="settings-identity" className="scroll-mt-24 space-y-4">
+        <div className="px-1">
+          <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+            পরিচিতি
+          </h2>
+        </div>
 
-          <form onSubmit={(e) => void handleSaveBrand(e)} className="space-y-4">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          {/* Card A: সাইটের নাম ও ব্র্যান্ডিং */}
+          <section className="lg:col-span-6 xona-glass p-6 sm:p-7 flex flex-col justify-between space-y-5">
             <div>
-              <label
-                htmlFor="admin-site-name"
-                className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
-              >
-                সাইটের নাম (siteName)
-              </label>
-              <input
-                id="admin-site-name"
-                type="text"
-                required
-                maxLength={64}
-                value={draftSiteName}
-                onChange={(e) => setDraftSiteName(e.target.value)}
-                className="xona-input"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={savingBrand}
-              className="xona-btn-primary px-6 py-2.5 text-sm cursor-pointer disabled:opacity-55"
-            >
-              {savingBrand ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
-                  <span>সেভ হচ্ছে...</span>
-                </>
-              ) : (
-                <>
-                  <Save className="h-4 w-4" strokeWidth={2} />
-                  <span>নাম সংরক্ষণ করুন</span>
-                </>
-              )}
-            </button>
-          </form>
-        </section>
-
-        <BrainWorkerCard />
-      </div>
-
-      {/* Row 1B: XADIK AI Merchant Support Connection (Masked & Locked after save) */}
-      <XadikConnectionCard />
-
-      {/* Row 1C: PayVerify Store Connection (Environment-isolated, Masked & Locked after save) */}
-      <PayVerifyConnectionCard />
-
-      {/* Row 1D: TEST-only Sandbox Demo Seeder (NEVER rendered on Production) */}
-      {IS_TEST && (
-        <section className="rounded-3xl border border-amber-500/45 bg-amber-500/10 p-6 sm:p-7 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-1.5 max-w-2xl">
-            <p className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-700 dark:text-amber-300">
-              <FlaskConical className="h-4 w-4" strokeWidth={2} />
-              <span>TEST স্যান্ডবক্স ডেটা সিড ({ACTIVE_FIREBASE_PROJECT_ID})</span>
-            </p>
-            <h2 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              TEST পরিবেশে ডেমো ও টেস্ট টেন্যান্ট সিড করুন
-            </h2>
-            <p className="text-xs text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
-              শুধুমাত্র TEST ডাটাবেসে (<span className="font-mono">{ACTIVE_FIREBASE_PROJECT_ID}</span>) <span className="font-mono">xona_public_demo</span> (Xona Demo) ও <span className="font-mono">xona_test_shop</span> (Xona Test Shop) এবং ৩টি প্যাকেজ সিড করবে। প্রোডাকশন (<span className="font-mono">xonacall</span>) কখনোই স্পর্শ করবে না।
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={seedingTestSandbox}
-            onClick={() => void handleSeedTestSandbox()}
-            className="inline-flex items-center justify-center gap-2 rounded-2xl bg-amber-500 text-[#1F1300] px-5 py-3 text-xs sm:text-sm font-bold hover:brightness-105 transition-all cursor-pointer disabled:opacity-55 shrink-0"
-          >
-            {seedingTestSandbox ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <FlaskConical className="h-4 w-4" />
-            )}
-            <span>{seedingTestSandbox ? 'সিড হচ্ছে...' : 'TEST ডেমো টেন্যান্ট সিড করুন'}</span>
-          </button>
-        </section>
-      )}
-
-      {/* Row 2: Super Admin 2FA + Session Idle Timeout + Platform Default Limits */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <section className="lg:col-span-6 xona-glass p-6 sm:p-7 space-y-5">
-          <div className="flex flex-wrap items-start justify-between gap-2 pb-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
-            <div>
-              <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                <ShieldCheck className="h-4 w-4" strokeWidth={1.8} />
-                <span>অ্যাডমিন অ্যাকাউন্ট নিরাপত্তা</span>
-              </p>
-              <h2 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                সুপার অ্যাডমিন 2FA ও সেশন টাইমআউট
-              </h2>
-            </div>
-            <span
-              className={`rounded-full px-3 py-1 text-xs font-bold ${
-                totpEnabled
-                  ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
-                  : 'bg-[#E9A426]/15 text-[#8F5F09] dark:text-[#E9A426]'
-              }`}
-            >
-              {totpEnabled ? '2FA চালু' : '2FA বন্ধ'}
-            </span>
-          </div>
-
-          <div className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-start gap-2.5">
-                <QrCode className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426] shrink-0 mt-0.5" />
+              <div className="flex items-start justify-between gap-3 pb-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
                 <div>
-                  <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                    Authenticator অ্যাপ ২-ধাপের যাচাই
+                  <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                    <Sparkles className="h-4 w-4" strokeWidth={1.8} />
+                    <span>পরিচিতি</span>
                   </p>
-                  <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                    সুপার অ্যাডমিন প্যানেলে প্রবেশের আগে ৬ সংখ্যার TOTP কোড যাচাই হবে।
-                  </p>
+                  <h3 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    সাইটের নাম ও ব্র্যান্ডিং
+                  </h3>
                 </div>
+                <span className="rounded-full bg-[#2FBF71]/15 px-3 py-1 text-xs font-bold text-[#177442] dark:text-[#7CE8AB] whitespace-nowrap shrink-0">
+                  সক্রিয়
+                </span>
               </div>
 
-              {!totpEnabled && !totpSetupActive && (
-                <button
-                  type="button"
-                  onClick={() => void handleStartAdminTotp()}
-                  className="xona-btn-primary px-4 py-2 text-xs font-bold cursor-pointer"
-                >
-                  <KeyRound className="h-3.5 w-3.5" />
-                  <span>2FA সেটআপ করুন</span>
-                </button>
-              )}
-
-              {totpEnabled && (
-                <button
-                  type="button"
-                  disabled={totpBusy}
-                  onClick={() => void handleDisableAdminTotp()}
-                  className="rounded-full border border-[#E4572E]/45 px-4 py-2 text-xs font-bold text-[#B53714] dark:text-[#FFB09A] cursor-pointer"
-                >
-                  2FA বন্ধ করুন
-                </button>
-              )}
+              <p className="mt-3 text-xs sm:text-sm text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
+                সাইনআপ, লগইন, ড্যাশবোর্ড, TOTP 2FA এবং স্ট্যাটাস পেজে প্রদর্শিত প্ল্যাটফর্মের নাম নির্ধারণ করুন।
+              </p>
             </div>
 
-            {totpSetupActive && (
-              <form
-                onSubmit={(e) => void handleConfirmAdminTotp(e)}
-                className="pt-3 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 space-y-3"
-              >
-                <div className="flex flex-col sm:flex-row items-center gap-4">
-                  <div className="rounded-2xl bg-white p-3 border border-[#0E6B5C]/15 shrink-0">
-                    {totpQrDataUrl ? (
-                      <img src={totpQrDataUrl} alt="Admin 2FA QR" className="h-36 w-36" />
-                    ) : (
-                      <div className="h-36 w-36 flex items-center justify-center text-xs">
-                        QR তৈরি হচ্ছে...
-                      </div>
-                    )}
-                  </div>
-                  <div className="space-y-2.5 flex-1 w-full">
-                    <p className="text-[11px] font-mono text-[#0E6B5C] dark:text-[#E9A426] break-all select-all">
-                      {totpDraftSecret}
-                    </p>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={8}
-                      required
-                      value={totpVerifyInput}
-                      onChange={(e) => setTotpVerifyInput(e.target.value)}
-                      placeholder="Authenticator ৬ সংখ্যার কোড"
-                      className="xona-input font-mono text-sm tracking-widest"
-                    />
-                    {totpError && <p className="text-xs text-[#E4572E] font-semibold">{totpError}</p>}
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="submit"
-                        disabled={totpBusy}
-                        className="xona-btn-primary px-4 py-2 text-xs font-bold cursor-pointer"
-                      >
-                        {totpBusy ? 'যাচাই হচ্ছে...' : 'চালু নিশ্চিত করুন'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setTotpSetupActive(false)}
-                        className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
-                      >
-                        বাতিল
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </form>
-            )}
-
-            {revealedBackupCodes && (
-              <div className="rounded-xl border border-[#E9A426]/50 bg-[#E9A426]/10 p-3 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs font-bold">ব্যাকআপ কোড (সংরক্ষণ করে রাখুন)</p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(revealedBackupCodes.join('\n'));
-                      showToast('ব্যাকআপ কোড কপি হয়েছে');
-                    }}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer"
-                  >
-                    <Copy className="h-3 w-3" />
-                    <span>কপি</span>
-                  </button>
-                </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {revealedBackupCodes.map((c) => (
-                    <code
-                      key={c}
-                      className="rounded bg-white/80 dark:bg-[#06231E] px-2 py-1 text-center font-mono text-[11px] font-bold"
-                    >
-                      {c}
-                    </code>
-                  ))}
-                </div>
+            <form onSubmit={(e) => void handleSaveBrand(e)} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="admin-site-name"
+                  className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                >
+                  সাইটের নাম (siteName)
+                </label>
+                <input
+                  id="admin-site-name"
+                  type="text"
+                  required
+                  maxLength={64}
+                  value={draftSiteName}
+                  onChange={(e) => setDraftSiteName(e.target.value)}
+                  className="xona-input text-sm"
+                />
               </div>
-            )}
-          </div>
 
-          <form onSubmit={(e) => void handleSaveAdminIdle(e)} className="space-y-3">
-            <label
-              htmlFor="admin-idle-minutes"
-              className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0]"
-            >
-              অ্যাডমিন সেশন নিষ্ক্রিয়তা টাইমআউট (৫–১৪৪০ মিনিট)
-            </label>
-            <div className="flex flex-wrap items-center gap-3">
-              <input
-                id="admin-idle-minutes"
-                type="number"
-                min={5}
-                max={1440}
-                value={adminIdleMinutes}
-                onChange={(e) => setAdminIdleMinutes(Number(e.target.value))}
-                className="xona-input w-32 tabular-nums"
-              />
               <button
                 type="submit"
-                disabled={savingAdminSecurity}
-                className="xona-btn-primary px-5 py-2.5 text-xs font-bold cursor-pointer"
+                disabled={savingBrand}
+                className="xona-btn-primary px-5 py-2.5 text-xs sm:text-sm cursor-pointer disabled:opacity-55"
               >
-                {savingAdminSecurity ? 'সেভ হচ্ছে...' : 'সেশন সীমা সেভ করুন'}
+                {savingBrand ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                    <span>সংরক্ষণ হচ্ছে...</span>
+                  </>
+                ) : (
+                  <>
+                    <Save className="h-4 w-4" strokeWidth={2} />
+                    <span>সংরক্ষণ করুন</span>
+                  </>
+                )}
               </button>
+            </form>
+          </section>
+
+          {/* Card B: সাপোর্ট যোগাযোগ */}
+          <section className="lg:col-span-6 xona-glass p-6 sm:p-7 flex flex-col justify-between space-y-5">
+            <div>
+              <div className="flex items-start justify-between gap-3 pb-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
+                <div>
+                  <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                    <MessageCircle className="h-4 w-4" strokeWidth={1.8} />
+                    <span>পরিচিতি</span>
+                  </p>
+                  <h3 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    সাপোর্ট যোগাযোগ
+                  </h3>
+                </div>
+                <span
+                  className={`rounded-full px-3 py-1 text-xs font-bold whitespace-nowrap shrink-0 ${
+                    supportWhatsApp.trim()
+                      ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
+                      : 'bg-[#E9A426]/15 text-[#8F5F09] dark:text-[#E9A426]'
+                  }`}
+                >
+                  {supportWhatsApp.trim() ? 'সেট করা' : 'সেট নেই'}
+                </span>
+              </div>
+
+              <p className="mt-3 text-xs sm:text-sm text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
+                মার্চেন্ট বিলিং ও পেমেন্ট সহায়তার জন্য প্রদর্শিত সাপোর্ট WhatsApp নাম্বার।
+              </p>
             </div>
-          </form>
-        </section>
 
-        {/* Platform Trial Minutes & Global Default Limits */}
-        <section className="lg:col-span-6 xona-glass p-6 sm:p-7 space-y-5">
-          <div className="pb-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
-            <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-              <Globe className="h-4 w-4" strokeWidth={1.8} />
-              <span>গ্লোবাল ডিফল্ট ও ট্রায়াল নীতি</span>
-            </p>
-            <h2 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              ফ্রি ট্রায়াল ও ডিফল্ট নিরাপত্তা সীমা
-            </h2>
-          </div>
+            {!supportLoaded ? (
+              <div className="h-24 rounded-2xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+            ) : (
+              <form onSubmit={(e) => void handleSaveSupportWhatsApp(e)} className="space-y-4">
+                <div>
+                  <label
+                    htmlFor="admin-support-whatsapp"
+                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                  >
+                    সাপোর্ট WhatsApp নাম্বার (ঐচ্ছিক)
+                  </label>
+                  <div className="relative">
+                    <MessageCircle
+                      className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#4C7169] dark:text-[#B9CFC9]"
+                      strokeWidth={1.8}
+                    />
+                    <input
+                      id="admin-support-whatsapp"
+                      type="text"
+                      maxLength={30}
+                      value={supportWhatsApp}
+                      onChange={(e) => setSupportWhatsApp(e.target.value)}
+                      placeholder="01XXXXXXXXX"
+                      className="xona-input pl-10 font-mono text-sm"
+                    />
+                  </div>
+                </div>
 
-          <form onSubmit={(e) => void handleSaveTrial(e)} className="space-y-3 pb-4 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
-            <label
-              htmlFor="admin-trial-minutes"
-              className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0]"
-            >
-              নতুন সাইনআপে ফ্রি ট্রায়াল মিনিট (০–৬০)
-            </label>
-            <div className="flex flex-wrap items-center gap-3">
-              <input
-                id="admin-trial-minutes"
-                type="number"
-                min={0}
-                max={60}
-                value={draftTrialMinutes}
-                onChange={(e) => setDraftTrialMinutes(Number(e.target.value))}
-                className="xona-input w-32 tabular-nums"
-              />
+                <button
+                  type="submit"
+                  disabled={savingSupport}
+                  className="xona-btn-primary px-5 py-2.5 text-xs sm:text-sm cursor-pointer disabled:opacity-55"
+                >
+                  {savingSupport ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                      <span>সংরক্ষণ হচ্ছে...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Save className="h-4 w-4" strokeWidth={2} />
+                      <span>সংরক্ষণ করুন</span>
+                    </>
+                  )}
+                </button>
+              </form>
+            )}
+          </section>
+        </div>
+      </section>
+
+      {/* ==================== SECTION 2: কানেকশন ==================== */}
+      <section id="settings-connections" className="scroll-mt-24 space-y-4">
+        <div className="px-1">
+          <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+            কানেকশন
+          </h2>
+        </div>
+
+        <div className="space-y-5">
+          {/* Card C: Brain Worker */}
+          <BrainWorkerCard id="settings-worker" />
+          {/* Card D: XADIK AI সাপোর্ট সংযোগ */}
+          <XadikConnectionCard id="settings-xadik" />
+        </div>
+      </section>
+
+      {/* ==================== SECTION 3: পেমেন্ট ==================== */}
+      <section className="space-y-4">
+        <div className="px-1">
+          <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+            পেমেন্ট
+          </h2>
+        </div>
+
+        {/* Card E: PayVerify সংযোগ */}
+        <PayVerifyConnectionCard id="settings-payment" />
+      </section>
+
+      {/* ==================== SECTION 4: ট্রায়াল ও সীমা ==================== */}
+      <section id="settings-limits" className="scroll-mt-24 space-y-4">
+        <div className="px-1">
+          <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+            ট্রায়াল ও সীমা
+          </h2>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Card F: ফ্রি ট্রায়াল */}
+          <section className="lg:col-span-5 xona-glass p-6 sm:p-7 space-y-5">
+            <div className="flex items-start justify-between gap-3 pb-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
+              <div>
+                <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                  <Sparkles className="h-4 w-4" strokeWidth={1.8} />
+                  <span>ট্রায়াল ও সীমা</span>
+                </p>
+                <h3 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  ফ্রি ট্রায়াল
+                </h3>
+              </div>
+              <span
+                className={`rounded-full px-3 py-1 text-xs font-bold whitespace-nowrap tabular-nums shrink-0 ${
+                  draftTrialMinutes > 0
+                    ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
+                    : 'bg-[#E9A426]/15 text-[#8F5F09] dark:text-[#E9A426]'
+                }`}
+              >
+                {draftTrialMinutes > 0 ? `${formatBnNumber(draftTrialMinutes)} মিনিট` : 'বন্ধ'}
+              </span>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveTrial(e)} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="admin-trial-minutes"
+                  className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                >
+                  নতুন সাইনআপে ফ্রি ট্রায়াল মিনিট (০–৬০)
+                </label>
+                <input
+                  id="admin-trial-minutes"
+                  type="number"
+                  min={0}
+                  max={60}
+                  value={draftTrialMinutes}
+                  onChange={(e) => setDraftTrialMinutes(Number(e.target.value))}
+                  className="xona-input w-full sm:w-44 tabular-nums"
+                />
+              </div>
+
               <button
                 type="submit"
                 disabled={savingTrial}
-                className="xona-btn-primary px-5 py-2.5 text-xs font-bold cursor-pointer"
+                className="xona-btn-primary px-5 py-2.5 text-xs sm:text-sm cursor-pointer disabled:opacity-55"
               >
-                {savingTrial ? 'সেভ হচ্ছে...' : 'ট্রায়াল মিনিট সেভ করুন'}
+                {savingTrial ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                    <span>সংরক্ষণ হচ্ছে...</span>
+                  </>
+                ) : (
+                  <>
+                    <Save className="h-4 w-4" strokeWidth={2} />
+                    <span>সংরক্ষণ করুন</span>
+                  </>
+                )}
               </button>
-            </div>
-          </form>
+            </form>
+          </section>
 
-          <form onSubmit={(e) => void handleSaveDefaults(e)} className="space-y-4">
-            <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-              নতুন ও ডিফল্ট ব্যবসায় ব্যবহৃত সেশন ও অপব্যবহার সীমার প্রাথমিক মান:
-            </p>
-            <div className="grid grid-cols-2 gap-3">
+          {/* Card G: ডিফল্ট কল ও ব্যবহার সীমা */}
+          <section className="lg:col-span-7 xona-glass p-6 sm:p-7 space-y-5">
+            <div className="flex items-start justify-between gap-3 pb-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
               <div>
-                <label className="block text-[11px] font-semibold mb-1">
-                  ডিফল্ট সেশন টাইমআউট (মি.)
+                <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                  <Globe className="h-4 w-4" strokeWidth={1.8} />
+                  <span>ট্রায়াল ও সীমা</span>
+                </p>
+                <h3 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  ডিফল্ট কল ও ব্যবহার সীমা
+                </h3>
+              </div>
+              <span className="rounded-full bg-[#0E6B5C]/12 px-3 py-1 text-xs font-bold text-[#0E6B5C] dark:bg-[#2FBF71]/15 dark:text-[#7CE8AB] whitespace-nowrap shrink-0">
+                সক্রিয় নীতি
+              </span>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveDefaults(e)} className="space-y-4">
+              <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                নতুন ও ডিফল্ট ব্যবসায় ব্যবহৃত কল ও অপব্যবহার সীমার প্রাথমিক মান:
+              </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label
+                    htmlFor="default-max-duration"
+                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                  >
+                    সর্বোচ্চ কল সময় (মিনিট)
+                  </label>
+                  <input
+                    id="default-max-duration"
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={defaultMaxDuration}
+                    onChange={(e) => setDefaultMaxDuration(Number(e.target.value))}
+                    className="xona-input text-sm tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="default-daily-cap"
+                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                  >
+                    দৈনিক মিনিট ক্যাপ (০=সীমাহীন)
+                  </label>
+                  <input
+                    id="default-daily-cap"
+                    type="number"
+                    min={0}
+                    max={100000}
+                    value={defaultDailyCap}
+                    onChange={(e) => setDefaultDailyCap(Number(e.target.value))}
+                    className="xona-input text-sm tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="default-widget-rate"
+                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                  >
+                    উইজেট রেট (/মিনিট)
+                  </label>
+                  <input
+                    id="default-widget-rate"
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={defaultWidgetRate}
+                    onChange={(e) => setDefaultWidgetRate(Number(e.target.value))}
+                    className="xona-input text-sm tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="default-merchant-idle"
+                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                  >
+                    মার্চেন্ট ডিফল্ট সেশন টাইমআউট (মিনিট)
+                  </label>
+                  <input
+                    id="default-merchant-idle"
+                    type="number"
+                    min={5}
+                    max={1440}
+                    value={defaultIdleMins}
+                    onChange={(e) => setDefaultIdleMins(Number(e.target.value))}
+                    className="xona-input text-sm tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingDefaults}
+                className="xona-btn-primary px-5 py-2.5 text-xs sm:text-sm cursor-pointer disabled:opacity-55"
+              >
+                {savingDefaults ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                    <span>সংরক্ষণ হচ্ছে...</span>
+                  </>
+                ) : (
+                  <>
+                    <Save className="h-4 w-4" strokeWidth={2} />
+                    <span>সংরক্ষণ করুন</span>
+                  </>
+                )}
+              </button>
+            </form>
+          </section>
+        </div>
+      </section>
+
+      {/* ==================== SECTION 5: নিরাপত্তা ==================== */}
+      <section id="settings-security" className="scroll-mt-24 space-y-4">
+        <div className="px-1">
+          <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+            নিরাপত্তা
+          </h2>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Card H: সুপার অ্যাডমিন 2FA */}
+          <section id="settings-2fa" className="scroll-mt-28 lg:col-span-7 xona-glass p-6 sm:p-7 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-2 pb-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
+              <div>
+                <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                  <ShieldCheck className="h-4 w-4" strokeWidth={1.8} />
+                  <span>নিরাপত্তা</span>
+                </p>
+                <h3 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  সুপার অ্যাডমিন 2FA
+                </h3>
+              </div>
+              <span
+                className={`rounded-full px-3 py-1 text-xs font-bold whitespace-nowrap shrink-0 ${
+                  totpEnabled
+                    ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
+                    : 'bg-[#E9A426]/15 text-[#8F5F09] dark:text-[#E9A426]'
+                }`}
+              >
+                {totpEnabled ? '2FA চালু' : '2FA বন্ধ'}
+              </span>
+            </div>
+
+            <div className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-start gap-2.5">
+                  <QrCode className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426] shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                      Authenticator অ্যাপ ২-ধাপের যাচাই
+                    </p>
+                    <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                      সুপার অ্যাডমিন প্যানেলে প্রবেশের আগে ৬ সংখ্যার TOTP কোড যাচাই হবে।
+                    </p>
+                  </div>
+                </div>
+
+                {!totpEnabled && !totpSetupActive && (
+                  <button
+                    type="button"
+                    onClick={() => void handleStartAdminTotp()}
+                    className="xona-btn-primary px-4 py-2 text-xs font-bold cursor-pointer"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    <span>2FA সেটআপ করুন</span>
+                  </button>
+                )}
+
+                {totpEnabled && (
+                  <button
+                    type="button"
+                    disabled={totpBusy}
+                    onClick={() => void handleDisableAdminTotp()}
+                    className="rounded-full border border-[#E4572E]/45 px-4 py-2 text-xs font-bold text-[#B53714] dark:text-[#FFB09A] cursor-pointer"
+                  >
+                    2FA বন্ধ করুন
+                  </button>
+                )}
+              </div>
+
+              {totpSetupActive && (
+                <form
+                  onSubmit={(e) => void handleConfirmAdminTotp(e)}
+                  className="pt-3 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 space-y-3"
+                >
+                  <div className="flex flex-col sm:flex-row items-center gap-4">
+                    <div className="rounded-2xl bg-white p-3 border border-[#0E6B5C]/15 shrink-0">
+                      {totpQrDataUrl ? (
+                        <img src={totpQrDataUrl} alt="Admin 2FA QR" className="h-36 w-36" />
+                      ) : (
+                        <div className="h-36 w-36 flex items-center justify-center text-xs">
+                          QR তৈরি হচ্ছে...
+                        </div>
+                      )}
+                    </div>
+                    <div className="space-y-2.5 flex-1 w-full">
+                      <p className="text-[11px] font-mono text-[#0E6B5C] dark:text-[#E9A426] break-all select-all">
+                        {totpDraftSecret}
+                      </p>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={8}
+                        required
+                        value={totpVerifyInput}
+                        onChange={(e) => setTotpVerifyInput(e.target.value)}
+                        placeholder="Authenticator ৬ সংখ্যার কোড"
+                        className="xona-input font-mono text-sm tracking-widest"
+                      />
+                      {totpError && <p className="text-xs text-[#E4572E] font-semibold">{totpError}</p>}
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="submit"
+                          disabled={totpBusy}
+                          className="xona-btn-primary px-4 py-2 text-xs font-bold cursor-pointer"
+                        >
+                          {totpBusy ? 'যাচাই হচ্ছে...' : 'চালু নিশ্চিত করুন'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTotpSetupActive(false)}
+                          className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
+                        >
+                          বাতিল
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </form>
+              )}
+
+              {revealedBackupCodes && (
+                <div className="rounded-xl border border-[#E9A426]/50 bg-[#E9A426]/10 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold">ব্যাকআপ কোড (সংরক্ষণ করে রাখুন)</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(revealedBackupCodes.join('\n'));
+                        showToast('ব্যাকআপ কোড কপি হয়েছে');
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer"
+                    >
+                      <Copy className="h-3 w-3" />
+                      <span>কপি</span>
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {revealedBackupCodes.map((c) => (
+                      <code
+                        key={c}
+                        className="rounded bg-white/80 dark:bg-[#06231E] px-2 py-1 text-center font-mono text-[11px] font-bold"
+                      >
+                        {c}
+                      </code>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Card I: অ্যাডমিন সেশন টাইমআউট */}
+          <section className="lg:col-span-5 xona-glass p-6 sm:p-7 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-2 pb-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
+              <div>
+                <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                  <Clock className="h-4 w-4" strokeWidth={1.8} />
+                  <span>নিরাপত্তা</span>
+                </p>
+                <h3 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  অ্যাডমিন সেশন টাইমআউট
+                </h3>
+              </div>
+              <span className="rounded-full bg-[#0E6B5C]/12 px-3 py-1 text-xs font-bold text-[#0E6B5C] dark:bg-[#2FBF71]/15 dark:text-[#7CE8AB] tabular-nums whitespace-nowrap shrink-0">
+                {formatBnNumber(adminIdleMinutes)} মিনিট
+              </span>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveAdminIdle(e)} className="space-y-4">
+              <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
+                শুধু সুপার অ্যাডমিনের জন্য প্রযোজ্য (মার্চেন্ট সেশন সীমা উপরের “ট্রায়াল ও সীমা” সেকশন থেকে নিয়ন্ত্রিত হয়)।
+              </p>
+
+              <div>
+                <label
+                  htmlFor="admin-idle-minutes"
+                  className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                >
+                  শুধু সুপার অ্যাডমিনের জন্য · নিষ্ক্রিয়তা টাইমআউট (৫–১৪৪০ মিনিট)
                 </label>
                 <input
+                  id="admin-idle-minutes"
                   type="number"
                   min={5}
                   max={1440}
-                  value={defaultIdleMins}
-                  onChange={(e) => setDefaultIdleMins(Number(e.target.value))}
-                  className="xona-input text-sm tabular-nums"
+                  value={adminIdleMinutes}
+                  onChange={(e) => setAdminIdleMinutes(Number(e.target.value))}
+                  className="xona-input w-full sm:w-44 tabular-nums"
                 />
               </div>
-              <div>
-                <label className="block text-[11px] font-semibold mb-1">
-                  ডিফল্ট উইজেট রেট (/মিনিট)
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={60}
-                  value={defaultWidgetRate}
-                  onChange={(e) => setDefaultWidgetRate(Number(e.target.value))}
-                  className="xona-input text-sm tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold mb-1">
-                  সর্বোচ্চ কল সময় (মি.)
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={60}
-                  value={defaultMaxDuration}
-                  onChange={(e) => setDefaultMaxDuration(Number(e.target.value))}
-                  className="xona-input text-sm tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold mb-1">
-                  দৈনিক মিনিট ক্যাপ (০=সীমাহীন)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  max={100000}
-                  value={defaultDailyCap}
-                  onChange={(e) => setDefaultDailyCap(Number(e.target.value))}
-                  className="xona-input text-sm tabular-nums"
-                />
-              </div>
-            </div>
 
-            <button
-              type="submit"
-              disabled={savingDefaults}
-              className="xona-btn-primary px-5 py-2.5 text-xs font-bold cursor-pointer"
-            >
-              {savingDefaults ? 'সেভ হচ্ছে...' : 'ডিফল্ট সীমা সংরক্ষণ করুন'}
-            </button>
-          </form>
-        </section>
-      </div>
-
-      {/* Row 2.5: Super Admin Email Allow-list Management */}
-      <section className="xona-glass p-6 sm:p-7 space-y-5">
-        <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
-          <div>
-            <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-              <Users className="h-4 w-4" strokeWidth={1.8} />
-              <span>অ্যাক্সেস নিয়ন্ত্রণ (settings/superAdmins)</span>
-            </p>
-            <h2 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              সুপার অ্যাডমিন ইমেইল তালিকা
-            </h2>
-            <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-              শুধুমাত্র এই তালিকার ইমেইলগুলো সুপার অ্যাডমিন প্যানেলে প্রবেশ ও পরিবর্তন করতে পারবে। লকআউট রোধে নিজের সক্রিয় ইমেইল বা শেষ ইমেইলটি সরানো যাবে না।
-            </p>
-          </div>
-          <span className="rounded-full border border-[#0E6B5C]/25 dark:border-[#E9A426]/30 bg-[#0E6B5C]/8 dark:bg-[#E9A426]/12 px-3 py-1 text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426] xona-digits tabular-nums">
-            মোট {formatBnNumber(superAdminEmails.length)} জন
-          </span>
+              <button
+                type="submit"
+                disabled={savingAdminSecurity}
+                className="xona-btn-primary px-5 py-2.5 text-xs sm:text-sm cursor-pointer disabled:opacity-55"
+              >
+                {savingAdminSecurity ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                    <span>সংরক্ষণ হচ্ছে...</span>
+                  </>
+                ) : (
+                  <>
+                    <Save className="h-4 w-4" strokeWidth={2} />
+                    <span>সংরক্ষণ করুন</span>
+                  </>
+                )}
+              </button>
+            </form>
+          </section>
         </div>
 
-        <form onSubmit={(e) => void handleAddSuperAdminEmail(e)} className="flex flex-col sm:flex-row gap-2.5">
-          <input
-            type="email"
-            required
-            maxLength={254}
-            value={newSuperAdminEmail}
-            onChange={(e) => {
-              setNewSuperAdminEmail(e.target.value);
-              if (superAdminErr) setSuperAdminErr(null);
-            }}
-            placeholder="নতুন সুপার অ্যাডমিন ইমেইল লিখুন (যেমন: admin@company.com)"
-            className="xona-input text-sm flex-1"
-          />
-          <button
-            type="submit"
-            disabled={superAdminBusy || superAdminsLoading}
-            className="xona-btn-primary px-5 py-2.5 text-xs font-bold cursor-pointer disabled:opacity-55 shrink-0"
-          >
-            {superAdminBusy ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Plus className="h-3.5 w-3.5" />
-            )}
-            <span>যুক্ত করুন</span>
-          </button>
-        </form>
-
-        {superAdminErr && (
-          <p role="alert" className="text-xs font-semibold text-[#E4572E]">
-            {superAdminErr}
-          </p>
-        )}
-
-        {superAdminsLoading ? (
-          <div className="flex items-center gap-2 py-4 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-            <Loader2 className="h-4 w-4 animate-spin text-[#0E6B5C] dark:text-[#E9A426]" />
-            <span>সুপার অ্যাডমিন তালিকা লোড হচ্ছে...</span>
-          </div>
-        ) : (
-          <ul className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-            {superAdminEmails.map((emailItem) => {
-              const isSelf = Boolean(user?.email && emailItem === user.email.trim().toLowerCase());
-              const cannotRemove = isSelf || superAdminEmails.length <= 1;
-              return (
-                <li
-                  key={emailItem}
-                  className="flex items-center justify-between gap-2 rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.03] dark:bg-[#06231E]/55 px-3.5 py-2.5"
-                >
-                  <div className="min-w-0 flex items-center gap-2">
-                    <span className="font-mono text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
-                      {emailItem}
-                    </span>
-                    {isSelf && (
-                      <span className="shrink-0 rounded-full bg-[#2FBF71]/15 px-2 py-0.5 text-[10px] font-bold text-[#177442] dark:text-[#7CE8AB]">
-                        আপনি
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    disabled={cannotRemove || superAdminBusy}
-                    title={
-                      isSelf
-                        ? 'নিজের সক্রিয় ইমেইল সরানো যাবে না'
-                        : superAdminEmails.length <= 1
-                          ? 'অন্তত একজন সুপার অ্যাডমিন থাকতে হবে'
-                          : 'তালিকা থেকে সরান'
-                    }
-                    onClick={() => void handleRemoveSuperAdminEmail(emailItem)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#E4572E]/35 px-2.5 py-1 text-[11px] font-bold text-[#B53714] dark:text-[#FFB09A] hover:bg-[#E4572E]/10 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed shrink-0"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                    <span>সরান</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
-
-      {/* Row 3: Platform Backup Export + Merge/Replace Restore Diff + Live Launch Checklist */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Backup & Restore */}
-        <section className="lg:col-span-7 xona-glass p-6 sm:p-7 space-y-5">
+        {/* Card J: সুপার অ্যাডমিন ইমেইল তালিকা */}
+        <section className="xona-glass p-6 sm:p-7 space-y-5">
           <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
             <div>
               <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                <DatabaseBackup className="h-4 w-4" strokeWidth={1.8} />
-                <span>ডিজাস্টার রিকভারি</span>
+                <Users className="h-4 w-4" strokeWidth={1.8} />
+                <span>নিরাপত্তা</span>
               </p>
-              <h2 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                প্ল্যাটফর্ম ব্যাকআপ ও পুনরুদ্ধার (JSON)
-              </h2>
+              <h3 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                সুপার অ্যাডমিন ইমেইল তালিকা
+              </h3>
+              <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                শুধুমাত্র এই তালিকার ইমেইলগুলো সুপার অ্যাডমিন প্যানেলে প্রবেশ ও পরিবর্তন করতে পারবে। লকআউট রোধে নিজের সক্রিয় ইমেইল বা শেষ ইমেইলটি সরানো যাবে না।
+              </p>
+            </div>
+            <span className="rounded-full bg-[#0E6B5C]/10 dark:bg-[#E9A426]/12 px-3 py-1 text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426] xona-digits tabular-nums whitespace-nowrap shrink-0">
+              মোট {formatBnNumber(superAdminEmails.length)} জন
+            </span>
+          </div>
+
+          <form onSubmit={(e) => void handleAddSuperAdminEmail(e)} className="flex flex-col sm:flex-row gap-2.5">
+            <input
+              type="email"
+              required
+              maxLength={254}
+              value={newSuperAdminEmail}
+              onChange={(e) => {
+                setNewSuperAdminEmail(e.target.value);
+                if (superAdminErr) setSuperAdminErr(null);
+              }}
+              placeholder="নতুন সুপার অ্যাডমিন ইমেইল লিখুন (যেমন: admin@company.com)"
+              className="xona-input text-sm flex-1"
+            />
+            <button
+              type="submit"
+              disabled={superAdminBusy || superAdminsLoading}
+              className="xona-btn-primary px-5 py-2.5 text-xs font-bold cursor-pointer disabled:opacity-55 shrink-0"
+            >
+              {superAdminBusy ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Plus className="h-3.5 w-3.5" />
+              )}
+              <span>যুক্ত করুন</span>
+            </button>
+          </form>
+
+          {superAdminErr && (
+            <p role="alert" className="text-xs font-semibold text-[#E4572E]">
+              {superAdminErr}
+            </p>
+          )}
+
+          {superAdminsLoading ? (
+            <div className="flex items-center gap-2 py-4 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#0E6B5C] dark:text-[#E9A426]" />
+              <span>সুপার অ্যাডমিন তালিকা লোড হচ্ছে...</span>
+            </div>
+          ) : (
+            <ul className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {superAdminEmails.map((emailItem) => {
+                const isSelf = Boolean(user?.email && emailItem === user.email.trim().toLowerCase());
+                const cannotRemove = isSelf || superAdminEmails.length <= 1;
+                return (
+                  <li
+                    key={emailItem}
+                    className="flex items-center justify-between gap-2 rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.03] dark:bg-[#06231E]/55 px-3.5 py-2.5"
+                  >
+                    <div className="min-w-0 flex items-center gap-2">
+                      <span className="font-mono text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
+                        {emailItem}
+                      </span>
+                      {isSelf && (
+                        <span className="shrink-0 rounded-full bg-[#2FBF71]/15 px-2 py-0.5 text-[10px] font-bold text-[#177442] dark:text-[#7CE8AB]">
+                          আপনি
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={cannotRemove || superAdminBusy}
+                      title={
+                        isSelf
+                          ? 'নিজের সক্রিয় ইমেইল সরানো যাবে না'
+                          : superAdminEmails.length <= 1
+                            ? 'অন্তত একজন সুপার অ্যাডমিন থাকতে হবে'
+                            : 'তালিকা থেকে সরান'
+                      }
+                      onClick={() => void handleRemoveSuperAdminEmail(emailItem)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#E4572E]/35 px-2.5 py-1 text-[11px] font-bold text-[#B53714] dark:text-[#FFB09A] hover:bg-[#E4572E]/10 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed shrink-0"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      <span>সরান</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      </section>
+
+      {/* ==================== SECTION 6: ব্যাকআপ ==================== */}
+      <section id="settings-backup" className="scroll-mt-24 space-y-4">
+        <div className="px-1">
+          <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+            ব্যাকআপ
+          </h2>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Card K: ব্যাকআপ ডাউনলোড */}
+          <section className="lg:col-span-6 xona-glass p-6 sm:p-7 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
+              <div>
+                <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                  <DatabaseBackup className="h-4 w-4" strokeWidth={1.8} />
+                  <span>ব্যাকআপ</span>
+                </p>
+                <h3 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  ব্যাকআপ ডাউনলোড
+                </h3>
+              </div>
+              <span
+                className={`rounded-full px-3 py-1 text-xs font-bold whitespace-nowrap shrink-0 ${
+                  lastBackupAt
+                    ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
+                    : 'bg-[#E9A426]/15 text-[#8F5F09] dark:text-[#E9A426]'
+                }`}
+              >
+                {lastBackupAt ? 'নেওয়া আছে' : 'বাকি আছে'}
+              </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={loadingBackupPreview || exportingBackup}
-                onClick={() => void handlePreviewPlatformBackup()}
-                className="xona-btn-secondary px-3.5 py-2 text-xs font-bold cursor-pointer disabled:opacity-55"
-              >
-                {loadingBackupPreview ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Eye className="h-3.5 w-3.5" />
-                )}
-                <span>{loadingBackupPreview ? 'প্রিভিউ হচ্ছে...' : 'প্রিভিউ দেখুন (০ সিক্রেট)'}</span>
-              </button>
+            <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 px-4 py-3 text-xs text-[#355952] dark:text-[#B9CFC9] flex flex-wrap items-center justify-between gap-2">
+              <span>
+                সর্বশেষ ব্যাকআপ:{' '}
+                <strong className="text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+                  {lastBackupAt ? formatBanglaDateTime(lastBackupAt) : 'এখনো নেওয়া হয়নি'}
+                </strong>
+              </span>
+              {siteSettingsDoc?.lastBackupByEmail && (
+                <span className="font-mono text-[11px]">{siteSettingsDoc.lastBackupByEmail}</span>
+              )}
+            </div>
 
+            <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
+              রপ্তানি করা JSON ব্যাকআপে সেটিংস, বিলিং প্ল্যান ও টেন্যান্ট রেকর্ড থাকে — এবং সব গোপন কী, পাসওয়ার্ড ও Webhook সিক্রেট স্বয়ংক্রিয়ভাবে বাদ দেওয়া হয়।
+            </p>
+
+            <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
                 disabled={exportingBackup}
                 onClick={() => void handleExportPlatformBackup()}
-                className="xona-btn-primary px-4 py-2 text-xs font-bold cursor-pointer disabled:opacity-55"
+                className="xona-btn-primary px-4 py-2.5 text-xs font-bold cursor-pointer disabled:opacity-55"
               >
                 {exportingBackup ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1300,293 +1689,244 @@ export function AdminSettingsView({ tenants, onNavigateTab }: AdminSettingsViewP
                 )}
                 <span>{exportingBackup ? 'তৈরি হচ্ছে...' : 'সম্পূর্ণ ব্যাকআপ ডাউনলোড'}</span>
               </button>
+
+              <button
+                type="button"
+                disabled={loadingBackupPreview || exportingBackup}
+                onClick={() => void handlePreviewPlatformBackup()}
+                className="xona-btn-secondary px-4 py-2.5 text-xs font-bold cursor-pointer disabled:opacity-55"
+              >
+                {loadingBackupPreview ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Eye className="h-3.5 w-3.5" />
+                )}
+                <span>{loadingBackupPreview ? 'প্রিভিউ হচ্ছে...' : 'প্রিভিউ দেখুন (০ সিক্রেট)'}</span>
+              </button>
             </div>
-          </div>
+          </section>
 
-          <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 px-4 py-3 text-xs text-[#355952] dark:text-[#B9CFC9] flex flex-wrap items-center justify-between gap-2">
-            <span>
-              সর্বশেষ ব্যাকআপ:{' '}
-              <strong className="text-[#06231E] dark:text-[#FAF6F0]">
-                {lastBackupAt ? formatBanglaDateTime(lastBackupAt) : 'এখনো নেওয়া হয়নি'}
-              </strong>
-            </span>
-            {siteSettingsDoc?.lastBackupByEmail && (
-              <span className="font-mono text-[11px]">{siteSettingsDoc.lastBackupByEmail}</span>
-            )}
-          </div>
-
-          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
-            রপ্তানি করা JSON ব্যাকআপে <span className="font-mono">settings/*</span>, সব বিলিং প্ল্যান এবং টেন্যান্ট রেকর্ড থাকে — এবং সব গোপন কী, পাসওয়ার্ড, Webhook সিক্রেট ও API কী স্বয়ংক্রিয়ভাবে বাদ দেওয়া হয়।
-          </p>
-
-          {/* Restore Uploader */}
-          <div className="rounded-2xl border border-dashed border-[#0E6B5C]/30 dark:border-[#FAF6F0]/20 p-4 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <FileJson className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426]" />
-                <div>
-                  <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                    ব্যাকআপ ফাইল থেকে পুনরুদ্ধার (প্রিভিউ সহ)
-                  </p>
-                  <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                    {restoreFileName ? `নির্বাচিত ফাইল: ${restoreFileName}` : 'আগে এক্সপোর্ট করা JSON ফাইল নির্বাচন করুন'}
-                  </p>
-                </div>
+          {/* Card L: ব্যাকআপ থেকে পুনরুদ্ধার (Separate card with danger styling & confirmation dialog) */}
+          <section className="lg:col-span-6 rounded-3xl border border-[#E4572E]/35 bg-[#E4572E]/[0.04] dark:bg-[#1B120F]/70 p-6 sm:p-7 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E4572E]/20">
+              <div>
+                <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#B53714] dark:text-[#FFB09A]">
+                  <RotateCcw className="h-4 w-4" strokeWidth={1.8} />
+                  <span>ব্যাকআপ</span>
+                </p>
+                <h3 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  ব্যাকআপ থেকে পুনরুদ্ধার
+                </h3>
               </div>
-
-              <label className="xona-btn-secondary px-4 py-2 text-xs font-bold cursor-pointer inline-flex items-center gap-1.5">
-                <Upload className="h-3.5 w-3.5" />
-                <span>JSON আপলোড</span>
-                <input
-                  type="file"
-                  accept="application/json,.json"
-                  onChange={(e) => void handleUploadBackupFile(e)}
-                  className="hidden"
-                />
-              </label>
-            </div>
-
-            {restoreError && (
-              <p role="alert" className="text-xs font-semibold text-[#E4572E]">
-                {restoreError}
-              </p>
-            )}
-
-            {restoreBundle && restoreDiff && (
-              <div className="space-y-4 pt-3 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/12">
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="text-xs font-bold">পুনরুদ্ধার মোড:</span>
-                  <button
-                    type="button"
-                    onClick={() => setRestoreMode('merge')}
-                    className={`rounded-full px-3.5 py-1 text-xs font-bold border cursor-pointer ${
-                      restoreMode === 'merge'
-                        ? 'border-[#0E6B5C] bg-[#0E6B5C] text-[#FAF6F0]'
-                        : 'border-[#0E6B5C]/25 text-[#355952] dark:text-[#B9CFC9]'
-                    }`}
-                  >
-                    Merge (শুধু যোগ ও আপডেট)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRestoreMode('replace')}
-                    className={`rounded-full px-3.5 py-1 text-xs font-bold border cursor-pointer ${
-                      restoreMode === 'replace'
-                        ? 'border-[#E4572E] bg-[#E4572E] text-[#FAF6F0]'
-                        : 'border-[#0E6B5C]/25 text-[#355952] dark:text-[#B9CFC9]'
-                    }`}
-                  >
-                    Replace (পুরোনো অতিরিক্র ডকুমেন্ট মুছবে)
-                  </button>
-                </div>
-
-                {/* Live Diff Summary */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-                  <div className="rounded-xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-3">
-                    <p className="font-bold text-[#06231E] dark:text-[#FAF6F0]">সেটিংস ডকুমেন্ট</p>
-                    <p className="mt-1 text-[#0E6B5C] dark:text-[#E9A426] font-semibold">
-                      {toBanglaNumber(restoreDiff.settingsKeysCount)}টি সেটিংস সেকশন
-                    </p>
-                  </div>
-                  <div className="rounded-xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-3">
-                    <p className="font-bold text-[#06231E] dark:text-[#FAF6F0]">বিলিং প্ল্যান</p>
-                    <p className="mt-1 text-[#355952] dark:text-[#B9CFC9]">
-                      যোগ {toBanglaNumber(restoreDiff.plans.add)} · আপডেট{' '}
-                      {toBanglaNumber(restoreDiff.plans.update)} · মুছবে{' '}
-                      <span className={restoreDiff.plans.remove > 0 ? 'text-[#E4572E] font-bold' : ''}>
-                        {toBanglaNumber(restoreDiff.plans.remove)}
-                      </span>
-                    </p>
-                  </div>
-                  <div className="rounded-xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-3">
-                    <p className="font-bold text-[#06231E] dark:text-[#FAF6F0]">টেন্যান্ট</p>
-                    <p className="mt-1 text-[#355952] dark:text-[#B9CFC9]">
-                      যোগ {toBanglaNumber(restoreDiff.tenants.add)} · আপডেট{' '}
-                      {toBanglaNumber(restoreDiff.tenants.update)} · মুছবে{' '}
-                      <span className={restoreDiff.tenants.remove > 0 ? 'text-[#E4572E] font-bold' : ''}>
-                        {toBanglaNumber(restoreDiff.tenants.remove)}
-                      </span>
-                    </p>
-                  </div>
-                </div>
-
-                {restoreMode === 'replace' &&
-                  (restoreDiff.plans.remove > 0 || restoreDiff.tenants.remove > 0) && (
-                    <div className="rounded-xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-3 py-2 text-xs text-[#B53714] dark:text-[#FFB09A] flex items-center gap-2">
-                      <AlertTriangle className="h-4 w-4 shrink-0" />
-                      <span>
-                        সতর্কতা: Replace মোডে ফাইলের বাইরের রেকর্ড মুছে যাবে। নিশ্চিত থাকলে পুনরুদ্ধার চালান।
-                      </span>
-                    </div>
-                  )}
-
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <button
-                    type="button"
-                    disabled={applyingRestore}
-                    onClick={() => void handleApplyRestore()}
-                    className="xona-btn-primary px-5 py-2 text-xs font-bold cursor-pointer disabled:opacity-55"
-                  >
-                    {applyingRestore ? (
-                      <>
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        <span>পুনরুদ্ধার চলছে...</span>
-                      </>
-                    ) : (
-                      <span>পুনরুদ্ধার প্রয়োগ করুন</span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={applyingRestore}
-                    onClick={() => {
-                      setRestoreBundle(null);
-                      setRestoreFileName(null);
-                    }}
-                    className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
-                  >
-                    বাতিল
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </section>
-
-        {/* Owner Security & Operations Shortcut (single-source Launch Checklist lives in Launch Control) */}
-        <section className="lg:col-span-5 xona-glass p-6 sm:p-7 space-y-5">
-          <div className="flex items-start justify-between gap-2 pb-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
-            <div>
-              <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                <ShieldCheck className="h-4 w-4" strokeWidth={1.8} />
-                <span>ওনার নিরাপত্তা করণীয়</span>
-              </p>
-              <h2 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                অ্যাকাউন্ট ও অপারেশন সুরক্ষা
-              </h2>
-            </div>
-
-            <button
-              type="button"
-              disabled={checkingHealth}
-              onClick={() => void runLiveWorkerChecklistProbe()}
-              className="xona-btn-secondary px-3 py-1.5 text-[11px] font-bold cursor-pointer"
-            >
-              {checkingHealth ? 'যাচাই হচ্ছে...' : 'Worker চেক'}
-            </button>
-          </div>
-
-          {workerHealthOk !== null && (
-            <div
-              className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold flex items-center gap-2 ${
-                workerHealthOk
-                  ? 'border-[#2FBF71]/40 bg-[#2FBF71]/10 text-[#177442] dark:text-[#7CE8AB]'
-                  : 'border-[#E4572E]/40 bg-[#E4572E]/10 text-[#B53714] dark:text-[#FFB09A]'
-              }`}
-            >
-              {workerHealthOk ? (
-                <CheckCircle2 className="h-4 w-4 shrink-0" />
-              ) : (
-                <AlertTriangle className="h-4 w-4 shrink-0" />
-              )}
-              <span>
-                {workerHealthOk
-                  ? 'Worker /health সরাসরি সফল হয়েছে'
-                  : 'Worker /health সাড়া দেয়নি বা অকার্যকর'}
+              <span className="rounded-full bg-[#E4572E]/15 px-3 py-1 text-xs font-bold text-[#B53714] dark:text-[#FFB09A] whitespace-nowrap shrink-0">
+                ঝুঁকিপূর্ণ কাজ
               </span>
             </div>
-          )}
 
-          <div className="space-y-3">
-            <div
-              className={`rounded-2xl border p-4 ${
-                ownerNeeds2fa
-                  ? 'border-[#E9A426]/45 bg-[#E9A426]/10'
-                  : 'border-[#2FBF71]/35 bg-[#2FBF71]/8'
-              }`}
-            >
-              <div className="flex items-start gap-2.5">
-                {ownerNeeds2fa ? (
-                  <AlertTriangle className="h-4 w-4 text-[#E9A426] shrink-0 mt-0.5" />
-                ) : (
-                  <CheckCircle2 className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" />
-                )}
-                <div>
-                  <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                    {ownerNeeds2fa
-                      ? 'সুপার অ্যাডমিন ২-ধাপের যাচাই (2FA) এখনো চালু নেই'
-                      : 'সুপার অ্যাডমিন 2FA সক্রিয় আছে'}
-                  </p>
-                  <p className="mt-1 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
-                    {ownerNeeds2fa
-                      ? 'প্রোডাকশন প্ল্যাটফর্ম সুরক্ষায় এই পেজের উপরে 2FA সেটআপ করে ব্যাকআপ কোড সংরক্ষণ করুন।'
-                      : 'Google Authenticator / Authy দিয়ে লগইন সুরক্ষিত আছে।'}
-                  </p>
+            <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
+              আগে ডাউনলোড করা সিক্রেট-মুক্ত JSON ব্যাকআপ আপলোড করে ডেটা পুনরুদ্ধার করুন। প্রয়োগের আগে Merge বা Replace পার্থক্য যাচাই ও নিশ্চিতকরণ চাওয়া হবে।
+            </p>
+
+            <div className="rounded-2xl border border-dashed border-[#E4572E]/35 bg-white/60 dark:bg-[#06231E]/55 p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <FileJson className="h-5 w-5 text-[#E4572E] shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0] truncate">
+                      {restoreFileName || 'JSON ব্যাকআপ ফাইল নির্বাচন করুন'}
+                    </p>
+                    <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                      শুধুমাত্র বৈধ Xona ব্যাকআপ JSON ফাইল
+                    </p>
+                  </div>
                 </div>
+
+                <label className="xona-btn-secondary px-4 py-2 text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 shrink-0">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>JSON আপলোড</span>
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    onChange={(e) => void handleUploadBackupFile(e)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              {restoreError && (
+                <p role="alert" className="text-xs font-semibold text-[#E4572E]">
+                  {restoreError}
+                </p>
+              )}
+
+              {restoreBundle && restoreDiff && (
+                <div className="space-y-4 pt-3 border-t border-[#E4572E]/20">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-bold">পুনরুদ্ধার মোড:</span>
+                    <button
+                      type="button"
+                      onClick={() => setRestoreMode('merge')}
+                      className={`rounded-full px-3.5 py-1 text-xs font-bold border cursor-pointer ${
+                        restoreMode === 'merge'
+                          ? 'border-[#0E6B5C] bg-[#0E6B5C] text-[#FAF6F0]'
+                          : 'border-[#0E6B5C]/25 text-[#355952] dark:text-[#B9CFC9]'
+                      }`}
+                    >
+                      Merge (যোগ ও আপডেট)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRestoreMode('replace')}
+                      className={`rounded-full px-3.5 py-1 text-xs font-bold border cursor-pointer ${
+                        restoreMode === 'replace'
+                          ? 'border-[#E4572E] bg-[#E4572E] text-[#FAF6F0]'
+                          : 'border-[#0E6B5C]/25 text-[#355952] dark:text-[#B9CFC9]'
+                      }`}
+                    >
+                      Replace (অতিরিক্ত মুছবে)
+                    </button>
+                  </div>
+
+                  {/* Live Diff Summary */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                    <div className="rounded-xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-3">
+                      <p className="font-bold text-[#06231E] dark:text-[#FAF6F0]">সেটিংস ডকুমেন্ট</p>
+                      <p className="mt-1 text-[#0E6B5C] dark:text-[#E9A426] font-semibold tabular-nums">
+                        {toBanglaNumber(restoreDiff.settingsKeysCount)}টি সেকশন
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-3">
+                      <p className="font-bold text-[#06231E] dark:text-[#FAF6F0]">বিলিং প্ল্যান</p>
+                      <p className="mt-1 text-[#355952] dark:text-[#B9CFC9] tabular-nums">
+                        যোগ {toBanglaNumber(restoreDiff.plans.add)} · আপডেট{' '}
+                        {toBanglaNumber(restoreDiff.plans.update)} · মুছবে{' '}
+                        <span className={restoreDiff.plans.remove > 0 ? 'text-[#E4572E] font-bold' : ''}>
+                          {toBanglaNumber(restoreDiff.plans.remove)}
+                        </span>
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-3">
+                      <p className="font-bold text-[#06231E] dark:text-[#FAF6F0]">টেন্যান্ট</p>
+                      <p className="mt-1 text-[#355952] dark:text-[#B9CFC9] tabular-nums">
+                        যোগ {toBanglaNumber(restoreDiff.tenants.add)} · আপডেট{' '}
+                        {toBanglaNumber(restoreDiff.tenants.update)} · মুছবে{' '}
+                        <span className={restoreDiff.tenants.remove > 0 ? 'text-[#E4572E] font-bold' : ''}>
+                          {toBanglaNumber(restoreDiff.tenants.remove)}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+
+                  {restoreMode === 'replace' &&
+                    (restoreDiff.plans.remove > 0 || restoreDiff.tenants.remove > 0) && (
+                      <div className="rounded-xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-3 py-2 text-xs text-[#B53714] dark:text-[#FFB09A] flex items-center gap-2">
+                        <AlertTriangle className="h-4 w-4 shrink-0" />
+                        <span>
+                          সতর্কতা: Replace মোডে ফাইলের বাইরের রেকর্ড স্থায়ীভাবে মুছে যাবে।
+                        </span>
+                      </div>
+                    )}
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      disabled={applyingRestore}
+                      onClick={() => setConfirmRestoreOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[#E4572E] px-5 py-2 text-xs font-bold text-white hover:brightness-110 cursor-pointer disabled:opacity-55"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>পুনরুদ্ধার প্রয়োগ করুন</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={applyingRestore}
+                      onClick={() => {
+                        setRestoreBundle(null);
+                        setRestoreFileName(null);
+                        setConfirmRestoreOpen(false);
+                      }}
+                      className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
+                    >
+                      বাতিল
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+      </section>
+
+      {/* Restore Confirmation Dialog */}
+      {confirmRestoreOpen && restoreBundle && restoreDiff && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="ব্যাকআপ পুনরুদ্ধার নিশ্চিতকরণ"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+          onClick={() => !applyingRestore && setConfirmRestoreOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl border border-[#E4572E]/45 bg-[#FAF6F0] dark:bg-[#082A24] p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#E4572E]/15 text-[#E4572E]">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  প্ল্যাটফর্ম ডেটা পুনরুদ্ধার নিশ্চিত করবেন?
+                </h3>
+                <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
+                  ফাইল: <span className="font-mono font-semibold">{restoreFileName}</span> · মোড:{' '}
+                  <strong>{restoreMode === 'replace' ? 'Replace (মুছে নতুন বসানো)' : 'Merge'}</strong>
+                </p>
               </div>
             </div>
 
-            <div
-              className={`rounded-2xl border p-4 ${
-                ownerNeedsFirstBackup
-                  ? 'border-[#E9A426]/45 bg-[#E9A426]/10'
-                  : 'border-[#2FBF71]/35 bg-[#2FBF71]/8'
-              }`}
-            >
-              <div className="flex items-start gap-2.5">
-                {ownerNeedsFirstBackup ? (
-                  <AlertTriangle className="h-4 w-4 text-[#E9A426] shrink-0 mt-0.5" />
-                ) : (
-                  <CheckCircle2 className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" />
-                )}
-                <div>
-                  <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                    {ownerNeedsFirstBackup
-                      ? 'প্রথম প্ল্যাটফর্ম ব্যাকআপ এখনো নেওয়া হয়নি'
-                      : 'প্ল্যাটফর্ম ব্যাকআপ নেওয়া আছে'}
-                  </p>
-                  <p className="mt-1 text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-                    {lastBackupAt
-                      ? `সর্বশেষ ব্যাকআপ: ${formatBanglaDateTime(lastBackupAt)}${backupAgeDays !== null ? ` (${toBanglaNumber(backupAgeDays)} দিন আগে)` : ''}`
-                      : 'বাম পাশের "ব্যাকআপ প্রিভিউ ও ডাউনলোড" বাটনে ক্লিক করে প্রথম স্যানিটাইজড JSON ব্যাকআপ সংরক্ষণ করুন।'}
-                  </p>
-                </div>
-              </div>
+            <div className="rounded-2xl border border-[#E4572E]/25 bg-[#E4572E]/8 p-3.5 text-xs text-[#355952] dark:text-[#B9CFC9] space-y-1 tabular-nums">
+              <p>• সেটিংস সেকশন: {toBanglaNumber(restoreDiff.settingsKeysCount)}টি</p>
+              <p>
+                • প্ল্যান: যোগ {toBanglaNumber(restoreDiff.plans.add)}, আপডেট{' '}
+                {toBanglaNumber(restoreDiff.plans.update)}, মুছবে{' '}
+                {toBanglaNumber(restoreDiff.plans.remove)}
+              </p>
+              <p>
+                • টেন্যান্ট: যোগ {toBanglaNumber(restoreDiff.tenants.add)}, আপডেট{' '}
+                {toBanglaNumber(restoreDiff.tenants.update)}, মুছবে{' '}
+                {toBanglaNumber(restoreDiff.tenants.remove)}
+              </p>
             </div>
 
-            <div className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 p-4 space-y-2.5">
-              <p className="text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0]">
-                পূর্ণাঙ্গ লঞ্চ চেকলিস্ট ও সিস্টেম স্ট্যাটাস
-              </p>
-              <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
-                ডুপ্লিকেট এড়াতে একক লঞ্চ চেকলিস্ট লঞ্চ কন্ট্রোল ট্যাবে এবং লাইভ হেলথ ও ইনসিডেন্ট লগ সিস্টেম হেলথ ট্যাবে রাখা হয়েছে।
-              </p>
-              <div className="flex flex-wrap gap-2 pt-1">
-                {onNavigateTab && (
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={applyingRestore}
+                onClick={() => setConfirmRestoreOpen(false)}
+                className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="button"
+                disabled={applyingRestore}
+                onClick={() => void handleApplyRestore()}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#E4572E] px-5 py-2 text-xs font-bold text-white hover:brightness-110 cursor-pointer disabled:opacity-60"
+              >
+                {applyingRestore ? (
                   <>
-                    <button
-                      type="button"
-                      onClick={() => onNavigateTab('launch')}
-                      className="xona-btn-secondary px-3 py-1.5 text-xs cursor-pointer"
-                    >
-                      <Rocket className="h-3.5 w-3.5" />
-                      <span>লঞ্চ কন্ট্রোল</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onNavigateTab('health')}
-                      className="xona-btn-secondary px-3 py-1.5 text-xs cursor-pointer"
-                    >
-                      <Activity className="h-3.5 w-3.5" />
-                      <span>সিস্টেম হেলথ</span>
-                    </button>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>পুনরুদ্ধার চলছে...</span>
                   </>
+                ) : (
+                  <span>হ্যাঁ, পুনরুদ্ধার প্রয়োগ করুন</span>
                 )}
-              </div>
+              </button>
             </div>
           </div>
-        </section>
-      </div>
+        </div>
+      )}
 
       {/* Secret-Free Backup Preview Modal */}
       {backupPreview && (

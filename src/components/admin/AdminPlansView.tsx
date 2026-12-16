@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpRight,
   Check,
+  CreditCard,
   Eye,
   EyeOff,
   Layers,
@@ -48,7 +50,10 @@ import {
 import { adminDb as db } from '../../lib/firebase';
 import type { BillingPlanRecord, BillingPlanType } from '../../types/xona';
 import { PlanPricingCard } from '../billing/PlanPricingCard';
-import { PayVerifyConnectionCard } from './PayVerifyConnectionCard';
+
+interface AdminPlansViewProps {
+  onNavigateToPaymentSettings?: () => void;
+}
 
 interface PlanDraft {
   editingPlanId: string | null;
@@ -80,7 +85,7 @@ function createEmptyDraft(nextSortOrder: number): PlanDraft {
   };
 }
 
-export function AdminPlansView() {
+export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewProps = {}) {
   const [plans, setPlans] = useState<BillingPlanRecord[]>([]);
   const [loadingPlans, setLoadingPlans] = useState(true);
   const [plansLoadError, setPlansLoadError] = useState<string | null>(null);
@@ -387,9 +392,21 @@ export function AdminPlansView() {
             সুপার অ্যাডমিন স্টুডিও · {formatBnNumber(activeCount)}/{formatBnNumber(plans.length)}টি সক্রিয় প্যাকেজ · একক উৎস (plans) মার্চেন্ট বিলিং ও ল্যান্ডিংয়ে সরাসরি সিঙ্কড
           </p>
           <h1 className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            মিনিট প্যাকেজ এডিটর ও পেমেন্ট সেটিংস
+            মিনিট প্যাকেজ এডিটর
           </h1>
         </div>
+
+        {onNavigateToPaymentSettings && (
+          <button
+            type="button"
+            onClick={onNavigateToPaymentSettings}
+            className="xona-btn-secondary px-4 py-2 text-xs font-semibold whitespace-nowrap self-start sm:self-auto cursor-pointer"
+          >
+            <CreditCard className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
+            <span>পেমেন্ট সংযোগ সেটিংসে</span>
+            <ArrowUpRight className="h-3.5 w-3.5 opacity-75" />
+          </button>
+        )}
       </div>
 
       {/* Listener Error Alert (never silent 0/0!) */}
@@ -991,9 +1008,6 @@ export function AdminPlansView() {
           )}
         </section>
       </div>
-
-      {/* SECTION 2: PAYMENT SETTINGS CARD (Environment-isolated, Masked & Locked) */}
-      <PayVerifyConnectionCard />
 
       {/* Delete Plan Confirmation Sheet */}
       {confirmDeletePlan && (

@@ -8,6 +8,7 @@ import {
   Clock,
   ExternalLink,
   FileText,
+  FlaskConical,
   HelpCircle,
   History,
   Loader2,
@@ -27,6 +28,7 @@ import {
 import {
   collection,
   doc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -44,10 +46,12 @@ import {
   extractFirebaseErrorCode,
   logAdminAudit,
   seedAndEnablePublicDemoTx,
+  seedTestEnvironmentDemoTenants,
   translateDemoSeedErrorBn,
   type DemoSeedStepProgress,
 } from '../../lib/adminOpsUtils';
-import { formatBnNumber } from '../../lib/billingUtils';
+import { executePlanDedupeAndCanonicalSync, formatBnNumber } from '../../lib/billingUtils';
+import { ACTIVE_FIREBASE_PROJECT_ID, IS_TEST } from '../../lib/environment';
 import { adminAuth, adminDb as db } from '../../lib/firebase';
 import {
   DEFAULT_DEMO_ALLOWED_ORIGINS,
@@ -106,10 +110,11 @@ export function AdminLaunchControlsView({
   );
   const [savingSection, setSavingSection] = useState<LaunchSectionKey | null>(null);
   const [seedingDemo, setSeedingDemo] = useState(false);
+  const [seedingTestSandbox, setSeedingTestSandbox] = useState(false);
   const [seedSteps, setSeedSteps] = useState<DemoSeedStepProgress[] | null>(null);
   const [resettingTodayCap, setResettingTodayCap] = useState(false);
   const [sectionFeedback, setSectionFeedback] = useState<{
-    section: LaunchSectionKey | 'demo_seed';
+    section: LaunchSectionKey | 'demo_seed' | 'test_sandbox';
     type: 'ok' | 'err';
     text: string;
   } | null>(null);
@@ -180,6 +185,38 @@ export function AdminLaunchControlsView({
       .filter((s) => s.startsWith('https://'))
       .slice(0, 10);
     return cleaned.length > 0 ? cleaned : [...DEFAULT_DEMO_ALLOWED_ORIGINS];
+  };
+
+  // TEST-only Sandbox Demo Seeder (NEVER active in production)
+  const handleSeedTestSandbox = async () => {
+    if (!IS_TEST || !adminUser?.email || seedingTestSandbox) return;
+    setSeedingTestSandbox(true);
+    setSectionFeedback(null);
+    try {
+      const plansSnap = await getDocs(query(collection(db, 'plans'), limit(1)));
+      if (plansSnap.empty) {
+        await executePlanDedupeAndCanonicalSync(db, []);
+      }
+      const res = await seedTestEnvironmentDemoTenants(db, {
+        activePlans,
+        existingLaunch: launchSettings,
+        actorUid: adminUser.uid,
+        actorEmail: adminUser.email,
+      });
+      setSectionFeedback({
+        section: 'test_sandbox',
+        type: 'ok',
+        text: `TEST ডেমো সিড সম্পন্ন হয়েছে (${res.seededTenants.join(', ')} · ${formatBnNumber(res.knowledgeCount)}টি জ্ঞানভাণ্ডার আইটেম)।`,
+      });
+    } catch (err) {
+      setSectionFeedback({
+        section: 'test_sandbox',
+        type: 'err',
+        text: err instanceof Error ? err.message : 'TEST ডেমো সিড করা যায়নি।',
+      });
+    } finally {
+      setSeedingTestSandbox(false);
+    }
   };
 
   // One-click Public Live Demo Seeder & Activator (never silent)
@@ -588,7 +625,7 @@ export function AdminLaunchControlsView({
     lastBackupAt,
   ]);
 
-  const renderSectionFeedback = (section: LaunchSectionKey | 'demo_seed') => {
+  const renderSectionFeedback = (section: LaunchSectionKey | 'demo_seed' | 'test_sandbox') => {
     if (!sectionFeedback || sectionFeedback.section !== section) return null;
     return (
       <div
@@ -895,6 +932,42 @@ export function AdminLaunchControlsView({
               ))}
         </div>
       </section>
+
+      {/* TEST-ONLY SANDBOX DEMO SEEDER (NEVER RENDERED ON PRODUCTION) */}
+      {IS_TEST && (
+        <section className="rounded-3xl border border-amber-500/45 bg-amber-500/10 p-5 sm:p-6 space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1.5 max-w-2xl">
+              <p className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-700 dark:text-amber-300">
+                <FlaskConical className="h-4 w-4" strokeWidth={2} />
+                <span>TEST স্যান্ডবক্স ডেটা সিড ({ACTIVE_FIREBASE_PROJECT_ID})</span>
+              </p>
+              <h2 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                TEST পরিবেশে ডেমো ও টেস্ট টেন্যান্ট সিড করুন
+              </h2>
+              <p className="text-xs text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
+                শুধুমাত্র TEST ডাটাবেসে (<span className="font-mono">{ACTIVE_FIREBASE_PROJECT_ID}</span>){' '}
+                <span className="font-mono">xona_public_demo</span> (Xona Demo) ও{' '}
+                <span className="font-mono">xona_test_shop</span> (Xona Test Shop) এবং ৩টি প্যাকেজ সিড করবে। প্রোডাকশন (<span className="font-mono">xonacall</span>) কখনোই স্পর্শ করবে না।
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={seedingTestSandbox}
+              onClick={() => void handleSeedTestSandbox()}
+              className="inline-flex items-center justify-center gap-2 rounded-2xl bg-amber-500 text-[#1F1300] px-5 py-3 text-xs sm:text-sm font-bold hover:brightness-105 transition-all cursor-pointer disabled:opacity-55 shrink-0"
+            >
+              {seedingTestSandbox ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <FlaskConical className="h-4 w-4" />
+              )}
+              <span>{seedingTestSandbox ? 'সিড হচ্ছে...' : 'TEST ডেমো টেন্যান্ট সিড করুন'}</span>
+            </button>
+          </div>
+          {renderSectionFeedback('test_sandbox')}
+        </section>
+      )}
 
       {/* SECTION 1: HERO COPY, DEMO CAPS & TRIAL MINUTES (INDEPENDENT SAVE) */}
       <section className="xona-glass p-5 sm:p-6 space-y-5">

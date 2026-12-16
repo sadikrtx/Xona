@@ -834,13 +834,15 @@ export function AdminPanel() {
         severity: 'warning',
         title: 'PayVerify স্বয়ংক্রিয় পেমেন্ট বন্ধ আছে',
         description:
-          'অটোমেটিক বিকাশ/নগদ পেমেন্ট যাচাই চালু করতে প্ল্যান ও পেমেন্ট সেটিংস থেকে PayVerify সক্রিয় করুন।',
+          'অটোমেটিক বিকাশ/নগদ পেমেন্ট যাচাই চালু করতে সেটিংস থেকে PayVerify সক্রিয় করুন।',
         ctaLabel: 'পেমেন্ট সেটিংস',
-        targetTab: 'plans',
+        targetTab: 'settings',
       });
     }
     return items;
   }, [workerUrl, plansLoaded, activePlans.length, payVerifyLoaded, payVerifyEnabled]);
+
+  const [settingsScrollTarget, setSettingsScrollTarget] = useState<string | null>(null);
 
   const selectTab = (next: AdminTabId, nextSubtab?: string) => {
     setMobileMoreOpen(false);
@@ -849,6 +851,11 @@ export function AdminPanel() {
       return;
     }
     navigate(nextSubtab ? `/admin/${next}/${encodeURIComponent(nextSubtab)}` : `/admin/${next}`);
+  };
+
+  const navigateToPaymentSettings = () => {
+    setSettingsScrollTarget('settings-payment');
+    selectTab('settings');
   };
 
   const selectedCustomerTenant = useMemo(() => {
@@ -1702,7 +1709,7 @@ export function AdminPanel() {
                         className="inline-flex items-center gap-1.5 rounded-full bg-[#0E6B5C] text-[#FAF6F0] px-3.5 py-2 font-semibold hover:bg-[#0B5A4D] transition-colors cursor-pointer"
                       >
                         <Layers className="h-3.5 w-3.5 text-[#E9A426]" />
-                        <span>প্ল্যান ও পেমেন্ট</span>
+                        <span>মিনিট প্যাকেজ</span>
                       </button>
                     </div>
                   </div>
@@ -1781,7 +1788,13 @@ export function AdminPanel() {
                           </div>
                           <button
                             type="button"
-                            onClick={() => selectTab(alert.targetTab)}
+                            onClick={() => {
+                              if (alert.id === 'payverify_off') {
+                                navigateToPaymentSettings();
+                              } else {
+                                selectTab(alert.targetTab);
+                              }
+                            }}
                             className="inline-flex items-center justify-center gap-1.5 rounded-full bg-[#06231E] dark:bg-[#E9A426] text-[#FAF6F0] dark:text-[#06231E] px-4 py-2 text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
                           >
                             <span>{alert.ctaLabel}</span>
@@ -2857,7 +2870,9 @@ export function AdminPanel() {
                   onNavigateTab={(nextTab) => selectTab(nextTab)}
                 />
               )}
-              {activeTab === 'plans' && <AdminPlansView />}
+              {activeTab === 'plans' && (
+                <AdminPlansView onNavigateToPaymentSettings={navigateToPaymentSettings} />
+              )}
               {activeTab === 'launch' && (
                 <AdminLaunchControlsView
                   tenants={tenants}
@@ -2880,7 +2895,8 @@ export function AdminPanel() {
               {activeTab === 'settings' && (
                 <AdminSettingsView
                   tenants={tenants}
-                  onNavigateTab={(nextTab) => selectTab(nextTab)}
+                  initialSection={settingsScrollTarget}
+                  onSectionHandled={() => setSettingsScrollTarget(null)}
                 />
               )}
           </div>

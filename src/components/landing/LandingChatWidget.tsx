@@ -107,6 +107,9 @@ export function LandingChatWidget() {
     siteName,
     workerUrl,
     activePlans,
+    plansLoaded,
+    plansError,
+    retryPlans,
     trialMinutes,
     launchSettings,
     demoUsage,
@@ -248,6 +251,9 @@ export function LandingChatWidget() {
       }),
     [launchSettings, workerUrl, demoUsage, todayKey],
   );
+  const canStartVoiceCall = Boolean(
+    demoAvailability.available && demoWidgetKey && workerUrl.trim(),
+  );
 
   const buildChatTranscriptText = useCallback(
     () =>
@@ -376,6 +382,7 @@ export function LandingChatWidget() {
         siteName,
         trialMinutes,
         plans: sellablePlans,
+        plansLoaded,
         message: clean,
         history: historyTurns,
         visitorId: visitorIdRef.current,
@@ -663,18 +670,30 @@ export function LandingChatWidget() {
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {/* HEADER CALL BUTTON: starts AI voice call directly (no option menu) */}
-                  {viewMode !== 'call' && (
-                    <button
-                      type="button"
-                      onClick={() => setViewMode('call')}
-                      aria-label="সরাসরি AI ভয়েস কল শুরু করুন"
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#E9A426] text-[#06231E] px-3 py-2 text-xs font-extrabold shadow-sm hover:brightness-105 transition-all cursor-pointer"
-                    >
-                      <PhoneCall className="h-3.5 w-3.5" strokeWidth={2.4} />
-                      <span>কল</span>
-                    </button>
-                  )}
+                  {/* HEADER CALL BUTTON: starts AI voice call directly (disabled with শীঘ্রই when demo not ready) */}
+                  {viewMode !== 'call' &&
+                    (canStartVoiceCall ? (
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('call')}
+                        aria-label="সরাসরি AI ভয়েস কল শুরু করুন"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#E9A426] text-[#06231E] px-3 py-2 text-xs font-extrabold shadow-sm hover:brightness-105 transition-all cursor-pointer"
+                      >
+                        <PhoneCall className="h-3.5 w-3.5" strokeWidth={2.4} />
+                        <span>কল</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled
+                        aria-disabled="true"
+                        title={demoAvailability.helperTextBn}
+                        className="inline-flex items-center gap-1 rounded-xl border border-[#FAF6F0]/18 bg-[#FAF6F0]/8 text-[#B9CFC9] px-2.5 py-2 text-[11px] font-bold opacity-65 cursor-not-allowed"
+                      >
+                        <PhoneCall className="h-3.5 w-3.5" strokeWidth={2} />
+                        <span>কল (শীঘ্রই)</span>
+                      </button>
+                    ))}
 
                   <button
                     type="button"
@@ -754,7 +773,7 @@ export function LandingChatWidget() {
                               <span>স্টাফ কলব্যাক ফর্ম</span>
                             </button>
                           )}
-                          {msg.showDemoCallCta && (
+                          {msg.showDemoCallCta && canStartVoiceCall && (
                             <button
                               type="button"
                               onClick={() => setViewMode('call')}
@@ -783,7 +802,46 @@ export function LandingChatWidget() {
                     </div>
                   )}
 
-                  {/* IN-CHAT PACKAGE ORDER CARD */}
+                  {/* IN-CHAT PACKAGE ORDER CARD (OR LOADING/EMPTY/RETRY STATE) */}
+                  {orderCardOpen && sellablePlans.length === 0 && (
+                    <div className="rounded-2xl border border-[#0E6B5C]/25 dark:border-[#E9A426]/35 bg-white dark:bg-[#0A2E27] p-3.5 space-y-2.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="inline-flex items-center gap-1.5 font-extrabold text-[#06231E] dark:text-[#E9A426]">
+                          <Package className="h-3.5 w-3.5" />
+                          <span>প্যাকেজ অর্ডার কার্ড</span>
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setOrderCardOpen(false)}
+                          className="text-[11px] text-[#6B867E] hover:text-[#E4572E] cursor-pointer"
+                        >
+                          লুকান
+                        </button>
+                      </div>
+                      {!plansLoaded ? (
+                        <div className="flex items-center gap-2 py-2 text-[#4C7169] dark:text-[#B9CFC9]">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0E6B5C] dark:text-[#E9A426]" />
+                          <span>লাইভ মিনিট প্যাকেজ লোড হচ্ছে…</span>
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
+                            {plansError ||
+                              'এই মুহূর্তে কোনো পেইড মিনিট প্যাকেজ সক্রিয় নেই — চাইলে ফ্রি ট্রায়াল শুরু করতে বা পুনরায় লোড করতে পারেন।'}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => void retryPlans()}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#0E6B5C]/25 dark:border-[#E9A426]/40 px-3 py-1.5 text-[11px] font-bold text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/10 cursor-pointer"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            <span>পুনরায় লোড করুন</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {orderCardOpen && sellablePlans.length > 0 && (
                     <div className="rounded-2xl border border-[#E9A426]/55 bg-white dark:bg-[#0A2E27] p-3.5 space-y-3 shadow-[0_14px_34px_-14px_rgba(6,35,30,0.3)]">
                       <div className="flex items-center justify-between gap-2">

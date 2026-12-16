@@ -160,10 +160,16 @@ function sanitizePublicReply(raw: string): string {
     .trim();
 }
 
-export function formatLivePlansSummaryBangla(plans: BillingPlanRecord[]): string {
+export function formatLivePlansSummaryBangla(
+  plans: BillingPlanRecord[],
+  opts?: { plansLoaded?: boolean },
+): string {
   const sellable = getSellableDemoPlans(plans);
   if (sellable.length === 0) {
-    return 'বর্তমান প্যাকেজ তালিকা লোড হচ্ছে — অনুগ্রহ করে প্ল্যান সেকশন দেখুন।';
+    if (opts?.plansLoaded === false) {
+      return 'বর্তমান প্যাকেজ তালিকা লোড হচ্ছে — অনুগ্রহ করে এক মুহূর্ত অপেক্ষা করুন।';
+    }
+    return 'এই মুহূর্তে কোনো পেইড মিনিট প্যাকেজ সক্রিয় নেই — তবে ফ্রি ট্রায়াল দিয়ে শুরু করতে পারেন অথবা প্রয়োজনে টিমের সাথে কথা বলতে পারেন।';
   }
   return sellable
     .map((p) => {
@@ -184,6 +190,7 @@ export function buildLandingChatSystemPrompt(params: {
   siteName?: string;
   trialMinutes: number;
   plans: BillingPlanRecord[];
+  plansLoaded?: boolean;
 }): string {
   const siteName = params.siteName || 'Xona';
   const trialBn = formatBnNumber(Math.max(0, params.trialMinutes || 5));
@@ -206,7 +213,7 @@ export function buildLandingChatSystemPrompt(params: {
     `- পেমেন্ট: বিকাশ, নগদ ও রকেটে নিরাপদ অনলাইন পেমেন্ট; পেমেন্ট যাচাই হলেই মিনিট যোগ হয়।`,
     ``,
     `## লাইভ মিনিট প্যাকেজ ও মূল্য (সর্বশেষ — এখান থেকেই বলবেন)`,
-    formatLivePlansSummaryBangla(params.plans),
+    formatLivePlansSummaryBangla(params.plans, { plansLoaded: params.plansLoaded }),
     ``,
     `## বিক্রয় ও হ্যান্ডঅফ নিয়ম`,
     `১) সবসময় নিজেই আগে Xona সম্পর্কে বুঝিয়ে বলুন, প্রশ্নের উত্তর দিন এবং প্যাকেজ বিক্রির চেষ্টা করুন। কখনোই নিজে থেকে স্টাফ বা মানুষের সাথে কথা বলার প্রস্তাব দেবেন না।`,
@@ -272,6 +279,7 @@ function buildSmartBanglaFallbackReply(params: {
   siteName: string;
   trialMinutes: number;
   plans: BillingPlanRecord[];
+  plansLoaded?: boolean;
   afterAiFailure?: boolean;
 }): LandingChatReplyResult {
   const text = params.message.trim();
@@ -288,11 +296,16 @@ function buildSmartBanglaFallbackReply(params: {
   }
 
   if (BUY_PACKAGE_RE.test(text) || matchedPlan) {
+    const planSummary = formatLivePlansSummaryBangla(params.plans, {
+      plansLoaded: params.plansLoaded,
+    });
     const planIntro = matchedPlan
       ? `দারুণ পছন্দ! ${matchedPlan.name} প্যাকেজটি নিচে সিলেক্ট করে দেওয়া হয়েছে।`
-      : 'দারুণ! নিচের অর্ডার কার্ড থেকে আপনার পছন্দের প্যাকেজ বেছে নাম ও ১১ সংখ্যার মোবাইল নাম্বার দিয়ে অর্ডার নিশ্চিত করুন।';
+      : params.plans.length > 0
+        ? 'দারুণ! নিচের অর্ডার কার্ড থেকে আপনার পছন্দের প্যাকেজ বেছে নাম ও ১১ সংখ্যার মোবাইল নাম্বার দিয়ে অর্ডার নিশ্চিত করুন।'
+        : 'প্যাকেজ অর্ডার সংক্রান্ত তথ্যের জন্য নিচে দেখুন:';
     return {
-      reply: `${planIntro}\n\n${formatLivePlansSummaryBangla(params.plans)}\n\nঅর্ডার কনফার্ম করলেই সাথে সাথে বিকাশ/নগদ/রকেটে অনলাইন পেমেন্ট করার সুযোগ পাবেন।`,
+      reply: `${planIntro}\n\n${planSummary}\n\nঅর্ডার কনফার্ম করলেই সাথে সাথে বিকাশ/নগদ/রকেটে অনলাইন পেমেন্ট করার সুযোগ পাবেন।`,
       usedFallback: true,
       openOrderCard: true,
       matchedPlan,
@@ -301,7 +314,7 @@ function buildSmartBanglaFallbackReply(params: {
 
   if (PRICE_INTENT_RE.test(text)) {
     return {
-      reply: `${params.siteName}-এর লাইভ মিনিট প্যাকেজ ও মূল্য:\n\n${formatLivePlansSummaryBangla(params.plans)}\n\nনতুন অ্যাকাউন্টে ${trialBn} মিনিট সম্পূর্ণ ফ্রি ট্রায়াল পাবেন। কোনো প্যাকেজ নিতে চাইলে নিচে থেকে সরাসরি অর্ডার করতে পারেন!`,
+      reply: `${params.siteName}-এর লাইভ মিনিট প্যাকেজ ও মূল্য:\n\n${formatLivePlansSummaryBangla(params.plans, { plansLoaded: params.plansLoaded })}\n\nনতুন অ্যাকাউন্টে ${trialBn} মিনিট সম্পূর্ণ ফ্রি ট্রায়াল পাবেন। কোনো প্যাকেজ নিতে চাইলে নিচে থেকে সরাসরি অর্ডার করতে পারেন!`,
       usedFallback: true,
       openOrderCard: true,
     };
@@ -351,6 +364,7 @@ export async function sendLandingXadikChatMessage(params: {
   siteName: string;
   trialMinutes: number;
   plans: BillingPlanRecord[];
+  plansLoaded?: boolean;
   message: string;
   history: LandingChatTurn[];
   visitorId: string;
@@ -377,6 +391,7 @@ export async function sendLandingXadikChatMessage(params: {
       siteName: params.siteName,
       trialMinutes: params.trialMinutes,
       plans: params.plans,
+      plansLoaded: params.plansLoaded,
       afterAiFailure: false,
     });
   }
@@ -385,6 +400,7 @@ export async function sendLandingXadikChatMessage(params: {
     siteName: params.siteName,
     trialMinutes: params.trialMinutes,
     plans: params.plans,
+    plansLoaded: params.plansLoaded,
   });
 
   const controller = new AbortController();
@@ -410,6 +426,7 @@ export async function sendLandingXadikChatMessage(params: {
         siteName: params.siteName,
         trialMinutes: params.trialMinutes,
         plans: params.plans,
+        plansLoaded: params.plansLoaded,
         afterAiFailure: false,
       });
     }
@@ -430,6 +447,7 @@ export async function sendLandingXadikChatMessage(params: {
         siteName: params.siteName,
         trialMinutes: params.trialMinutes,
         plans: params.plans,
+        plansLoaded: params.plansLoaded,
         afterAiFailure: false,
       });
     }
@@ -440,6 +458,7 @@ export async function sendLandingXadikChatMessage(params: {
         siteName: params.siteName,
         trialMinutes: params.trialMinutes,
         plans: params.plans,
+        plansLoaded: params.plansLoaded,
         afterAiFailure: true,
       });
     }
@@ -458,6 +477,7 @@ export async function sendLandingXadikChatMessage(params: {
         siteName: params.siteName,
         trialMinutes: params.trialMinutes,
         plans: params.plans,
+        plansLoaded: params.plansLoaded,
         afterAiFailure: true,
       });
     }
@@ -482,6 +502,7 @@ export async function sendLandingXadikChatMessage(params: {
       siteName: params.siteName,
       trialMinutes: params.trialMinutes,
       plans: params.plans,
+      plansLoaded: params.plansLoaded,
       afterAiFailure: true,
     });
   } finally {

@@ -30,6 +30,7 @@ import {
   db,
   handleFirestoreError,
   OperationType,
+  withTimeout,
 } from '../lib/firebase';
 import {
   DEFAULT_TRIAL_MINUTES,
@@ -73,7 +74,7 @@ function writeStoredTotpVerified(
 
 async function resolveConfiguredTrialMinutes(): Promise<number> {
   try {
-    const siteSnap = await getDoc(doc(db, 'settings', 'site'));
+    const siteSnap = await withTimeout(getDoc(doc(db, 'settings', 'site')), 4000);
     if (siteSnap.exists()) {
       const configured = Number(siteSnap.data()?.trialMinutes);
       if (Number.isFinite(configured) && configured >= 0 && configured <= 60) {
@@ -85,7 +86,7 @@ async function resolveConfiguredTrialMinutes(): Promise<number> {
   }
 
   try {
-    const launchSnap = await getDoc(doc(db, 'settings', 'launch'));
+    const launchSnap = await withTimeout(getDoc(doc(db, 'settings', 'launch')), 4000);
     if (launchSnap.exists()) {
       const configured = Number(launchSnap.data()?.trialMinutes);
       if (Number.isFinite(configured) && configured >= 0 && configured <= 60) {
@@ -108,8 +109,16 @@ interface SignUpInput {
   password: string;
 }
 
+interface CompleteProfileInput {
+  name: string;
+  businessName: string;
+  phone: string;
+  businessType: string;
+}
+
 interface MerchantAuthResult {
   totpRequired?: boolean;
+  needsProfileSetup?: boolean;
 }
 
 interface AdminAuthResult {
@@ -137,6 +146,7 @@ interface AuthContextValue {
   retryProfile: () => void;
   sendPasswordReset: (email: string) => Promise<void>;
   signUp: (input: SignUpInput) => Promise<MerchantAuthResult>;
+  completeMerchantProfile: (input: CompleteProfileInput) => Promise<MerchantAuthResult>;
   signIn: (email: string, password: string) => Promise<MerchantAuthResult>;
   logOut: () => Promise<void>;
 
@@ -706,15 +716,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const signUp = useCallback(
+  const createOwnerTenantAndUserLink = useCallback(
     async ({
+      uid,
+      email,
       name,
       businessName,
       phone,
       businessType,
-      email,
-      password,
-    }: SignUpInput): Promise<MerchantAuthResult> => {
+    }: {
+      uid: string;
+      email: string;
+      name: string;
+      businessName: string;
+      phone: string;
+      businessType: string;
+    }) => {
       const cleanName = name.trim().slice(0, 100);
       const cleanBusiness = businessName.trim().slice(0, 120);
       const cleanPhone = phone.trim().slice(0, 30);
@@ -722,8 +739,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const cleanEmail = email.trim().toLowerCase().slice(0, 254);
 
       const initialTrialMinutes = await resolveConfiguredTrialMinutes();
-      const credential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-      const uid = credential.user.uid;
       const tenantId = generateTenantId();
 
       const batch = writeBatch(db);
@@ -771,18 +786,96 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       batch.set(userRef, userPayload);
 
       try {
-        await batch.commit();
+        await withTimeout(batch.commit(), 18000, 'operation_timeout');
       } catch (error) {
+        const errCode =
+          typeof error === 'object' && error !== null && 'code' in error
+            ? String((error as { code?: string }).code)
+            : '';
+        if (errCode === 'operation_timeout') {
+          throw error;
+        }
         handleFirestoreError(error, OperationType.CREATE, `tenants/${tenantId}`);
       }
 
-      await ensureSiteSettingsExists();
+      void ensureSiteSettingsExists();
       writeStoredTotpVerified(MERCHANT_TOTP_SESSION_KEY, uid, true);
       setTotpVerified(true);
-
-      return { totpRequired: false };
     },
     [ensureSiteSettingsExists],
+  );
+
+  const signUp = useCallback(
+    async ({
+      name,
+      businessName,
+      phone,
+      businessType,
+      email,
+      password,
+    }: SignUpInput): Promise<MerchantAuthResult> => {
+      const cleanEmail = email.trim().toLowerCase().slice(0, 254);
+
+      const credential = await withTimeout(
+        createUserWithEmailAndPassword(auth, cleanEmail, password),
+        20000,
+        'operation_timeout',
+      );
+
+      await createOwnerTenantAndUserLink({
+        uid: credential.user.uid,
+        email: credential.user.email || cleanEmail,
+        name,
+        businessName,
+        phone,
+        businessType,
+      });
+
+      return { totpRequired: false, needsProfileSetup: false };
+    },
+    [createOwnerTenantAndUserLink],
+  );
+
+  const completeMerchantProfile = useCallback(
+    async ({
+      name,
+      businessName,
+      phone,
+      businessType,
+    }: CompleteProfileInput): Promise<MerchantAuthResult> => {
+      const activeUser = auth.currentUser;
+      if (!activeUser) {
+        const err = new Error('আপনার সেশন পাওয়া যায়নি — অনুগ্রহ করে পুনরায় লগইন করুন।') as Error & {
+          code?: string;
+        };
+        err.code = 'auth/requires-recent-login';
+        throw err;
+      }
+
+      const existingSnap = await withTimeout(
+        getDoc(doc(db, 'users', activeUser.uid)),
+        10000,
+        'operation_timeout',
+      );
+      if (existingSnap.exists()) {
+        setReloadTick((prev) => prev + 1);
+        return { totpRequired: false, needsProfileSetup: false };
+      }
+
+      const fallbackEmail = activeUser.email || `${activeUser.uid}@merchant.xonacall.web.app`;
+      await createOwnerTenantAndUserLink({
+        uid: activeUser.uid,
+        email: fallbackEmail,
+        name: name.trim() || activeUser.displayName || fallbackEmail.split('@')[0] || 'মালিক',
+        businessName,
+        phone,
+        businessType,
+      });
+
+      setReloadTick((prev) => prev + 1);
+      return { totpRequired: false, needsProfileSetup: false };
+    },
+    [createOwnerTenantAndUserLink],
   );
 
   const verifyTotpForSession = useCallback(async (rawCode: string): Promise<boolean> => {
@@ -821,26 +914,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return res.ok;
   }, []);
 
-  // Merchant Sign-In (never touches adminAuth)
+  // Merchant Sign-In (never touches adminAuth; keeps orphan users signed in so onboarding can complete)
   const signIn = useCallback(
     async (email: string, password: string): Promise<MerchantAuthResult> => {
       const cleanEmail = email.trim().toLowerCase();
       setWrongPortalNotice(null);
 
-      const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+      const cred = await withTimeout(
+        signInWithEmailAndPassword(auth, cleanEmail, password),
+        20000,
+        'operation_timeout',
+      );
       writeStoredTotpVerified(MERCHANT_TOTP_SESSION_KEY, null, false);
       setTotpVerified(false);
 
-      // Verify this account has a valid merchant/staff profile in Firestore
-      const userSnap = await getDoc(doc(db, 'users', cred.user.uid));
-      if (!userSnap.exists()) {
-        await signOut(auth);
-        throw new Error('no_merchant_profile');
-      }
+      const userSnap = await withTimeout(
+        getDoc(doc(db, 'users', cred.user.uid)),
+        12000,
+        'operation_timeout',
+      );
+      const needsProfileSetup = !userSnap.exists();
 
       let requiresTotp = false;
       try {
-        const totpSnap = await getDoc(doc(db, 'users', cred.user.uid, 'private', 'totp'));
+        const totpSnap = await withTimeout(
+          getDoc(doc(db, 'users', cred.user.uid, 'private', 'totp')),
+          6000,
+        );
         if (totpSnap.exists()) {
           const tData = totpSnap.data() as Partial<UserTotpRecord>;
           requiresTotp = tData.enabled === true && Boolean(tData.secret);
@@ -855,7 +955,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         writeStoredTotpVerified(MERCHANT_TOTP_SESSION_KEY, cred.user.uid, true);
       }
 
-      return { totpRequired: requiresTotp };
+      return { totpRequired: requiresTotp, needsProfileSetup };
     },
     [],
   );
@@ -967,6 +1067,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         retryProfile,
         sendPasswordReset,
         signUp,
+        completeMerchantProfile,
         signIn,
         logOut,
 

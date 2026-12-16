@@ -23,6 +23,25 @@ type HealthStatus =
   | { state: 'missing_secrets'; message: string; secrets: string[]; rawDetail: string; timeLabel: string }
   | { state: 'error'; message: string; rawDetail?: string; timeLabel: string };
 
+function maskWorkerUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname;
+    const parts = host.split('.');
+    if (parts.length >= 2) {
+      const first = parts[0];
+      const prefix = first.slice(0, Math.min(4, first.length));
+      const maskedHost = `${prefix}••••••••.${parts.slice(1).join('.')}`;
+      return `${parsed.protocol}//${maskedHost}`;
+    }
+    return `${parsed.protocol}//${host.slice(0, 4)}••••••••`;
+  } catch {
+    return `${trimmed.slice(0, 14)}••••••••`;
+  }
+}
+
 export function BrainWorkerCard() {
   const { workerUrl, settingsLoaded, updateWorkerUrl } = useSiteSettings();
 
@@ -278,11 +297,12 @@ export function BrainWorkerCard() {
           /* Locked Saved View */
           <div className="mt-6 space-y-5">
             <div className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/65 px-4 py-3.5">
-              <p className="text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9] mb-1">
-                Worker Base URL (workerUrl)
+              <p className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9] mb-1">
+                <Lock className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={2} />
+                <span>Worker Base URL · সংরক্ষিত ও লক করা (মাস্ক করা)</span>
               </p>
-              <p className="font-mono text-xs sm:text-sm text-[#0E6B5C] dark:text-[#E9A426] break-all select-all">
-                {workerUrl}
+              <p className="font-mono text-xs sm:text-sm text-[#0E6B5C] dark:text-[#E9A426] break-all">
+                {maskWorkerUrl(workerUrl)}
               </p>
             </div>
 

@@ -1,9 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { ArrowRight, Eye, EyeOff, Loader2, Sparkles, Wrench } from 'lucide-react';
+import {
+  ArrowRight,
+  Eye,
+  EyeOff,
+  Loader2,
+  LogIn,
+  RotateCcw,
+  Sparkles,
+  Wrench,
+} from 'lucide-react';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { AuthSplitShell } from '../components/AuthSplitShell';
+import { CompleteMerchantProfileForm } from '../components/CompleteMerchantProfileForm';
 import { DEMO_LAST_SESSION_STORAGE_KEY } from '../components/DemoCallModal';
+import { TotpChallengeScreen } from '../components/TotpChallengeScreen';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
 import { extractReturnTo } from '../lib/authRouting';
@@ -16,6 +27,8 @@ export function SignupPage() {
   const { siteName, launchSettings, trialMinutes: resolvedTrial } = useSiteSettings();
   const {
     signUp,
+    signIn,
+    completeMerchantProfile,
     user,
     userLink,
     authReady,
@@ -36,7 +49,10 @@ export function SignupPage() {
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [signingInExisting, setSigningInExisting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [existingEmailConflict, setExistingEmailConflict] = useState(false);
+  const [retryableError, setRetryableError] = useState(false);
 
   const trialMinutes = Math.max(0, resolvedTrial || 0);
 
@@ -48,7 +64,8 @@ export function SignupPage() {
       user &&
       userLink &&
       !totpRequired &&
-      !submitting
+      !submitting &&
+      !signingInExisting
     ) {
       navigate(returnTo, { replace: true });
     }
@@ -60,13 +77,34 @@ export function SignupPage() {
     userLink,
     totpRequired,
     submitting,
+    signingInExisting,
     returnTo,
     navigate,
   ]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const markDemoAttribution = async () => {
+    try {
+      const lastDemoSessionId = window.localStorage.getItem(DEMO_LAST_SESSION_STORAGE_KEY);
+      if (lastDemoSessionId && /^[a-zA-Z0-9_-]{8,128}$/.test(lastDemoSessionId)) {
+        await setDoc(
+          doc(db, 'demoSessions', lastDemoSessionId),
+          {
+            convertedToSignup: true,
+            convertedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
+        window.localStorage.removeItem(DEMO_LAST_SESSION_STORAGE_KEY);
+      }
+    } catch {
+      // Non-blocking attribution update
+    }
+  };
+
+  const runSignup = async () => {
     setErrorMessage(null);
+    setExistingEmailConflict(false);
+    setRetryableError(false);
 
     if (name.trim().length < 2) {
       setErrorMessage('আপনার পূর্ণ নাম লিখুন।');
@@ -113,29 +151,129 @@ export function SignupPage() {
         email,
         password,
       });
-      try {
-        const lastDemoSessionId = window.localStorage.getItem(DEMO_LAST_SESSION_STORAGE_KEY);
-        if (lastDemoSessionId && /^[a-zA-Z0-9_-]{8,128}$/.test(lastDemoSessionId)) {
-          await setDoc(
-            doc(db, 'demoSessions', lastDemoSessionId),
-            {
-              convertedToSignup: true,
-              convertedAt: serverTimestamp(),
-            },
-            { merge: true },
-          );
-          window.localStorage.removeItem(DEMO_LAST_SESSION_STORAGE_KEY);
-        }
-      } catch {
-        // Non-blocking attribution update
-      }
+      await markDemoAttribution();
       navigate(returnTo, { replace: true });
     } catch (err) {
-      setErrorMessage(translateAuthError(err));
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: string }).code)
+          : '';
+      const msg = translateAuthError(err);
+      setErrorMessage(msg);
+      if (code === 'auth/email-already-in-use') {
+        setExistingEmailConflict(true);
+      } else if (
+        code === 'operation_timeout' ||
+        code === 'auth/timeout' ||
+        code === 'auth/network-request-failed' ||
+        code === 'unavailable'
+      ) {
+        setRetryableError(true);
+      }
     } finally {
       setSubmitting(false);
     }
   };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void runSignup();
+  };
+
+  const handleSignInExistingAndComplete = async () => {
+    if (!email.trim() || !password) {
+      setErrorMessage('লগইন করতে আপনার ইমেইল ও পাসওয়ার্ড লিখুন অথবা নিচের লগইন লিংক ব্যবহার করুন।');
+      return;
+    }
+
+    setSigningInExisting(true);
+    setErrorMessage(null);
+    setRetryableError(false);
+    try {
+      const res = await signIn(email, password);
+      if (res.totpRequired) {
+        return;
+      }
+
+      if (res.needsProfileSetup) {
+        const phoneCheck = normalizeBdPhone(phone);
+        if (
+          name.trim().length >= 2 &&
+          businessName.trim().length >= 2 &&
+          businessType.trim() &&
+          phoneCheck.valid
+        ) {
+          await completeMerchantProfile({
+            name: name.trim(),
+            businessName,
+            phone: phoneCheck.normalized,
+            businessType,
+          });
+          await markDemoAttribution();
+          navigate(returnTo, { replace: true });
+          return;
+        }
+        // Otherwise user is now signed in without userLink; SignupPage renders CompleteMerchantProfileForm automatically
+        return;
+      }
+
+      navigate(returnTo, { replace: true });
+    } catch (err) {
+      setErrorMessage(translateAuthError(err));
+    } finally {
+      setSigningInExisting(false);
+    }
+  };
+
+  if (authReady && !totpConfigLoading && user && totpRequired) {
+    return (
+      <TotpChallengeScreen
+        scope="merchant"
+        portalLabel="দুই-ধাপের যাচাই (2FA)"
+        onSuccess={() => navigate(returnTo, { replace: true })}
+      />
+    );
+  }
+
+  // Signed-in user without a merchant profile -> show "ব্যবসার প্রোফাইল সম্পূর্ণ করুন" instead of dead-end
+  if (
+    authReady &&
+    !profileLoading &&
+    !totpConfigLoading &&
+    user &&
+    !userLink &&
+    !totpRequired &&
+    !submitting &&
+    !signingInExisting
+  ) {
+    return (
+      <AuthSplitShell
+        orbHeadline="কয়েক মিনিটেই চালু করুন আপনার AI কল সেন্টার"
+        orbSubline={`আপনার অ্যাকাউন্ট তৈরি রয়েছে — কেবল ব্যবসার তথ্য যুক্ত করলেই ${siteName} প্যানেল চালু হবে।`}
+      >
+        <CompleteMerchantProfileForm
+          returnTo={returnTo}
+          initialName={name}
+          initialBusinessName={businessName}
+          initialPhone={phone}
+          initialBusinessType={businessType}
+          onCompleted={() => {
+            void markDemoAttribution().finally(() => {
+              navigate(returnTo, { replace: true });
+            });
+          }}
+        />
+      </AuthSplitShell>
+    );
+  }
+
+  const loginLinkTarget = (() => {
+    const params = new URLSearchParams();
+    if (returnTo !== '/app') params.set('returnTo', returnTo);
+    if (email.trim()) params.set('email', email.trim());
+    const qs = params.toString();
+    return qs ? `/login?${qs}` : '/login';
+  })();
 
   return (
     <AuthSplitShell
@@ -173,9 +311,58 @@ export function SignupPage() {
         {errorMessage && (
           <div
             role="alert"
-            className="mt-5 rounded-2xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-4 py-3 text-sm text-[#B53714] dark:text-[#FFB09A]"
+            className="mt-5 rounded-2xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-4 py-3 text-sm text-[#B53714] dark:text-[#FFB09A] space-y-3"
           >
-            {errorMessage}
+            <p>{errorMessage}</p>
+
+            {existingEmailConflict && (
+              <div className="rounded-xl border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 bg-white/85 dark:bg-[#06231E]/80 p-3 space-y-2.5 text-[#06231E] dark:text-[#FAF6F0]">
+                <p className="text-xs font-semibold">
+                  এই ইমেইলে আগেই অ্যাকাউন্ট থাকলে সরাসরি লগইন করে ব্যবসার প্রোফাইল সম্পূর্ণ বা ড্যাশবোর্ডে প্রবেশ করুন:
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={signingInExisting || submitting}
+                    onClick={() => void handleSignInExistingAndComplete()}
+                    className="xona-btn-primary px-4 py-2 text-xs cursor-pointer"
+                  >
+                    {signingInExisting ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
+                        <span>লগইন হচ্ছে...</span>
+                      </>
+                    ) : (
+                      <>
+                        <LogIn className="h-3.5 w-3.5" strokeWidth={2} />
+                        <span>লগইন করে প্রোফাইল সম্পূর্ণ করুন</span>
+                      </>
+                    )}
+                  </button>
+                  <Link
+                    to={loginLinkTarget}
+                    state={{ from: returnTo, email: email.trim() }}
+                    className="xona-btn-secondary px-3.5 py-2 text-xs"
+                  >
+                    লগইন পেজে যান
+                  </Link>
+                </div>
+              </div>
+            )}
+
+            {retryableError && (
+              <div>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => void runSignup()}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#E4572E]/40 bg-white/80 dark:bg-[#06231E]/75 px-3.5 py-1.5 text-xs font-semibold text-[#B53714] dark:text-[#FFB09A] hover:border-[#E4572E] cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" strokeWidth={2} />
+                  <span>আবার চেষ্টা করুন</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -279,7 +466,10 @@ export function SignupPage() {
               required
               maxLength={254}
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                if (existingEmailConflict) setExistingEmailConflict(false);
+              }}
               placeholder="owner@business.com"
               className="xona-input"
             />
@@ -347,7 +537,7 @@ export function SignupPage() {
 
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || signingInExisting}
             className="xona-btn-primary w-full py-3.5 text-sm mt-2 cursor-pointer"
           >
             {submitting ? (
@@ -367,12 +557,8 @@ export function SignupPage() {
         <p className="mt-6 text-center text-sm text-[#42665E] dark:text-[#B9CFC9]">
           আগে থেকেই অ্যাকাউন্ট আছে?{' '}
           <Link
-            to={
-              returnTo !== '/app'
-                ? `/login?returnTo=${encodeURIComponent(returnTo)}`
-                : '/login'
-            }
-            state={{ from: returnTo }}
+            to={loginLinkTarget}
+            state={{ from: returnTo, email: email.trim() }}
             className="font-semibold text-[#0E6B5C] hover:underline dark:text-[#E9A426]"
           >
             লগইন করুন

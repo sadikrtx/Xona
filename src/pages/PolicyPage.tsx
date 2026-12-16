@@ -124,11 +124,11 @@ export function PolicyPage({ type }: { type: PolicyPageType }) {
           )}
         </article>
 
-        <section className="xona-glass p-6 space-y-3">
-          <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            নীতিমালা বা সাপোর্ট সংক্রান্ত যোগাযোগ
-          </h2>
-          {hasAnyContact ? (
+        {hasAnyContact && (
+          <section className="xona-glass p-6 space-y-3">
+            <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              নীতিমালা বা সাপোর্ট সংক্রান্ত যোগাযোগ
+            </h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm text-[#355952] dark:text-[#B9CFC9]">
               {contact.phone && (
                 <a
@@ -172,12 +172,8 @@ export function PolicyPage({ type }: { type: PolicyPageType }) {
                 </div>
               )}
             </div>
-          ) : (
-            <p className="text-sm text-[#4C7169] dark:text-[#B9CFC9]">
-              সাপোর্ট যোগাযোগের তথ্য সুপার অ্যাডমিন সেটিংস থেকে শীঘ্রই যুক্ত হবে।
-            </p>
-          )}
-        </section>
+          </section>
+        )}
       </main>
 
       <footer className="border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 py-8">

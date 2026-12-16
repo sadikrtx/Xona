@@ -16,7 +16,7 @@ import {
 import { BrandWordmark } from '../components/BrandWordmark';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
-import { auth, db } from '../lib/firebase';
+import { auth, db, withTimeout } from '../lib/firebase';
 import { toBanglaNumber } from '../types/xona';
 
 type CheckState = 'checking' | 'ok' | 'degraded' | 'unconfigured';
@@ -68,7 +68,7 @@ export function StatusPage() {
     const firestorePromise: Promise<ServiceStatusRow> = (async () => {
       const started = performance.now();
       try {
-        await getDoc(doc(db, 'settings', 'site'));
+        await withTimeout(getDoc(doc(db, 'settings', 'site')), 8000, 'status_firestore_timeout');
         const ms = Math.max(1, Math.round(performance.now() - started));
         return {
           id: 'firestore',
@@ -148,7 +148,7 @@ export function StatusPage() {
     // 3. Firebase Auth client readiness
     const authPromise: Promise<ServiceStatusRow> = (async () => {
       try {
-        await auth.authStateReady();
+        await withTimeout(auth.authStateReady(), 8000, 'status_auth_timeout');
         return {
           id: 'auth',
           name: 'লগইন ও নিরাপত্তা সেবা (Auth)',
@@ -178,10 +178,17 @@ export function StatusPage() {
   useEffect(() => {
     if (settingsLoaded) {
       void runLiveChecks();
+      return;
     }
+    const timer = window.setTimeout(() => {
+      void runLiveChecks();
+    }, 9000);
+    return () => window.clearTimeout(timer);
   }, [settingsLoaded, runLiveChecks]);
 
-  const hasIssue = rows.some((r) => r.state === 'degraded');
+  const hasDegraded = rows.some((r) => r.state === 'degraded');
+  const hasUnconfigured = rows.some((r) => r.state === 'unconfigured');
+  const allOk = rows.every((r) => r.state === 'ok');
   const isMaintenance = launchSettings.maintenanceMode;
   const anyChecking = rows.some((r) => r.state === 'checking');
 
@@ -197,17 +204,30 @@ export function StatusPage() {
           subtitle: 'লাইভ সংযোগ ও হেলথ চেক চলছে।',
           tone: 'teal' as const,
         }
-      : hasIssue
+      : hasDegraded
         ? {
             title: 'আংশিক সংযোগ সতর্কতা',
             subtitle: 'নিচের তালিকা থেকে কোন অংশে সমস্যা হচ্ছে তা দেখে নিন।',
             tone: 'crimson' as const,
           }
-        : {
-            title: 'সব সিস্টেম স্বাভাবিক চলছে',
-            subtitle: `${siteName}-এর সব মূল সার্ভিস লাইভ চেক অনুযায়ী সক্রিয় আছে।`,
-            tone: 'emerald' as const,
-          };
+        : hasUnconfigured
+          ? {
+              title: 'কিছু সার্ভিস এখনো সেট করা হয়নি',
+              subtitle:
+                'ডাটাবেস ও লগইন সক্রিয় আছে, তবে ভয়েস ইঞ্জিন (Worker) সংযোগ এখনো বাকি আছে।',
+              tone: 'amber' as const,
+            }
+          : allOk
+            ? {
+                title: 'সব সিস্টেম স্বাভাবিক চলছে',
+                subtitle: `${siteName}-এর সব মূল সার্ভিস লাইভ চেক অনুযায়ী সক্রিয় আছে।`,
+                tone: 'emerald' as const,
+              }
+            : {
+                title: 'সার্ভিস অবস্থা যাচাই সম্পন্ন',
+                subtitle: 'নিচের তালিকা থেকে প্রতিটি সার্ভিসের বর্তমান অবস্থা দেখুন।',
+                tone: 'teal' as const,
+              };
 
   return (
     <div className="min-h-screen bg-[#FAF6F0] text-[#06231E] dark:bg-[#06231E] dark:text-[#FAF6F0] flex flex-col">

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, Navigate, useLocation } from 'react-router-dom';
-import { Clock, LogOut, RotateCcw, ShieldAlert, UserPlus } from 'lucide-react';
+import { Navigate, useLocation } from 'react-router-dom';
+import { Clock, LogOut, RotateCcw, ShieldAlert } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
 import { buildLoginRedirectUrl } from '../lib/authRouting';
@@ -10,6 +10,8 @@ import {
 } from '../lib/securityUtils';
 import { AdminLoginPage } from '../pages/AdminLoginPage';
 import { toBanglaNumber } from '../types/xona';
+import { AuthSplitShell } from './AuthSplitShell';
+import { CompleteMerchantProfileForm } from './CompleteMerchantProfileForm';
 import { TotpChallengeScreen } from './TotpChallengeScreen';
 import { VoiceOrb } from './VoiceOrb';
 
@@ -139,7 +141,7 @@ export function ProtectedRoute({ requireSuperAdmin = false, children }: Protecte
     adminTotpConfigLoading,
     logOutAdmin,
   } = useAuth();
-  const { platformSecurity, siteSettingsDoc } = useSiteSettings();
+  const { siteName, platformSecurity, siteSettingsDoc } = useSiteSettings();
 
   // Always enforce noindex on /admin portal routes (both login screen and signed-in admin dashboard)
   useEffect(() => {
@@ -270,44 +272,16 @@ export function ProtectedRoute({ requireSuperAdmin = false, children }: Protecte
     );
   }
 
-  // Edge case: Authenticated user without a users/{uid} business profile — never loop back to /login
+  // Authenticated user without a users/{uid} business profile — route directly to onboarding form
   if (!userLink) {
+    const intended = `${location.pathname}${location.search}${location.hash}` || '/app';
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#FAF6F0] dark:bg-[#06231E] text-[#06231E] dark:text-[#FAF6F0] px-4 py-6 sm:p-6">
-        <div className="xona-glass max-w-md w-full p-6 sm:p-7 text-center">
-          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#E9A426]/16 text-[#E9A426]">
-            <ShieldAlert className="h-6 w-6" strokeWidth={1.8} />
-          </div>
-          <h1 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            ব্যবসার প্রোফাইল পাওয়া যায়নি
-          </h1>
-          <p className="mt-2.5 text-sm text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
-            আপনার অ্যাকাউন্টটি ({user.email || 'লগইন করা'}) কোনো মার্চেন্ট ব্যবসার সাথে যুক্ত নয়। আবার চেষ্টা করুন অথবা নতুন ব্যবসা নিবন্ধন করুন।
-          </p>
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-            <button
-              type="button"
-              onClick={retryProfile}
-              className="xona-btn-primary px-5 py-2.5 text-sm cursor-pointer"
-            >
-              <RotateCcw className="h-4 w-4" strokeWidth={1.8} />
-              <span>পুনরায় লোড</span>
-            </button>
-            <Link to="/signup" className="xona-btn-secondary px-4 py-2.5 text-sm">
-              <UserPlus className="h-4 w-4" strokeWidth={1.8} />
-              <span>নতুন অ্যাকাউন্ট</span>
-            </Link>
-            <button
-              type="button"
-              onClick={() => void logOut()}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#E4572E]/35 px-4 py-2.5 text-sm font-semibold text-[#B53714] dark:text-[#FFB09A] hover:bg-[#E4572E]/10 transition-colors cursor-pointer"
-            >
-              <LogOut className="h-4 w-4" strokeWidth={1.8} />
-              <span>লগআউট</span>
-            </button>
-          </div>
-        </div>
-      </div>
+      <AuthSplitShell
+        orbHeadline="আপনার ব্যবসার প্রোফাইল সম্পূর্ণ করুন"
+        orbSubline={`${siteName}-তে কেবল ব্যবসার নাম, ধরন ও মোবাইল দিলেই ড্যাশবোর্ড চালু হয়ে যাবে।`}
+      >
+        <CompleteMerchantProfileForm returnTo={intended} />
+      </AuthSplitShell>
     );
   }
 

@@ -239,12 +239,20 @@ export function NumbersScene() {
 
 /* 6. বিলিং — Minute gauge at real value (0) with plan cards */
 export function BillingScene({ minutesBalance }: { minutesBalance: number }) {
-  const { plans } = useSiteSettings();
-  const planList = [
-    { name: 'Starter', minutes: '৫০০ মিনিট', price: plans?.starterPrice ?? plans?.starter?.price ?? 'শীঘ্রই' },
-    { name: 'Growth', minutes: '১৫০০ মিনিট', price: plans?.growthPrice ?? plans?.growth?.price ?? 'শীঘ্রই', featured: true },
-    { name: 'Business', minutes: '৫০০০ মিনিট', price: plans?.businessPrice ?? plans?.business?.price ?? 'শীঘ্রই' },
-  ];
+  const { plans, activePlans } = useSiteSettings();
+  const planList =
+    activePlans.length > 0
+      ? activePlans.slice(0, 3).map((p) => ({
+          name: p.name,
+          minutes: `${toBanglaNumber(p.minutes + (p.bonusMinutes || 0))} মিনিট`,
+          price: `৳${toBanglaNumber(p.priceBdt)}`,
+          featured: Boolean(p.isPopular),
+        }))
+      : [
+          { name: 'Starter', minutes: '১০০ মিনিট', price: plans?.starterPrice ?? plans?.starter?.price ?? '৳৩৯৯' },
+          { name: 'Growth', minutes: '৫০০ মিনিট', price: plans?.growthPrice ?? plans?.growth?.price ?? '৳১,৭৪৯', featured: true },
+          { name: 'Business', minutes: '২,০০০ মিনিট', price: plans?.businessPrice ?? plans?.business?.price ?? '৳৫,৯৯৯' },
+        ];
 
   // Gauge arc calculation (0..180 deg)
   const ratio = Math.min(Math.max(minutesBalance / 1500, 0), 1);
@@ -423,12 +431,19 @@ export function AdminBillingScene() {
 }
 
 export function AdminPlansScene() {
-  const { plans } = useSiteSettings();
-  const tiers = [
-    { name: 'Starter', minutes: '৫০০ মিনিট', price: plans?.starterPrice ?? plans?.starter?.price ?? 'শীঘ্রই' },
-    { name: 'Growth', minutes: '১৫০০ মিনিট', price: plans?.growthPrice ?? plans?.growth?.price ?? 'শীঘ্রই' },
-    { name: 'Business', minutes: '৫০০০ মিনিট', price: plans?.businessPrice ?? plans?.business?.price ?? 'শীঘ্রই' },
-  ];
+  const { plans, activePlans } = useSiteSettings();
+  const tiers =
+    activePlans.length > 0
+      ? activePlans.slice(0, 3).map((p) => ({
+          name: p.name,
+          minutes: `${toBanglaNumber(p.minutes + (p.bonusMinutes || 0))} মিনিট`,
+          price: `৳${toBanglaNumber(p.priceBdt)}`,
+        }))
+      : [
+          { name: 'Starter', minutes: '১০০ মিনিট', price: plans?.starterPrice ?? plans?.starter?.price ?? '৳৩৯৯' },
+          { name: 'Growth', minutes: '৫০০ মিনিট', price: plans?.growthPrice ?? plans?.growth?.price ?? '৳১,৭৪৯' },
+          { name: 'Business', minutes: '২,০০০ মিনিট', price: plans?.businessPrice ?? plans?.business?.price ?? '৳৫,৯৯৯' },
+        ];
 
   return (
     <section className="space-y-6">

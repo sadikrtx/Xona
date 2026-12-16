@@ -4,6 +4,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -23,7 +24,14 @@ import {
   isProductionWorkerUrl,
   sanitizeWorkerUrlForEnv,
 } from '../lib/environment';
-import { adminAuth, adminDb, db, handleAdminFirestoreError, OperationType } from '../lib/firebase';
+import {
+  adminAuth,
+  adminDb,
+  db,
+  handleAdminFirestoreError,
+  OperationType,
+  withTimeout,
+} from '../lib/firebase';
 import { DEFAULT_LAUNCH_SETTINGS, mergeLaunchSettings } from '../lib/launchDefaults';
 import {
   DEFAULT_ABUSE_SETTINGS,
@@ -56,6 +64,7 @@ interface SiteSettingsContextValue {
   activePlans: BillingPlanRecord[];
   plansLoaded: boolean;
   plansError: string | null;
+  retryPlans: () => Promise<void>;
   launchSettings: LaunchSettings;
   demoUsage: DemoUsageSnapshot | null;
   launchLoaded: boolean;
@@ -99,6 +108,7 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
   const [plansQueryFailed, setPlansQueryFailed] = useState(false);
   const [plansLoaded, setPlansLoaded] = useState(false);
   const [rawPlansError, setRawPlansError] = useState<string | null>(null);
+  const [plansReloadTick, setPlansReloadTick] = useState(0);
   const [launchSettings, setLaunchSettings] = useState<LaunchSettings>(DEFAULT_LAUNCH_SETTINGS);
   const [demoUsage, setDemoUsage] = useState<DemoUsageSnapshot | null>(null);
   const [launchLoaded, setLaunchLoaded] = useState(false);
@@ -244,47 +254,6 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
       );
     });
 
-    const plansRef = doc(db, 'settings', 'plans');
-    const unsubscribePlans = onSnapshot(
-      plansRef,
-      (snap) => {
-        if (snap.exists()) {
-          setPlans(snap.data() as PlanSettings);
-        } else {
-          setPlans(null);
-        }
-      },
-      (error) => {
-        console.warn('Could not listen to settings/plans (using default plans):', error.message);
-      },
-    );
-
-    // Canonical active plans catalog (single-field filter avoids composite index and satisfies rules)
-    const catalogQuery = query(
-      collection(db, 'plans'),
-      where('isActive', '==', true),
-      limit(50),
-    );
-    const unsubscribeCatalog = onSnapshot(
-      catalogQuery,
-      (snap) => {
-        const list = dedupeActivePlansForDisplay(
-          snap.docs.map((d) => normalizeBillingPlanDoc(d.id, d.data() as Record<string, unknown>)),
-        );
-        setCatalogFromPlans(list);
-        setPlansQueryFailed(false);
-        setRawPlansError(null);
-        setPlansLoaded(true);
-      },
-      (error) => {
-        console.warn('Could not listen to public plans catalog:', error.message);
-        setCatalogFromPlans([]);
-        setPlansQueryFailed(true);
-        setRawPlansError(translateFirestoreBillingError(error, 'plans_read_public'));
-        setPlansLoaded(true);
-      },
-    );
-
     const launchRef = doc(db, 'settings', 'launch');
     const unsubscribeLaunch = onSnapshot(
       launchRef,
@@ -319,10 +288,97 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
       unsubscribeSite();
       unsubscribeAdminAuth();
       if (unsubscribeSecurity) unsubscribeSecurity();
-      unsubscribePlans();
-      unsubscribeCatalog();
       unsubscribeLaunch();
     };
+  }, []);
+
+  // Dedicated plans & catalog subscription with 9s timeout guard and manual retry support
+  useEffect(() => {
+    let settled = false;
+    const timeoutId = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      setPlansQueryFailed(true);
+      setRawPlansError('প্যাকেজ তালিকা লোড করতে সময় বেশি লাগছে। অনুগ্রহ করে আবার চেষ্টা করুন।');
+      setPlansLoaded(true);
+    }, 9000);
+
+    const plansRef = doc(db, 'settings', 'plans');
+    const unsubscribePlans = onSnapshot(
+      plansRef,
+      (snap) => {
+        if (snap.exists()) {
+          setPlans(snap.data() as PlanSettings);
+        } else {
+          setPlans(null);
+        }
+      },
+      (error) => {
+        console.warn('Could not listen to settings/plans (using default plans):', error.message);
+      },
+    );
+
+    // Canonical active plans catalog (single-field filter avoids composite index and satisfies rules)
+    const catalogQuery = query(
+      collection(db, 'plans'),
+      where('isActive', '==', true),
+      limit(50),
+    );
+    const unsubscribeCatalog = onSnapshot(
+      catalogQuery,
+      (snap) => {
+        settled = true;
+        window.clearTimeout(timeoutId);
+        const list = dedupeActivePlansForDisplay(
+          snap.docs.map((d) => normalizeBillingPlanDoc(d.id, d.data() as Record<string, unknown>)),
+        );
+        setCatalogFromPlans(list);
+        setPlansQueryFailed(false);
+        setRawPlansError(null);
+        setPlansLoaded(true);
+      },
+      (error) => {
+        settled = true;
+        window.clearTimeout(timeoutId);
+        console.warn('Could not listen to public plans catalog:', error.message);
+        setCatalogFromPlans([]);
+        setPlansQueryFailed(true);
+        setRawPlansError(translateFirestoreBillingError(error, 'plans_read_public'));
+        setPlansLoaded(true);
+      },
+    );
+
+    return () => {
+      window.clearTimeout(timeoutId);
+      unsubscribePlans();
+      unsubscribeCatalog();
+    };
+  }, [plansReloadTick]);
+
+  const retryPlans = useCallback(async () => {
+    setPlansLoaded(false);
+    setPlansQueryFailed(false);
+    setRawPlansError(null);
+    setPlansReloadTick((prev) => prev + 1);
+    try {
+      const catalogQuery = query(
+        collection(db, 'plans'),
+        where('isActive', '==', true),
+        limit(50),
+      );
+      const snap = await withTimeout(getDocs(catalogQuery), 8000, 'plans_timeout');
+      const list = dedupeActivePlansForDisplay(
+        snap.docs.map((d) => normalizeBillingPlanDoc(d.id, d.data() as Record<string, unknown>)),
+      );
+      setCatalogFromPlans(list);
+      setPlansQueryFailed(false);
+      setRawPlansError(null);
+      setPlansLoaded(true);
+    } catch (error) {
+      setPlansQueryFailed(true);
+      setRawPlansError(translateFirestoreBillingError(error, 'plans_read_public'));
+      setPlansLoaded(true);
+    }
   }, []);
 
   // Keep page <title> and og:title dynamically synced with siteName (+ [TEST] prefix in TEST env only)
@@ -674,15 +730,15 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
   }, [plans]);
 
   const activePlans = useMemo<BillingPlanRecord[]>(() => {
-    if (!plansQueryFailed) return catalogFromPlans;
+    if (catalogFromPlans.length > 0) return catalogFromPlans;
     return fallbackCatalogFromSettings;
-  }, [plansQueryFailed, catalogFromPlans, fallbackCatalogFromSettings]);
+  }, [catalogFromPlans, fallbackCatalogFromSettings]);
 
   const plansError = useMemo<string | null>(() => {
+    if (catalogFromPlans.length > 0 || fallbackCatalogFromSettings.length > 0) return null;
     if (!plansQueryFailed) return null;
-    if (fallbackCatalogFromSettings.length > 0) return null;
     return rawPlansError;
-  }, [plansQueryFailed, fallbackCatalogFromSettings.length, rawPlansError]);
+  }, [plansQueryFailed, catalogFromPlans.length, fallbackCatalogFromSettings.length, rawPlansError]);
 
   return (
     <SiteSettingsContext.Provider
@@ -697,6 +753,7 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
         activePlans,
         plansLoaded,
         plansError,
+        retryPlans,
         launchSettings: { ...launchSettings, trialMinutes },
         demoUsage,
         launchLoaded,

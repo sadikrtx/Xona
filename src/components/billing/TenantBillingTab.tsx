@@ -132,6 +132,7 @@ export function TenantBillingTab({
     activePlans: plans,
     plansLoaded,
     plansError,
+    retryPlans,
     trialMinutes,
   } = useSiteSettings();
   const tenantId = tenant?.tenantId ?? '';
@@ -1129,10 +1130,20 @@ export function TenantBillingTab({
       {plansError && (
         <div
           role="alert"
-          className="rounded-2xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-4 py-3.5 flex items-start gap-3 text-xs sm:text-sm text-[#8F2407] dark:text-[#FCA58B]"
+          className="rounded-2xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-[#8F2407] dark:text-[#FCA58B]"
         >
-          <ShieldAlert className="h-5 w-5 shrink-0 text-[#E4572E] mt-0.5" strokeWidth={2} />
-          <p>{plansError}</p>
+          <div className="flex items-start gap-3">
+            <ShieldAlert className="h-5 w-5 shrink-0 text-[#E4572E] mt-0.5" strokeWidth={2} />
+            <p>{plansError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void retryPlans()}
+            className="inline-flex items-center gap-1.5 self-start sm:self-auto rounded-xl border border-[#E4572E]/45 bg-white/80 dark:bg-[#06231E]/80 px-3 py-1.5 text-xs font-bold text-[#8F2407] dark:text-[#FCA58B] hover:border-[#E4572E] cursor-pointer shrink-0"
+          >
+            <RefreshCw className="h-3.5 w-3.5" strokeWidth={2} />
+            <span>পুনরায় চেষ্টা করুন</span>
+          </button>
         </div>
       )}
 
@@ -1167,18 +1178,27 @@ export function TenantBillingTab({
                 </p>
               </div>
             ) : mainPackages.length === 0 && topupPacks.length === 0 ? (
-              <div className="xona-glass p-10 text-center space-y-2.5">
+              <div className="xona-glass p-10 text-center space-y-3">
                 <CreditCard
                   className="mx-auto h-9 w-9 text-[#0E6B5C]/45 dark:text-[#E9A426]/65"
                   strokeWidth={1.6}
                 />
                 <h3 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                  কোনো সক্রিয় মিনিট প্যাকেজ নেই
+                  {plansError ? 'প্যাকেজ তালিকা লোড করা যায়নি' : 'কোনো সক্রিয় মিনিট প্যাকেজ নেই'}
                 </h3>
                 <p className="text-sm text-[#4C7169] dark:text-[#B9CFC9] max-w-md mx-auto">
-                  এই মুহূর্তে অনলাইন রিচার্জের জন্য কোনো প্যাকেজ চালু করা হয়নি। সুপার অ্যাডমিন নতুন
-                  প্যাকেজ সক্রিয় করলে এখান থেকেই সরাসরি কিনতে পারবেন।
+                  {plansError
+                    ? plansError
+                    : 'এই মুহূর্তে অনলাইন রিচার্জের জন্য কোনো প্যাকেজ চালু করা হয়নি। সুপার অ্যাডমিন নতুন প্যাকেজ সক্রিয় করলে এখান থেকেই সরাসরি কিনতে পারবেন।'}
                 </p>
+                <button
+                  type="button"
+                  onClick={() => void retryPlans()}
+                  className="xona-btn-secondary px-4 py-2 text-xs sm:text-sm inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" strokeWidth={2} />
+                  <span>পুনরায় লোড করুন</span>
+                </button>
               </div>
             ) : (
           mainPackages.length > 0 && (

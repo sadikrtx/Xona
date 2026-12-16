@@ -106,12 +106,38 @@ async function testConnection() {
 
 void testConnection();
 
+export async function withTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  timeoutCode = 'operation_timeout',
+): Promise<T> {
+  let timerId: number | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timerId = window.setTimeout(() => {
+      const err = new Error(timeoutCode) as Error & { code?: string };
+      err.code = timeoutCode;
+      reject(err);
+    }, ms);
+  });
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timerId !== undefined) {
+      window.clearTimeout(timerId);
+    }
+  }
+}
+
 export function translateAuthError(error: unknown): string {
   const code =
     typeof error === 'object' && error !== null && 'code' in error
       ? String((error as { code?: string }).code)
       : '';
   const message = error instanceof Error ? error.message.toLowerCase() : '';
+
+  if (code === 'operation_timeout' || code === 'auth/timeout' || message.includes('operation_timeout')) {
+    return 'সংযোগে বেশি সময় লাগছে। অনুগ্রহ করে ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।';
+  }
 
   if (
     code === 'unavailable' ||
@@ -155,8 +181,8 @@ export function translateAuthError(error: unknown): string {
       return 'ইমেইল ও পাসওয়ার্ড লগইন এখনও সক্রিয় করা হয়নি। Firebase Console থেকে Email/Password সাইন-ইন চালু করুন।';
     default:
       if (message.includes('no_merchant_profile')) {
-        return 'এই ইমেইলে কোনো মার্চেন্ট বা স্টাফ ব্যবসা প্রোফাইল নেই। নতুন ব্যবসা শুরু করতে সাইনআপ করুন।';
+        return 'এই অ্যাকাউন্টে এখনো ব্যবসার প্রোফাইল সম্পূর্ণ করা হয়নি। নিচের ফর্ম থেকে প্রোফাইল সম্পূর্ণ করুন।';
       }
-      return 'লগইন সম্পন্ন করা যায়নি। ইমেইল, পাসওয়ার্ড ও ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।';
+      return 'প্রক্রিয়াটি সম্পন্ন করা যায়নি। ইমেইল, পাসওয়ার্ড ও ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।';
   }
 }

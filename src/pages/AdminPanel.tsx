@@ -90,6 +90,8 @@ import {
   formatBnNumber,
   getOrderStatusMeta,
   manualAdjustTenantMinutesTx,
+  normalizeBillingPlanDoc,
+  syncPublicPlansCatalogSnapshot,
 } from '../lib/billingUtils';
 import {
   ACTIVE_FIREBASE_PROJECT_ID,
@@ -399,10 +401,27 @@ export function AdminPanel() {
           }
         }
 
-        // 3. Silently seed the 3 canonical active plans ONLY if the collection is completely empty
+        // 3. Silently seed the 3 canonical active plans ONLY if the collection is completely empty,
+        //    or populate settings/plans publicCatalog mirror if plans exist without a public snapshot.
         const plansSnap = await getDocs(query(collection(db, 'plans'), limit(1)));
         if (plansSnap.empty) {
           await executePlanDedupeAndCanonicalSync(db, []);
+        } else {
+          const settingsPlansSnap = await getDoc(doc(db, 'settings', 'plans'));
+          const existingCatalog = settingsPlansSnap.exists()
+            ? settingsPlansSnap.data()?.publicCatalog
+            : null;
+          if (!Array.isArray(existingCatalog) || existingCatalog.length === 0) {
+            const activeSnap = await getDocs(
+              query(collection(db, 'plans'), where('isActive', '==', true), limit(50)),
+            );
+            const activeList = activeSnap.docs.map((d) =>
+              normalizeBillingPlanDoc(d.id, d.data() as Record<string, unknown>),
+            );
+            if (activeList.length > 0) {
+              await syncPublicPlansCatalogSnapshot(db, activeList);
+            }
+          }
         }
 
         // 4. On TEST only: seed ONLY the isolated test/demo tenants if TEST DB has no tenants yet

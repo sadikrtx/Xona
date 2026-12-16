@@ -30,8 +30,17 @@ export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const returnTo = extractReturnTo(location.search, location.state);
+  const prefillEmail = (() => {
+    const params = new URLSearchParams(location.search);
+    const fromQuery = params.get('email') || '';
+    const fromState =
+      location.state && typeof location.state === 'object' && 'email' in location.state
+        ? String((location.state as { email?: unknown }).email || '')
+        : '';
+    return (fromQuery || fromState).trim();
+  })();
 
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(prefillEmail);
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -62,11 +71,18 @@ export function LoginPage() {
       !profileLoading &&
       !totpConfigLoading &&
       user &&
-      userLink &&
       !totpRequired &&
       !submitting
     ) {
-      navigate(returnTo, { replace: true });
+      if (userLink) {
+        navigate(returnTo, { replace: true });
+      } else {
+        const target =
+          returnTo !== '/app'
+            ? `/complete-profile?returnTo=${encodeURIComponent(returnTo)}`
+            : '/complete-profile';
+        navigate(target, { replace: true });
+      }
     }
   }, [
     authReady,
@@ -118,7 +134,15 @@ export function LoginPage() {
       clearLoginFailures('merchant', email);
       setLockout(getLockoutState('merchant', email));
       if (!result.totpRequired) {
-        navigate(returnTo, { replace: true });
+        if (result.needsProfileSetup) {
+          const target =
+            returnTo !== '/app'
+              ? `/complete-profile?returnTo=${encodeURIComponent(returnTo)}`
+              : '/complete-profile';
+          navigate(target, { replace: true });
+        } else {
+          navigate(returnTo, { replace: true });
+        }
       }
     } catch (err) {
       const nextLock = recordLoginFailure('merchant', email);

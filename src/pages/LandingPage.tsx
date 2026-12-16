@@ -5,7 +5,6 @@ import {
   Calculator,
   Check,
   ChevronDown,
-  Clock,
   FileAudio,
   Globe,
   Headphones,
@@ -17,6 +16,7 @@ import {
   Phone,
   PhoneCall,
   PhoneOutgoing,
+  RefreshCw,
   ShieldAlert,
   Smartphone,
   Sparkles,
@@ -48,6 +48,8 @@ export function LandingPage() {
     workerUrl,
     activePlans,
     plansLoaded,
+    plansError,
+    retryPlans,
     launchSettings,
     demoUsage,
     trialMinutes: resolvedTrial,
@@ -112,7 +114,7 @@ export function LandingPage() {
     { href: '#comparison', label: 'খরচ তুলনা' },
     { href: '#pricing', label: 'প্ল্যান' },
     { href: '#faq', label: 'জিজ্ঞাসা' },
-    { href: '#contact', label: 'যোগাযোগ' },
+    ...(hasAnyContact ? [{ href: '#contact', label: 'যোগাযোগ' }] : []),
   ];
 
   const scrollToSection = (id: string) => {
@@ -331,11 +333,13 @@ export function LandingPage() {
 
                       <button
                         type="button"
-                        onClick={() => setDemoOpen(true)}
-                        className="xona-btn-secondary px-7 py-3.5 text-base cursor-pointer"
+                        disabled
+                        aria-disabled="true"
+                        title={demoAvailability.helperTextBn}
+                        className="inline-flex items-center justify-center gap-2 rounded-full border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/18 bg-[#0E6B5C]/6 dark:bg-[#FAF6F0]/6 px-7 py-3.5 text-base font-semibold text-[#4C7169] dark:text-[#9CB7B0] opacity-75 cursor-not-allowed"
                       >
                         <PhoneCall className="h-4 w-4" strokeWidth={2} />
-                        <span>{demoAvailability.statusLabelBn}</span>
+                        <span>শীঘ্রই · লাইভ ডেমো</span>
                       </button>
                     </>
                   )}
@@ -365,29 +369,41 @@ export function LandingPage() {
                 </div>
               </div>
 
-              {/* Right 5 columns: Interactive Live Demo Orb */}
+              {/* Right 5 columns: Interactive Live Demo Orb (disabled cleanly when voice server is not ready) */}
               <div className="lg:col-span-5 order-1 lg:order-2 flex justify-center lg:justify-end lg:pr-4">
-                <button
-                  type="button"
-                  onClick={() => setDemoOpen(true)}
-                  aria-label="লাইভ AI ডেমো কলের সাথে কথা বলুন"
-                  className="group relative flex flex-col items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E9A426] rounded-3xl p-4 cursor-pointer"
-                >
-                  <VoiceOrb size="hero" mode="active" showWaveform />
-                  <span className="mt-4 inline-flex items-center gap-1.5 text-sm font-semibold text-[#0E6B5C] dark:text-[#E9A426] transition-transform group-hover:translate-y-0.5">
-                    <Sparkles className="h-4 w-4" strokeWidth={2} />
-                    <span className="xona-digits">
-                      {hasLiveDemoConfigured
-                        ? `ট্যাপ করে লাইভ ডেমো কল করুন (${formatBnNumber(launchSettings.demoCapMinutes)} মিনিট)`
-                        : demoAvailability.statusLabelBn}
+                {hasLiveDemoConfigured ? (
+                  <button
+                    type="button"
+                    onClick={() => setDemoOpen(true)}
+                    aria-label="লাইভ AI ডেমো কলের সাথে কথা বলুন"
+                    className="group relative flex flex-col items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E9A426] rounded-3xl p-4 cursor-pointer"
+                  >
+                    <VoiceOrb size="hero" mode="active" showWaveform />
+                    <span className="mt-4 inline-flex items-center gap-1.5 text-sm font-semibold text-[#0E6B5C] dark:text-[#E9A426] transition-transform group-hover:translate-y-0.5">
+                      <Sparkles className="h-4 w-4" strokeWidth={2} />
+                      <span className="xona-digits">
+                        {`ট্যাপ করে লাইভ ডেমো কল করুন (${formatBnNumber(launchSettings.demoCapMinutes)} মিনিট)`}
+                      </span>
                     </span>
-                  </span>
-                  <span className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                    {hasLiveDemoConfigured
-                      ? 'সরাসরি বাংলায় কথা বলে পরীক্ষা করুন · কোনো লগইন লাগবে না'
-                      : demoAvailability.helperTextBn}
-                  </span>
-                </button>
+                    <span className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                      সরাসরি বাংলায় কথা বলে পরীক্ষা করুন · কোনো লগইন লাগবে না
+                    </span>
+                  </button>
+                ) : (
+                  <div
+                    aria-disabled="true"
+                    className="relative flex flex-col items-center rounded-3xl p-4 opacity-80 cursor-not-allowed select-none text-center"
+                  >
+                    <VoiceOrb size="hero" mode="silent" showWaveform={false} />
+                    <span className="mt-4 inline-flex items-center gap-1.5 text-sm font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+                      <Sparkles className="h-4 w-4 text-[#E9A426]/70" strokeWidth={2} />
+                      <span>শীঘ্রই · {demoAvailability.statusLabelBn}</span>
+                    </span>
+                    <span className="mt-1 text-xs text-[#4C7169] dark:text-[#9CB7B0] max-w-xs">
+                      {demoAvailability.helperTextBn}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -798,13 +814,28 @@ export function LandingPage() {
                         </p>
                       </>
                     ) : (
-                      <div className="mt-2">
+                      <div className="mt-2 space-y-2">
                         <p className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                          প্ল্যান প্রকাশিত হলে হিসাব দেখাবে
+                          {!plansLoaded
+                            ? 'প্যাকেজ রেট লোড হচ্ছে...'
+                            : plansError
+                              ? 'প্যাকেজ রেট লোড করা যায়নি'
+                              : 'প্ল্যান প্রকাশিত হলে হিসাব দেখাবে'}
                         </p>
-                        <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                          সক্রিয় মিনিট প্ল্যান চালু হলেই এখানে প্রকৃত রেটে হিসাব দেখাবে।
+                        <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                          {plansError ||
+                            'সক্রিয় মিনিট প্ল্যান চালু হলেই এখানে প্রকৃত রেটে হিসাব দেখাবে।'}
                         </p>
+                        {plansLoaded && plansError && (
+                          <button
+                            type="button"
+                            onClick={() => void retryPlans()}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#0E6B5C]/25 dark:border-[#E9A426]/40 px-3 py-1.5 text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/10 cursor-pointer"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" strokeWidth={2} />
+                            <span>পুনরায় চেষ্টা করুন</span>
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -930,19 +961,32 @@ export function LandingPage() {
             ) : (
               <div className="mt-12 mx-auto max-w-lg xona-glass p-8 text-center space-y-4">
                 <p className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                  কোনো সক্রিয় মিনিট প্যাকেজ পাওয়া যায়নি
+                  {plansError
+                    ? 'মিনিট প্যাকেজ লোড করা যায়নি'
+                    : 'কোনো সক্রিয় মিনিট প্যাকেজ পাওয়া যায়নি'}
                 </p>
                 <p className="text-sm text-[#4C7169] dark:text-[#B9CFC9]">
-                  সুপার অ্যাডমিন থেকে মিনিট প্যাক সক্রিয় করা হলেই এখানে প্রকৃত মূল্য ও প্রতি মিনিট রেট দেখা যাবে।
+                  {plansError ||
+                    'সুপার অ্যাডমিন থেকে মিনিট প্যাক সক্রিয় করা হলেই এখানে প্রকৃত মূল্য ও প্রতি মিনিট রেট দেখা যাবে।'}
                 </p>
-                <Link to="/signup" className="xona-btn-primary px-6 py-3 text-sm inline-flex">
-                  <span className="xona-digits">
-                    {trialMinutes > 0
-                      ? `ফ্রি অ্যাকাউন্ট খুলুন (${formatBnNumber(trialMinutes)} মিনিট ফ্রি)`
-                      : 'অ্যাকাউন্ট খুলুন'}
-                  </span>
-                  <ArrowRight className="h-4 w-4" strokeWidth={2} />
-                </Link>
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => void retryPlans()}
+                    className="xona-btn-secondary px-5 py-3 text-sm inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <RefreshCw className="h-4 w-4" strokeWidth={2} />
+                    <span>পুনরায় চেষ্টা করুন</span>
+                  </button>
+                  <Link to="/signup" className="xona-btn-primary px-6 py-3 text-sm inline-flex">
+                    <span className="xona-digits">
+                      {trialMinutes > 0
+                        ? `ফ্রি অ্যাকাউন্ট খুলুন (${formatBnNumber(trialMinutes)} মিনিট ফ্রি)`
+                        : 'অ্যাকাউন্ট খুলুন'}
+                    </span>
+                    <ArrowRight className="h-4 w-4" strokeWidth={2} />
+                  </Link>
+                </div>
               </div>
             )}
           </div>
@@ -1006,26 +1050,26 @@ export function LandingPage() {
           </div>
         </section>
 
-        {/* CONTACT SECTION */}
-        <section
-          id="contact"
-          className="py-16 sm:py-20 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/8"
-        >
-          <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-            <div className="xona-glass p-7 sm:p-10 flex flex-col lg:flex-row lg:items-center justify-between gap-8">
-              <div className="max-w-xl">
-                <p className="text-sm font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                  সরাসরি যোগাযোগ
-                </p>
-                <h2 className="mt-1.5 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                  কোনো প্রশ্ন বা কাস্টম সেটআপ সাহায্য দরকার?
-                </h2>
-                <p className="mt-2 text-sm text-[#355952] dark:text-[#B9CFC9]">
-                  {contact.hours ? `সাপোর্ট সময়: ${contact.hours}` : 'আমাদের সাপোর্ট টিমের সাথে যোগাযোগ করুন।'}
-                </p>
-              </div>
+        {/* CONTACT SECTION (hidden until Super Admin saves at least one contact detail) */}
+        {hasAnyContact && (
+          <section
+            id="contact"
+            className="py-16 sm:py-20 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/8"
+          >
+            <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+              <div className="xona-glass p-7 sm:p-10 flex flex-col lg:flex-row lg:items-center justify-between gap-8">
+                <div className="max-w-xl">
+                  <p className="text-sm font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                    সরাসরি যোগাযোগ
+                  </p>
+                  <h2 className="mt-1.5 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    কোনো প্রশ্ন বা কাস্টম সেটআপ সাহায্য দরকার?
+                  </h2>
+                  <p className="mt-2 text-sm text-[#355952] dark:text-[#B9CFC9]">
+                    {contact.hours ? `সাপোর্ট সময়: ${contact.hours}` : 'আমাদের সাপোর্ট টিমের সাথে যোগাযোগ করুন।'}
+                  </p>
+                </div>
 
-              {hasAnyContact ? (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-sm">
                   {contact.phone && (
                     <a
@@ -1063,15 +1107,10 @@ export function LandingPage() {
                     </div>
                   )}
                 </div>
-              ) : (
-                <div className="rounded-2xl border border-dashed border-[#0E6B5C]/24 dark:border-[#FAF6F0]/16 px-5 py-4 text-sm text-[#4C7169] dark:text-[#B9CFC9] flex items-center gap-2.5">
-                  <Clock className="h-4 w-4 text-[#E9A426] shrink-0" strokeWidth={1.9} />
-                  <span>যোগাযোগের ঠিকানা ও হটলাইন শীঘ্রই প্রকাশ করা হবে।</span>
-                </div>
-              )}
+              </div>
             </div>
-          </div>
-        </section>
+          </section>
+        )}
       </main>
 
       {/* QUIET FOOTER WITH WORKING POLICY PAGES */}

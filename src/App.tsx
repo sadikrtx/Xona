@@ -6,6 +6,7 @@ import { AuthProvider } from './contexts/AuthContext';
 import { SiteSettingsProvider } from './contexts/SiteSettingsContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { AdminPanel } from './pages/AdminPanel';
+import { CompleteProfilePage } from './pages/CompleteProfilePage';
 import { InviteAcceptPage } from './pages/InviteAcceptPage';
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
@@ -27,6 +28,7 @@ export default function App() {
                 <Route path="/" element={<LandingPage />} />
                 <Route path="/login" element={<LoginPage />} />
                 <Route path="/signup" element={<SignupPage />} />
+                <Route path="/complete-profile" element={<CompleteProfilePage />} />
                 <Route path="/status" element={<StatusPage />} />
                 <Route path="/privacy" element={<PolicyPage type="privacy" />} />
                 <Route path="/terms" element={<PolicyPage type="terms" />} />

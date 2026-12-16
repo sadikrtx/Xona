@@ -992,13 +992,18 @@ export interface PaymentSettings {
   updatedAt?: Timestamp | null;
 }
 
-/** Private Super Admin PayVerify store credentials (settings/paymentSecrets — NEVER readable by merchants) */
-export interface PayVerifyConnectionSecrets {
-  environment: 'test' | 'production';
+/**
+ * Private Super Admin PayVerify config & credentials (settings/privatePayverify).
+ * Readable and writable ONLY by verified Super Admins and server-side Worker via service account.
+ * NEVER readable by merchants, anonymous callers, or public site.
+ */
+export interface PrivatePayVerifySettings {
+  enabled: boolean;
+  apiBaseUrl: string;
+  webUrl: string;
   storeId: string;
   storeKey: string;
   webhookSecret: string;
-  updatedByEmail?: string | null;
   updatedAt?: Timestamp | null;
 }
 

@@ -1058,16 +1058,32 @@
     },
     "PaymentSettings": {
       "title": "PaymentSettings",
-      "description": "Non-secret PayVerify routing settings under settings/payment (secrets stay only in Worker).",
+      "description": "Non-secret PayVerify routing settings under settings/payment (zero secrets; private keys live only in settings/privatePayverify).",
       "type": "object",
       "properties": {
         "payVerifyEnabled": { "type": "boolean" },
-        "payBaseUrl": { "type": "string", "minLength": 8, "maxLength": 300 },
-        "payWebUrl": { "type": "string", "minLength": 8, "maxLength": 300 },
+        "payBaseUrl": { "type": "string", "maxLength": 300 },
+        "payWebUrl": { "type": "string", "maxLength": 300 },
         "supportWhatsApp": { "type": "string", "maxLength": 30 },
+        "environment": { "type": "string", "enum": ["test", "production"] },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["payVerifyEnabled", "payBaseUrl", "payWebUrl", "updatedAt"]
+    },
+    "PrivatePayVerify": {
+      "title": "PrivatePayVerify",
+      "description": "Super-Admin-only and Worker service-account PayVerify gateway config and secrets under settings/privatePayverify.",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "apiBaseUrl": { "type": "string", "maxLength": 300 },
+        "webUrl": { "type": "string", "maxLength": 300 },
+        "storeId": { "type": "string", "maxLength": 120 },
+        "storeKey": { "type": "string", "maxLength": 300 },
+        "webhookSecret": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["enabled", "apiBaseUrl", "webUrl", "storeId", "storeKey", "webhookSecret", "updatedAt"]
     },
     "BillingOrder": {
       "title": "BillingOrder",
@@ -1196,6 +1212,10 @@
     "/settings/payment": {
       "schema": { "$ref": "#/entities/PaymentSettings" },
       "description": "PayVerify toggle, URLs, and optional support WhatsApp number (zero secrets)."
+    },
+    "/settings/privatePayverify": {
+      "schema": { "$ref": "#/entities/PrivatePayVerify" },
+      "description": "Private Super-Admin-only PayVerify credentials and config (storeId, storeKey, webhookSecret)."
     },
     "/settings/superAdmins": {
       "schema": { "$ref": "#/entities/SuperAdminSettings" },

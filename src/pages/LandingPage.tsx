@@ -51,10 +51,13 @@ export function LandingPage() {
     plansError,
     retryPlans,
     launchSettings,
+    launchLoaded,
+    settingsLoaded,
     demoUsage,
+    demoUsageLoaded,
     trialMinutes: resolvedTrial,
   } = useSiteSettings();
-  const { user } = useAuth();
+  const { user, authReady } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [demoOpen, setDemoOpen] = useState(false);
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
@@ -75,6 +78,7 @@ export function LandingPage() {
     [agentCount, monthlySalaryBdt, monthlyMinutes, activePlans],
   );
 
+  const demoConfigLoading = !settingsLoaded || !launchLoaded || !demoUsageLoaded;
   const demoAvailability = useMemo(
     () =>
       evaluatePublicDemoAvailability({
@@ -84,7 +88,7 @@ export function LandingPage() {
       }),
     [launchSettings, workerUrl, demoUsage],
   );
-  const hasLiveDemoConfigured = demoAvailability.available;
+  const hasLiveDemoConfigured = !demoConfigLoading && demoAvailability.available;
   const trialMinutes = Math.max(0, resolvedTrial || 0);
   const contact = launchSettings.contact;
   const whatsappUrl = buildWhatsAppSupportUrl(contact.whatsapp);
@@ -130,10 +134,10 @@ export function LandingPage() {
           <div className="flex items-center gap-3">
             <ThemeToggle />
             <Link
-              to="/login"
+              to={user ? '/app' : '/login'}
               className="rounded-full border border-[#FAF6F0]/20 px-4 py-2 text-xs font-semibold text-[#FAF6F0] hover:border-[#E9A426]"
             >
-              লগইন
+              {user ? 'ড্যাশবোর্ড' : 'লগইন'}
             </Link>
           </div>
         </header>
@@ -211,7 +215,12 @@ export function LandingPage() {
           <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
             <ThemeToggle />
 
-            {user ? (
+            {!authReady ? (
+              <div
+                aria-hidden="true"
+                className="h-9 w-28 rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10 animate-pulse"
+              />
+            ) : user ? (
               <Link to="/app" className="xona-btn-primary px-4 sm:px-5 py-2 text-sm whitespace-nowrap shrink-0">
                 <span>ড্যাশবোর্ড</span>
                 <ArrowRight className="h-4 w-4" strokeWidth={2} />
@@ -260,23 +269,36 @@ export function LandingPage() {
                 </a>
               ))}
             </div>
-            {!user && (
-              <div className="pt-2 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex items-center gap-3">
-                <Link
-                  to="/login"
-                  onClick={() => setMobileMenuOpen(false)}
-                  className="xona-btn-secondary flex-1 py-2.5 text-sm"
-                >
-                  লগইন
-                </Link>
-                <Link
-                  to="/signup"
-                  onClick={() => setMobileMenuOpen(false)}
-                  className="xona-btn-primary flex-1 py-2.5 text-sm"
-                >
-                  শুরু করুন
-                </Link>
-              </div>
+            {authReady && (
+              user ? (
+                <div className="pt-2 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
+                  <Link
+                    to="/app"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="xona-btn-primary w-full py-2.5 text-sm"
+                  >
+                    <span>ড্যাশবোর্ড</span>
+                    <ArrowRight className="h-4 w-4" strokeWidth={2} />
+                  </Link>
+                </div>
+              ) : (
+                <div className="pt-2 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex items-center gap-3">
+                  <Link
+                    to="/login"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="xona-btn-secondary flex-1 py-2.5 text-sm"
+                  >
+                    লগইন
+                  </Link>
+                  <Link
+                    to="/signup"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="xona-btn-primary flex-1 py-2.5 text-sm"
+                  >
+                    শুরু করুন
+                  </Link>
+                </div>
+              )
             )}
           </div>
         )}
@@ -301,7 +323,18 @@ export function LandingPage() {
                 </p>
 
                 <div className="mt-9 flex flex-col sm:flex-row items-stretch sm:items-center justify-center lg:justify-start gap-3.5 sm:gap-4">
-                  {hasLiveDemoConfigured ? (
+                  {demoConfigLoading || !authReady ? (
+                    <>
+                      <div
+                        aria-hidden="true"
+                        className="h-[52px] w-full sm:w-52 rounded-full bg-[#0E6B5C]/14 dark:bg-[#FAF6F0]/12 animate-pulse"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="h-[52px] w-full sm:w-56 rounded-full bg-[#0E6B5C]/8 dark:bg-[#FAF6F0]/8 animate-pulse"
+                      />
+                    </>
+                  ) : hasLiveDemoConfigured ? (
                     <>
                       <button
                         type="button"
@@ -312,24 +345,38 @@ export function LandingPage() {
                         <span>{launchSettings.heroCtaLabel}</span>
                       </button>
 
-                      <Link to="/signup" className="xona-btn-secondary px-7 py-3.5 text-base">
-                        <span className="xona-digits">
-                          {trialMinutes > 0
-                            ? `ফ্রি অ্যাকাউন্ট খুলুন (${formatBnNumber(trialMinutes)} মিনিট ফ্রি)`
-                            : 'অ্যাকাউন্ট খুলুন'}
-                        </span>
-                      </Link>
+                      {user ? (
+                        <Link to="/app" className="xona-btn-secondary px-7 py-3.5 text-base">
+                          <span>ড্যাশবোর্ডে যান</span>
+                          <ArrowRight className="h-4 w-4" strokeWidth={2} />
+                        </Link>
+                      ) : (
+                        <Link to="/signup" className="xona-btn-secondary px-7 py-3.5 text-base">
+                          <span className="xona-digits">
+                            {trialMinutes > 0
+                              ? `ফ্রি অ্যাকাউন্ট খুলুন (${formatBnNumber(trialMinutes)} মিনিট ফ্রি)`
+                              : 'অ্যাকাউন্ট খুলুন'}
+                          </span>
+                        </Link>
+                      )}
                     </>
                   ) : (
                     <>
-                      <Link to="/signup" className="xona-btn-primary px-7 py-3.5 text-base">
-                        <span className="xona-digits">
-                          {trialMinutes > 0
-                            ? `ফ্রি অ্যাকাউন্ট খুলুন (${formatBnNumber(trialMinutes)} মিনিট ফ্রি)`
-                            : 'অ্যাকাউন্ট খুলুন'}
-                        </span>
-                        <ArrowRight className="h-4 w-4" strokeWidth={2} />
-                      </Link>
+                      {user ? (
+                        <Link to="/app" className="xona-btn-primary px-7 py-3.5 text-base">
+                          <span>ড্যাশবোর্ডে যান</span>
+                          <ArrowRight className="h-4 w-4" strokeWidth={2} />
+                        </Link>
+                      ) : (
+                        <Link to="/signup" className="xona-btn-primary px-7 py-3.5 text-base">
+                          <span className="xona-digits">
+                            {trialMinutes > 0
+                              ? `ফ্রি অ্যাকাউন্ট খুলুন (${formatBnNumber(trialMinutes)} মিনিট ফ্রি)`
+                              : 'অ্যাকাউন্ট খুলুন'}
+                          </span>
+                          <ArrowRight className="h-4 w-4" strokeWidth={2} />
+                        </Link>
+                      )}
 
                       <button
                         type="button"
@@ -369,9 +416,18 @@ export function LandingPage() {
                 </div>
               </div>
 
-              {/* Right 5 columns: Interactive Live Demo Orb (disabled cleanly when voice server is not ready) */}
+              {/* Right 5 columns: Interactive Live Demo Orb (skeleton while loading; disabled cleanly when voice server is not ready) */}
               <div className="lg:col-span-5 order-1 lg:order-2 flex justify-center lg:justify-end lg:pr-4">
-                {hasLiveDemoConfigured ? (
+                {demoConfigLoading ? (
+                  <div
+                    aria-hidden="true"
+                    className="flex flex-col items-center p-4"
+                  >
+                    <div className="h-56 w-56 sm:h-64 sm:w-64 rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10 animate-pulse" />
+                    <div className="mt-4 h-4 w-48 rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10 animate-pulse" />
+                    <div className="mt-2 h-3 w-40 rounded-full bg-[#0E6B5C]/8 dark:bg-[#FAF6F0]/8 animate-pulse" />
+                  </div>
+                ) : hasLiveDemoConfigured ? (
                   <button
                     type="button"
                     onClick={() => setDemoOpen(true)}
@@ -858,11 +914,13 @@ export function LandingPage() {
                   )}
                 </div>
 
-                <Link to="/signup" className="xona-btn-primary w-full py-3.5 text-sm">
+                <Link to={user ? '/app' : '/signup'} className="xona-btn-primary w-full py-3.5 text-sm">
                   <span className="xona-digits">
-                    {trialMinutes > 0
-                      ? `${formatBnNumber(trialMinutes)} মিনিট ফ্রি দিয়ে শুরু করুন`
-                      : 'নিজের ব্যবসার জন্য শুরু করুন'}
+                    {user
+                      ? 'ড্যাশবোর্ডে যান'
+                      : trialMinutes > 0
+                        ? `${formatBnNumber(trialMinutes)} মিনিট ফ্রি দিয়ে শুরু করুন`
+                        : 'নিজের ব্যবসার জন্য শুরু করুন'}
                   </span>
                   <ArrowRight className="h-4 w-4" strokeWidth={2} />
                 </Link>
@@ -890,10 +948,29 @@ export function LandingPage() {
             </div>
 
             {!plansLoaded ? (
-              <div className="mt-14 grid grid-cols-1 md:grid-cols-3 gap-6 lg:gap-8">
-                <div className="h-80 rounded-[24px] bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
-                <div className="h-80 rounded-[24px] bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
-                <div className="h-80 rounded-[24px] bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
+              <div
+                aria-busy="true"
+                aria-label="প্ল্যান লোড হচ্ছে"
+                className="mt-14 grid grid-cols-1 md:grid-cols-3 gap-6 lg:gap-8"
+              >
+                {[0, 1, 2].map((idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-[24px] border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#FAF6F0]/75 dark:bg-[#0A2E27]/65 p-6 sm:p-7 space-y-5 animate-pulse"
+                  >
+                    <div className="h-6 w-28 rounded-lg bg-[#0E6B5C]/15 dark:bg-[#FAF6F0]/12" />
+                    <div className="h-20 rounded-2xl bg-[#0E6B5C]/10 dark:bg-[#06231E]/65" />
+                    <div className="h-14 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 pt-4 flex justify-between items-center">
+                      <div className="h-7 w-24 rounded-lg bg-[#0E6B5C]/14 dark:bg-[#FAF6F0]/12" />
+                      <div className="h-5 w-20 rounded-lg bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/10" />
+                    </div>
+                    <div className="space-y-2.5 pt-2">
+                      <div className="h-4 w-44 rounded bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/10" />
+                      <div className="h-4 w-52 rounded bg-[#0E6B5C]/8 dark:bg-[#FAF6F0]/8" />
+                    </div>
+                    <div className="h-11 rounded-full bg-[#0E6B5C]/14 dark:bg-[#FAF6F0]/12" />
+                  </div>
+                ))}
               </div>
             ) : activePlans.length > 0 ? (
               <div className="mt-14 sm:mt-16 space-y-10">
@@ -909,6 +986,10 @@ export function LandingPage() {
                   >
                     {mainPackages.map((plan: BillingPlanRecord) => {
                       const isFeatured = plan.id === featuredPlanId;
+                      const planDest = `/app/billing?plan=${encodeURIComponent(plan.planId || plan.id)}`;
+                      const buyTarget = user
+                        ? planDest
+                        : `/signup?returnTo=${encodeURIComponent(planDest)}`;
                       return (
                         <div
                           key={plan.id}
@@ -920,7 +1001,7 @@ export function LandingPage() {
                             variant="package"
                             elevated={isFeatured}
                             showFeatureBullets
-                            ctaTo={user ? '/app?tab=billing' : '/signup'}
+                            ctaTo={buyTarget}
                             ctaLabel={
                               user
                                 ? `${plan.name} কিনুন`
@@ -944,16 +1025,22 @@ export function LandingPage() {
                       </h3>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 max-w-5xl mx-auto">
-                      {topupPacks.map((pack) => (
-                        <PlanPricingCard
-                          key={pack.id}
-                          plan={pack}
-                          mode="landing"
-                          variant="topup"
-                          ctaTo={user ? '/app?tab=billing' : '/signup'}
-                          ctaLabel={user ? 'টপ-আপ কিনুন' : 'টপ-আপ দিয়ে শুরু করুন'}
-                        />
-                      ))}
+                      {topupPacks.map((pack) => {
+                        const packDest = `/app/billing?plan=${encodeURIComponent(pack.planId || pack.id)}`;
+                        const packTarget = user
+                          ? packDest
+                          : `/signup?returnTo=${encodeURIComponent(packDest)}`;
+                        return (
+                          <PlanPricingCard
+                            key={pack.id}
+                            plan={pack}
+                            mode="landing"
+                            variant="topup"
+                            ctaTo={packTarget}
+                            ctaLabel={user ? 'টপ-আপ কিনুন' : 'টপ-আপ দিয়ে শুরু করুন'}
+                          />
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -978,11 +1065,16 @@ export function LandingPage() {
                     <RefreshCw className="h-4 w-4" strokeWidth={2} />
                     <span>পুনরায় চেষ্টা করুন</span>
                   </button>
-                  <Link to="/signup" className="xona-btn-primary px-6 py-3 text-sm inline-flex">
+                  <Link
+                    to={user ? '/app/billing' : '/signup'}
+                    className="xona-btn-primary px-6 py-3 text-sm inline-flex"
+                  >
                     <span className="xona-digits">
-                      {trialMinutes > 0
-                        ? `ফ্রি অ্যাকাউন্ট খুলুন (${formatBnNumber(trialMinutes)} মিনিট ফ্রি)`
-                        : 'অ্যাকাউন্ট খুলুন'}
+                      {user
+                        ? 'বিলিং পাতায় যান'
+                        : trialMinutes > 0
+                          ? `ফ্রি অ্যাকাউন্ট খুলুন (${formatBnNumber(trialMinutes)} মিনিট ফ্রি)`
+                          : 'অ্যাকাউন্ট খুলুন'}
                     </span>
                     <ArrowRight className="h-4 w-4" strokeWidth={2} />
                   </Link>
@@ -1146,12 +1238,20 @@ export function LandingPage() {
               <Link to="/refund" className="hover:text-[#0E6B5C] dark:hover:text-[#E9A426] transition-colors">
                 রিফান্ড নীতি
               </Link>
-              <Link to="/login" className="hover:text-[#0E6B5C] dark:hover:text-[#E9A426] transition-colors">
-                লগইন
-              </Link>
-              <Link to="/signup" className="font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline">
-                শুরু করুন
-              </Link>
+              {user ? (
+                <Link to="/app" className="font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline">
+                  ড্যাশবোর্ড
+                </Link>
+              ) : (
+                <>
+                  <Link to="/login" className="hover:text-[#0E6B5C] dark:hover:text-[#E9A426] transition-colors">
+                    লগইন
+                  </Link>
+                  <Link to="/signup" className="font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline">
+                    শুরু করুন
+                  </Link>
+                </>
+              )}
             </div>
           </div>
 

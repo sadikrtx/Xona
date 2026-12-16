@@ -21,6 +21,7 @@ import {
   DEFAULT_PAYVERIFY_BASE_URL,
   DEFAULT_PAYVERIFY_WEB_URL,
   isSafeHttpsUrl,
+  migrateLegacyPayVerifySettings,
   testWorkerPayVerifyConnection,
   translateFirestoreBillingError,
   type WorkerPayVerifyTestResult,
@@ -28,17 +29,14 @@ import {
 import { APP_ENV, IS_TEST, isProductionWorkerUrl } from '../../lib/environment';
 import { adminAuth, adminDb as db } from '../../lib/firebase';
 import { maskSecretValue } from '../../lib/supportAssistantUtils';
-import type { PaymentSettings, PayVerifyConnectionSecrets } from '../../types/xona';
+import type { PrivatePayVerifySettings } from '../../types/xona';
 
 export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: string }) {
   const { adminUser } = useAuth();
   const { workerUrl } = useSiteSettings();
 
-  const [paymentLoaded, setPaymentLoaded] = useState(false);
-  const [secretsLoaded, setSecretsLoaded] = useState(false);
-
-  const [savedPayment, setSavedPayment] = useState<PaymentSettings | null>(null);
-  const [savedSecrets, setSavedSecrets] = useState<PayVerifyConnectionSecrets | null>(null);
+  const [privateLoaded, setPrivateLoaded] = useState(false);
+  const [savedPrivate, setSavedPrivate] = useState<PrivatePayVerifySettings | null>(null);
 
   const [editing, setEditing] = useState(false);
   const [payVerifyEnabled, setPayVerifyEnabled] = useState(false);
@@ -59,84 +57,81 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
 
   const paymentDirtyRef = useRef(false);
 
-  // 1. Subscribe to settings/payment (non-secret status & URLs; supportWhatsApp preserved via merge:true)
+  // 1. Automatically migrate any legacy PayVerify settings/secrets from
+  //    settings/paymentSecrets, settings/payment, or settings/site into
+  //    settings/privatePayverify and scrub legacy secret fields.
+  useEffect(() => {
+    let active = true;
+    void migrateLegacyPayVerifySettings(db, {
+      appEnv: APP_ENV,
+      defaultBaseUrl: IS_TEST ? '' : DEFAULT_PAYVERIFY_BASE_URL,
+      defaultWebUrl: IS_TEST ? '' : DEFAULT_PAYVERIFY_WEB_URL,
+    }).catch(() => {
+      if (active) {
+        // Non-fatal; snapshot listener below handles manual state entry
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // 2. Subscribe ONLY to Super Admin-only settings/privatePayverify (NEVER readable by merchants/public)
   useEffect(() => {
     const unsub = onSnapshot(
-      doc(db, 'settings', 'payment'),
+      doc(db, 'settings', 'privatePayverify'),
       (snap) => {
         if (!paymentDirtyRef.current) {
           if (snap.exists()) {
-            const data = snap.data() as PaymentSettings;
-            setSavedPayment(data);
-            setPayVerifyEnabled(data.payVerifyEnabled === true);
+            const data = snap.data() as PrivatePayVerifySettings;
+            setSavedPrivate(data);
+            setPayVerifyEnabled(data.enabled === true);
             setPayBaseUrl(
-              typeof data.payBaseUrl === 'string' && data.payBaseUrl.trim()
-                ? data.payBaseUrl.trim()
+              typeof data.apiBaseUrl === 'string' && data.apiBaseUrl.trim()
+                ? data.apiBaseUrl.trim()
                 : IS_TEST
                   ? ''
                   : DEFAULT_PAYVERIFY_BASE_URL,
             );
             setPayWebUrl(
-              typeof data.payWebUrl === 'string' && data.payWebUrl.trim()
-                ? data.payWebUrl.trim()
+              typeof data.webUrl === 'string' && data.webUrl.trim()
+                ? data.webUrl.trim()
                 : IS_TEST
                   ? ''
                   : DEFAULT_PAYVERIFY_WEB_URL,
             );
-          } else {
-            setSavedPayment(null);
-            setPayVerifyEnabled(false);
-            setPayBaseUrl(IS_TEST ? '' : DEFAULT_PAYVERIFY_BASE_URL);
-            setPayWebUrl(IS_TEST ? '' : DEFAULT_PAYVERIFY_WEB_URL);
-          }
-        }
-        setPaymentLoaded(true);
-      },
-      (err) => {
-        setPaymentError(translateFirestoreBillingError(err, 'payment'));
-        setPaymentLoaded(true);
-      },
-    );
-    return () => unsub();
-  }, []);
-
-  // 2. Subscribe to Super Admin-only settings/paymentSecrets (NEVER readable by merchants)
-  useEffect(() => {
-    const unsub = onSnapshot(
-      doc(db, 'settings', 'paymentSecrets'),
-      (snap) => {
-        if (!paymentDirtyRef.current) {
-          if (snap.exists()) {
-            const data = snap.data() as PayVerifyConnectionSecrets;
-            setSavedSecrets(data);
             setStoreId(typeof data.storeId === 'string' ? data.storeId : '');
             setStoreKey(typeof data.storeKey === 'string' ? data.storeKey : '');
             setWebhookSecret(typeof data.webhookSecret === 'string' ? data.webhookSecret : '');
           } else {
-            setSavedSecrets(null);
+            setSavedPrivate(null);
+            setPayVerifyEnabled(false);
+            setPayBaseUrl(IS_TEST ? '' : DEFAULT_PAYVERIFY_BASE_URL);
+            setPayWebUrl(IS_TEST ? '' : DEFAULT_PAYVERIFY_WEB_URL);
             setStoreId('');
             setStoreKey('');
             setWebhookSecret('');
           }
         }
-        setSecretsLoaded(true);
+        setPrivateLoaded(true);
       },
-      () => {
-        setSecretsLoaded(true);
+      (err) => {
+        setPaymentError(translateFirestoreBillingError(err, 'payment'));
+        setPrivateLoaded(true);
       },
     );
     return () => unsub();
   }, []);
 
   const hasSavedConnection = Boolean(
-    savedPayment?.payBaseUrl ||
-      savedPayment?.payWebUrl ||
-      savedSecrets?.storeId ||
-      savedSecrets?.storeKey ||
-      savedSecrets?.webhookSecret,
+    savedPrivate?.apiBaseUrl ||
+      savedPrivate?.webUrl ||
+      savedPrivate?.storeId ||
+      savedPrivate?.storeKey ||
+      savedPrivate?.webhookSecret,
   );
   const isLocked = hasSavedConnection && !editing;
-  const isReady = paymentLoaded && secretsLoaded;
+  const isReady = privateLoaded;
 
   const hasUnsavedChanges = useMemo(() => {
     if (!hasSavedConnection) {
@@ -144,12 +139,12 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
       return true;
     }
     if (editing) return true;
-    const savedBase = (savedPayment?.payBaseUrl || '').trim();
-    const savedWeb = (savedPayment?.payWebUrl || '').trim();
-    const savedEnabled = savedPayment?.payVerifyEnabled === true;
-    const savedId = (savedSecrets?.storeId || '').trim();
-    const savedKey = (savedSecrets?.storeKey || '').trim();
-    const savedHook = (savedSecrets?.webhookSecret || '').trim();
+    const savedBase = (savedPrivate?.apiBaseUrl || '').trim();
+    const savedWeb = (savedPrivate?.webUrl || '').trim();
+    const savedEnabled = savedPrivate?.enabled === true;
+    const savedId = (savedPrivate?.storeId || '').trim();
+    const savedKey = (savedPrivate?.storeKey || '').trim();
+    const savedHook = (savedPrivate?.webhookSecret || '').trim();
     return (
       payVerifyEnabled !== savedEnabled ||
       payBaseUrl.trim() !== savedBase ||
@@ -161,8 +156,7 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
   }, [
     hasSavedConnection,
     editing,
-    savedPayment,
-    savedSecrets,
+    savedPrivate,
     payVerifyEnabled,
     payBaseUrl,
     payWebUrl,
@@ -182,15 +176,13 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
   const handleCancelEdit = () => {
     paymentDirtyRef.current = false;
     setPaymentError(null);
-    if (savedPayment) {
-      setPayVerifyEnabled(savedPayment.payVerifyEnabled === true);
-      setPayBaseUrl(savedPayment.payBaseUrl || (IS_TEST ? '' : DEFAULT_PAYVERIFY_BASE_URL));
-      setPayWebUrl(savedPayment.payWebUrl || (IS_TEST ? '' : DEFAULT_PAYVERIFY_WEB_URL));
-    }
-    if (savedSecrets) {
-      setStoreId(savedSecrets.storeId || '');
-      setStoreKey(savedSecrets.storeKey || '');
-      setWebhookSecret(savedSecrets.webhookSecret || '');
+    if (savedPrivate) {
+      setPayVerifyEnabled(savedPrivate.enabled === true);
+      setPayBaseUrl(savedPrivate.apiBaseUrl || (IS_TEST ? '' : DEFAULT_PAYVERIFY_BASE_URL));
+      setPayWebUrl(savedPrivate.webUrl || (IS_TEST ? '' : DEFAULT_PAYVERIFY_WEB_URL));
+      setStoreId(savedPrivate.storeId || '');
+      setStoreKey(savedPrivate.storeKey || '');
+      setWebhookSecret(savedPrivate.webhookSecret || '');
     }
     setEditing(false);
   };
@@ -207,9 +199,9 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
       return;
     }
 
-    // Locked mode: persist toggle immediately without resetting any credentials or supportWhatsApp
-    const currentBase = (savedPayment?.payBaseUrl || '').trim();
-    const currentWeb = (savedPayment?.payWebUrl || '').trim();
+    // Locked mode: persist toggle immediately to both privatePayverify and merchant-safe settings/payment
+    const currentBase = (savedPrivate?.apiBaseUrl || '').trim();
+    const currentWeb = (savedPrivate?.webUrl || '').trim();
 
     if (nextEnabled && (!isSafeHttpsUrl(currentBase) || !isSafeHttpsUrl(currentWeb))) {
       setPaymentError('চালু করার আগে PayVerify API Base URL ও Web URL পূরণ করে সংরক্ষণ করুন।');
@@ -222,6 +214,18 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
     setTogglingEnabled(true);
     setPayVerifyEnabled(nextEnabled);
     try {
+      // 1. Canonical Super-Admin + Worker source of truth
+      await setDoc(doc(db, 'settings', 'privatePayverify'), {
+        enabled: nextEnabled,
+        apiBaseUrl: currentBase,
+        webUrl: currentWeb,
+        storeId: (savedPrivate?.storeId || '').trim().slice(0, 120),
+        storeKey: (savedPrivate?.storeKey || '').trim().slice(0, 300),
+        webhookSecret: (savedPrivate?.webhookSecret || '').trim().slice(0, 300),
+        updatedAt: serverTimestamp(),
+      });
+
+      // 2. Sync non-secret merchant status & URLs (ZERO secrets; preserves supportWhatsApp)
       await setDoc(
         doc(db, 'settings', 'payment'),
         {
@@ -239,7 +243,7 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
           action: 'toggle_payverify_enabled',
           category: 'settings',
           targetType: 'settings',
-          targetId: 'payment',
+          targetId: 'privatePayverify',
           targetLabel: `PayVerify ${IS_TEST ? 'TEST স্টোর' : 'প্রোডাকশন স্টোর'}`,
           details: `পরিবেশ: ${APP_ENV} · PayVerify ${nextEnabled ? 'চালু করা হয়েছে' : 'বন্ধ করা হয়েছে'}`,
           actorUid: adminUser.uid,
@@ -252,7 +256,7 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
       );
       window.setTimeout(() => setPaymentSavedNotice(null), 3500);
     } catch (err) {
-      setPayVerifyEnabled(savedPayment?.payVerifyEnabled === true);
+      setPayVerifyEnabled(savedPrivate?.enabled === true);
       setPaymentError(translateFirestoreBillingError(err, 'payment'));
     } finally {
       setTogglingEnabled(false);
@@ -265,8 +269,8 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
     setPaymentSavedNotice(null);
     setTestResult(null);
 
-    const cleanBase = payBaseUrl.trim().replace(/\/+$/, '');
-    const cleanWeb = payWebUrl.trim().replace(/\/+$/, '');
+    const cleanBase = payBaseUrl.trim().replace(/\/+$/, '').slice(0, 300);
+    const cleanWeb = payWebUrl.trim().replace(/\/+$/, '').slice(0, 300);
     const cleanStoreId = storeId.trim().slice(0, 120);
     const cleanStoreKey = storeKey.trim().slice(0, 300);
     const cleanWebhookSecret = webhookSecret.trim().slice(0, 300);
@@ -282,7 +286,18 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
 
     setSavingPayment(true);
     try {
-      // 1. Merchant-safe payment status & URLs (ZERO keys; preserves supportWhatsApp via merge:true)
+      // 1. Store PayVerify config & secrets ONLY in Super-Admin-only settings/privatePayverify
+      await setDoc(doc(db, 'settings', 'privatePayverify'), {
+        enabled: payVerifyEnabled,
+        apiBaseUrl: cleanBase,
+        webUrl: cleanWeb,
+        storeId: cleanStoreId,
+        storeKey: cleanStoreKey,
+        webhookSecret: cleanWebhookSecret,
+        updatedAt: serverTimestamp(),
+      });
+
+      // 2. Merchant-safe payment status & URLs (ZERO secrets; preserves supportWhatsApp via merge:true)
       await setDoc(
         doc(db, 'settings', 'payment'),
         {
@@ -295,26 +310,21 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
         { merge: true },
       );
 
-      // 2. Super Admin-only private store credentials (strictly blocked from merchants in firestore.rules)
-      await setDoc(
-        doc(db, 'settings', 'paymentSecrets'),
-        {
-          environment: APP_ENV,
-          storeId: cleanStoreId,
-          storeKey: cleanStoreKey,
-          webhookSecret: cleanWebhookSecret,
-          updatedByEmail: adminUser?.email || null,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true },
-      );
+      // 3. Ensure any stray legacy secrets on settings/site or settings/paymentSecrets are removed
+      void migrateLegacyPayVerifySettings(db, {
+        appEnv: APP_ENV,
+        defaultBaseUrl: IS_TEST ? '' : DEFAULT_PAYVERIFY_BASE_URL,
+        defaultWebUrl: IS_TEST ? '' : DEFAULT_PAYVERIFY_WEB_URL,
+      }).catch(() => {
+        // Non-fatal background hygiene
+      });
 
       if (adminUser?.email) {
         void logAdminAudit(db, {
           action: 'update_payverify_connection',
           category: 'settings',
           targetType: 'settings',
-          targetId: 'payment',
+          targetId: 'privatePayverify',
           targetLabel: `PayVerify ${IS_TEST ? 'TEST স্টোর' : 'প্রোডাকশন স্টোর'} সংযোগ`,
           details: `পরিবেশ: ${APP_ENV} · সক্রিয়: ${payVerifyEnabled ? 'চালু' : 'বন্ধ'} (কী মাস্ক ও লক করা হয়েছে)`,
           actorUid: adminUser.uid,
@@ -327,7 +337,7 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
       setPaymentSavedNotice('PayVerify সেটিংস নিরাপদে সংরক্ষণ ও লক করা হয়েছে।');
       window.setTimeout(() => setPaymentSavedNotice(null), 4000);
     } catch (err) {
-      console.error('Failed to save payment settings:', err);
+      console.error('Failed to save payment settings');
       setPaymentSavedNotice(null);
       setPaymentError(translateFirestoreBillingError(err, 'payment'));
     } finally {
@@ -347,12 +357,12 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
       const result = await testWorkerPayVerifyConnection({
         workerUrl,
         environment: APP_ENV,
-        payVerifyEnabled: savedPayment?.payVerifyEnabled === true,
-        payBaseUrl: savedPayment?.payBaseUrl || '',
-        payWebUrl: savedPayment?.payWebUrl || '',
-        storeId: savedSecrets?.storeId || '',
-        storeKeyPresent: Boolean(savedSecrets?.storeKey?.trim()),
-        webhookSecretPresent: Boolean(savedSecrets?.webhookSecret?.trim()),
+        payVerifyEnabled: savedPrivate?.enabled === true,
+        payBaseUrl: savedPrivate?.apiBaseUrl || '',
+        payWebUrl: savedPrivate?.webUrl || '',
+        storeId: savedPrivate?.storeId || '',
+        storeKeyPresent: Boolean(savedPrivate?.storeKey?.trim()),
+        webhookSecretPresent: Boolean(savedPrivate?.webhookSecret?.trim()),
         idToken,
         isTestEnv: IS_TEST,
         isProdWorkerUrl: isProductionWorkerUrl(workerUrl),
@@ -488,19 +498,19 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
                       PayVerify API Base URL
                     </p>
                     <p className="mt-1 font-mono font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
-                      {savedPayment?.payBaseUrl || 'সেট করা নেই'}
+                      {savedPrivate?.apiBaseUrl || 'সেট করা নেই'}
                     </p>
                   </div>
                   <div className="rounded-xl bg-white/80 dark:bg-[#0A2E27]/80 border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 p-3">
                     <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">PayVerify Web URL</p>
                     <p className="mt-1 font-mono font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
-                      {savedPayment?.payWebUrl || 'সেট করা নেই'}
+                      {savedPrivate?.webUrl || 'সেট করা নেই'}
                     </p>
                   </div>
                   <div className="rounded-xl bg-white/80 dark:bg-[#0A2E27]/80 border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 p-3">
                     <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">Store ID</p>
                     <p className="mt-1 font-mono font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
-                      {savedSecrets?.storeId ? maskSecretValue(savedSecrets.storeId, 4) : 'সেট করা নেই'}
+                      {savedPrivate?.storeId ? maskSecretValue(savedPrivate.storeId, 4) : 'সেট করা নেই'}
                     </p>
                   </div>
                   <div className="rounded-xl bg-white/80 dark:bg-[#0A2E27]/80 border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 p-3">
@@ -508,8 +518,8 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
                       Store Key (সুরক্ষিত)
                     </p>
                     <p className="mt-1 font-mono font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
-                      {savedSecrets?.storeKey
-                        ? maskSecretValue(savedSecrets.storeKey, 4)
+                      {savedPrivate?.storeKey
+                        ? maskSecretValue(savedPrivate.storeKey, 4)
                         : 'সেট করা নেই'}
                     </p>
                   </div>
@@ -518,8 +528,8 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
                       Webhook Secret (সুরক্ষিত)
                     </p>
                     <p className="mt-1 font-mono font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
-                      {savedSecrets?.webhookSecret
-                        ? maskSecretValue(savedSecrets.webhookSecret, 4)
+                      {savedPrivate?.webhookSecret
+                        ? maskSecretValue(savedPrivate.webhookSecret, 4)
                         : 'সেট করা নেই'}
                     </p>
                   </div>

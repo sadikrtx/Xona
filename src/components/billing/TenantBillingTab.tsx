@@ -30,6 +30,7 @@ import {
 import {
   collection,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   orderBy,
@@ -46,6 +47,7 @@ import {
   computeTotalPlanMinutes,
   createPendingBillingOrder,
   createWorkerBillingOrderSession,
+  detectCanonicalTierKey,
   downloadOrderInvoiceHtml,
   formatBnBdt,
   formatBnDateTime,
@@ -59,6 +61,8 @@ import {
   normalizePlanType,
   pickMerchantQuickActions,
   pollWorkerBillingOrderStatus,
+  readSessionPaymentUrl,
+  saveSessionPaymentUrl,
   saveTenantBillingPreferences,
   saveTenantTrxNote,
   translateFirestoreBillingError,
@@ -89,6 +93,10 @@ interface TenantBillingTabProps {
   onNavigateTab: (tab: TenantTabId) => void;
   urlSubtab?: string;
   onSelectSubtab?: (sub: BillingSubTab) => void;
+  preselectedPlanId?: string | null;
+  paymentReturnOrderId?: string | null;
+  paymentReturnStatus?: string | null;
+  onClearBillingQueryParams?: () => void;
 }
 
 interface ActivePaymentState {
@@ -105,6 +113,7 @@ interface ActivePaymentState {
   pollStatus: 'pending' | 'paid' | 'expired' | 'failed';
   pollMessage: string | null;
   paymentRef?: string;
+  redirectingToGateway?: boolean;
 }
 
 function getOrderCreatedMs(ord: BillingOrderRecord): number {
@@ -118,6 +127,10 @@ export function TenantBillingTab({
   onNavigateTab,
   urlSubtab,
   onSelectSubtab,
+  preselectedPlanId,
+  paymentReturnOrderId,
+  paymentReturnStatus,
+  onClearBillingQueryParams,
 }: TenantBillingTabProps) {
   const activeSubTab = resolveBillingSubTab(urlSubtab);
   const [ledgerFilter, setLedgerFilter] = useState<'all' | 'credit' | 'debit'>('all');
@@ -184,6 +197,10 @@ export function TenantBillingTab({
   // Printable/Downloadable Receipt Modal
   const [receiptOrder, setReceiptOrder] = useState<BillingOrderRecord | null>(null);
 
+  // Preselected deep-linked package highlight state
+  const [highlightedPlanId, setHighlightedPlanId] = useState<string | null>(null);
+  const scrolledPlanKeyRef = useRef<string | null>(null);
+  const handledReturnKeyRef = useRef<string | null>(null);
   const expiryMarkedRef = useRef<Set<string>>(new Set());
 
   // Sync auto-recharge preferences whenever tenant doc updates
@@ -460,6 +477,162 @@ export function TenantBillingTab({
     workerUrl,
   ]);
 
+  // 8. Resolve deep-linked ?plan=<id> -> select Packages tab, highlight & scroll chosen package into view
+  const matchedPreselectedPlan = useMemo(() => {
+    const raw = preselectedPlanId?.trim();
+    if (!raw || !plans.length) return null;
+    const rawLower = raw.toLowerCase();
+    return (
+      plans.find((p) => p.planId === raw || p.id === raw) ??
+      plans.find(
+        (p) =>
+          p.name.trim().toLowerCase() === rawLower ||
+          detectCanonicalTierKey(p) === rawLower,
+      ) ??
+      null
+    );
+  }, [plans, preselectedPlanId]);
+
+  useEffect(() => {
+    if (!preselectedPlanId || !plansLoaded || !matchedPreselectedPlan) return;
+    if (activeSubTab !== 'packages') {
+      setSubTab('packages');
+      return;
+    }
+    setHighlightedPlanId(matchedPreselectedPlan.id);
+    if (scrolledPlanKeyRef.current !== `${preselectedPlanId}:${matchedPreselectedPlan.id}`) {
+      scrolledPlanKeyRef.current = `${preselectedPlanId}:${matchedPreselectedPlan.id}`;
+      window.setTimeout(() => {
+        const el = document.getElementById(`xona-plan-card-${matchedPreselectedPlan.id}`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }, 120);
+    }
+  }, [preselectedPlanId, plansLoaded, matchedPreselectedPlan, activeSubTab]);
+
+  // 9. Handle return / cancel from PayVerify hosted payment page (verify strictly with Worker + Firestore, NEVER URL flags)
+  useEffect(() => {
+    const orderId = paymentReturnOrderId?.trim();
+    if (!orderId || !tenantId || loadingOrders) return;
+    const key = `${orderId}|${paymentReturnStatus || ''}`;
+    if (handledReturnKeyRef.current === key) return;
+    handledReturnKeyRef.current = key;
+
+    const matched = orders.find((o) => o.orderId === orderId);
+    const signal = (paymentReturnStatus || '').trim().toLowerCase();
+    const isCancelSignal =
+      signal === 'cancel' ||
+      signal === 'cancelled' ||
+      signal === 'canceled' ||
+      signal === 'aborted' ||
+      signal === 'failed';
+
+    const resolvedPlan: BillingPlanRecord = matched
+      ? {
+          id: matched.planId,
+          planId: matched.planId,
+          name: matched.planSnapshot.name,
+          minutes: matched.planSnapshot.minutes,
+          bonusMinutes: matched.planSnapshot.bonusMinutes,
+          priceBdt: matched.amountBdt,
+          validityDays: matched.planSnapshot.validityDays,
+          type: 'package',
+          isActive: true,
+          sortOrder: 0,
+        }
+      : {
+          id: 'pending',
+          planId: 'pending',
+          name: 'মিনিট প্যাকেজ',
+          minutes: 0,
+          bonusMinutes: 0,
+          priceBdt: 0,
+          validityDays: 0,
+          type: 'package',
+          isActive: true,
+          sortOrder: 0,
+        };
+
+    const initialStatus: ActivePaymentState['pollStatus'] =
+      matched?.status === 'paid' || matched?.status === 'manual-approved'
+        ? 'paid'
+        : matched?.status === 'expired'
+          ? 'expired'
+          : matched?.status === 'failed' || matched?.status === 'rejected'
+            ? 'failed'
+            : 'pending';
+
+    const cachedPaymentUrl = readSessionPaymentUrl(orderId);
+    setTrxNoteInput(matched?.tenantTrxNote || '');
+    setTrxNoteSaved(false);
+    setTrxNoteError(null);
+    setCountdownTick(Date.now());
+    setPaymentModal({
+      orderId,
+      plan: resolvedPlan,
+      sessionLoading: false,
+      sessionError: null,
+      sessionNotConfigured: false,
+      sessionId: matched?.paymentSessionId || '',
+      paymentUrl: cachedPaymentUrl,
+      walletNumber: matched?.paymentWallet || '',
+      method: matched?.paymentMethod || 'PayVerify অনলাইন',
+      expiresAtIso: matched?.paymentSessionExpiresAt || '',
+      pollStatus: initialStatus,
+      paymentRef: matched?.paymentRef || undefined,
+      redirectingToGateway: false,
+      pollMessage:
+        initialStatus === 'paid'
+          ? 'পেমেন্ট নিশ্চিত হয়েছে এবং মিনিট যোগ করা হয়েছে।'
+          : isCancelSignal
+            ? 'পেমেন্ট বাতিল বা অসম্পূর্ণ হয়েছে — আপনার অর্ডারটি এখনো অপেক্ষমাণ (Pending) আছে এবং কোনো মিনিট যোগ হয়নি।'
+            : 'পেমেন্ট যাচাই করা হচ্ছে (PayVerify সার্ভার নিশ্চিতকরণের অপেক্ষায়)...',
+    });
+
+    if (initialStatus === 'pending' && isSafeHttpsUrl(workerUrl)) {
+      void pollWorkerBillingOrderStatus(workerUrl, orderId).then((res) => {
+        if (!res.ok) return;
+        setPaymentModal((prev) => {
+          if (!prev || prev.orderId !== orderId) return prev;
+          if (res.status === 'paid') {
+            return {
+              ...prev,
+              pollStatus: 'paid',
+              paymentRef: res.paymentRef || prev.paymentRef,
+              pollMessage: 'অনলাইন পেমেন্ট নিশ্চিত হয়েছে।',
+            };
+          }
+          if (res.status === 'expired') {
+            return {
+              ...prev,
+              pollStatus: 'expired',
+              pollMessage: res.message || 'পেমেন্ট সেশনের মেয়াদ শেষ হয়েছে।',
+            };
+          }
+          if (res.status === 'failed') {
+            return {
+              ...prev,
+              pollStatus: 'failed',
+              pollMessage: res.message || 'পেমেন্ট ব্যর্থ হয়েছে।',
+            };
+          }
+          return prev;
+        });
+      });
+    }
+
+    onClearBillingQueryParams?.();
+  }, [
+    loadingOrders,
+    onClearBillingQueryParams,
+    orders,
+    paymentReturnOrderId,
+    paymentReturnStatus,
+    tenantId,
+    workerUrl,
+  ]);
+
   const mainPackages = useMemo(
     () => plans.filter((p) => normalizePlanType(p.type) !== 'topup'),
     [plans],
@@ -617,13 +790,28 @@ export function TenantBillingTab({
     setTrxNoteSaved(false);
     setTrxNoteError(null);
 
-    if (!paymentSettings?.payVerifyEnabled) {
+    let isPayVerifyOn = Boolean(paymentSettings?.payVerifyEnabled);
+    if (loadingPaymentSettings) {
+      try {
+        const paySnap = await getDoc(doc(db, 'settings', 'payment'));
+        if (paySnap.exists()) {
+          const fresh = paySnap.data() as PaymentSettings;
+          setPaymentSettings(fresh);
+          setLoadingPaymentSettings(false);
+          isPayVerifyOn = Boolean(fresh.payVerifyEnabled);
+        }
+      } catch {
+        // Keep current state
+      }
+    }
+
+    if (!isPayVerifyOn) {
       setPaymentModal({
         orderId,
         plan,
         sessionLoading: false,
         sessionError:
-          'অনলাইন পেমেন্ট গেটওয়ে বর্তমানে বন্ধ আছে। আপনার অর্ডার আইডি সংরক্ষিত হয়েছে — সাপোর্টে যোগাযোগ করে অথবা ম্যানুয়াল ভেরিফিকেশনে পেমেন্ট সম্পন্ন করতে পারেন।',
+          'PayVerify অনলাইন পেমেন্ট গেটওয়ে বর্তমানে বন্ধ আছে। আপনার অর্ডার আইডি সংরক্ষিত হয়েছে — সাপোর্টে যোগাযোগ করে অথবা ম্যানুয়াল ভেরিফিকেশনের জন্য TrxID নোট দিয়ে পেমেন্ট সম্পন্ন করতে পারেন।',
         sessionNotConfigured: true,
         sessionId: '',
         paymentUrl: '',
@@ -632,6 +820,7 @@ export function TenantBillingTab({
         expiresAtIso: '',
         pollStatus: 'pending',
         pollMessage: null,
+        redirectingToGateway: false,
       });
       return;
     }
@@ -649,9 +838,24 @@ export function TenantBillingTab({
       expiresAtIso: '',
       pollStatus: 'pending',
       pollMessage: null,
+      redirectingToGateway: false,
     });
 
-    const sessionRes = await createWorkerBillingOrderSession(workerUrl, tenantId, orderId);
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin?.startsWith('https://')
+        ? window.location.origin
+        : '';
+    const returnUrl = origin
+      ? `${origin}/app/billing?orderId=${encodeURIComponent(orderId)}&payment=return`
+      : undefined;
+    const cancelUrl = origin
+      ? `${origin}/app/billing?orderId=${encodeURIComponent(orderId)}&payment=cancel`
+      : undefined;
+
+    const sessionRes = await createWorkerBillingOrderSession(workerUrl, tenantId, orderId, {
+      returnUrl,
+      cancelUrl,
+    });
     if (!sessionRes.ok) {
       setPaymentModal((prev) =>
         prev && prev.orderId === orderId
@@ -666,16 +870,27 @@ export function TenantBillingTab({
       return;
     }
 
-    if (tenantId) {
-      void attachWorkerSessionToPendingOrder(db, tenantId, orderId, {
-        sessionId: sessionRes.sessionId,
-        walletNumber: sessionRes.walletNumber,
-        method: sessionRes.method,
-        expiresAt: sessionRes.expiresAt,
-      }).catch(() => {
-        // Non-fatal UI attachment failure
-      });
+    if (isSafeHttpsUrl(sessionRes.paymentUrl)) {
+      saveSessionPaymentUrl(orderId, sessionRes.paymentUrl);
     }
+
+    if (tenantId) {
+      await Promise.race([
+        attachWorkerSessionToPendingOrder(db, tenantId, orderId, {
+          sessionId: sessionRes.sessionId,
+          walletNumber: sessionRes.walletNumber,
+          method: sessionRes.method,
+          expiresAt: sessionRes.expiresAt,
+        }).catch(() => undefined),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 900)),
+      ]);
+    }
+
+    const hasHostedPaymentUrl = isSafeHttpsUrl(sessionRes.paymentUrl);
+    const canTopLevelRedirect =
+      hasHostedPaymentUrl &&
+      typeof window !== 'undefined' &&
+      window.self === window.top;
 
     setCountdownTick(Date.now());
     setPaymentModal((prev) =>
@@ -690,9 +905,14 @@ export function TenantBillingTab({
             walletNumber: sessionRes.walletNumber,
             method: sessionRes.method,
             expiresAtIso: sessionRes.expiresAt,
+            redirectingToGateway: canTopLevelRedirect,
           }
         : prev,
     );
+
+    if (canTopLevelRedirect) {
+      window.location.assign(sessionRes.paymentUrl);
+    }
   };
 
   const handleConfirmPurchase = async () => {
@@ -740,6 +960,7 @@ export function TenantBillingTab({
       Boolean(ord.paymentWallet || ord.paymentSessionId) &&
       Number.isFinite(existingExpMs) &&
       existingExpMs > Date.now();
+    const cachedPaymentUrl = readSessionPaymentUrl(ord.orderId);
 
     if (hasLiveSession && paymentSettings?.payVerifyEnabled) {
       setTrxNoteInput(ord.tenantTrxNote || '');
@@ -753,12 +974,13 @@ export function TenantBillingTab({
         sessionError: null,
         sessionNotConfigured: false,
         sessionId: ord.paymentSessionId || '',
-        paymentUrl: '',
+        paymentUrl: cachedPaymentUrl,
         walletNumber: ord.paymentWallet || '',
         method: ord.paymentMethod || 'মোবাইল ব্যাংকিং',
         expiresAtIso: ord.paymentSessionExpiresAt || '',
         pollStatus: 'pending',
         pollMessage: null,
+        redirectingToGateway: false,
       });
       return;
     }
@@ -1154,18 +1376,62 @@ export function TenantBillingTab({
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
               <div>
                 <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                  তাৎক্ষণিক অনলাইন পেমেন্ট ক্রেডিট
+                  {loadingPaymentSettings
+                    ? 'মিনিট রিচার্জ ও প্যাকেজ'
+                    : paymentSettings?.payVerifyEnabled
+                      ? 'অনলাইন পেমেন্ট (PayVerify) — যাচাইয়ের পর তাৎক্ষণিক মিনিট ক্রেডিট'
+                      : 'অর্ডার ও ম্যানুয়াল পেমেন্ট অনুরোধ'}
                 </p>
                 <h2 className="mt-0.5 font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
                   মিনিট প্যাকেজসমূহ
                 </h2>
               </div>
-              {!loadingPaymentSettings && paymentSettings && !paymentSettings.payVerifyEnabled && (
-                <span className="text-xs font-semibold text-[#D99117] dark:text-[#E9A426]">
-                  অনলাইন গেটওয়ে সাময়িক বন্ধ (অর্ডার তৈরি করে ম্যানুয়াল সাপোর্টে নেওয়া যাবে)
-                </span>
+              {!loadingPaymentSettings && (
+                paymentSettings?.payVerifyEnabled ? (
+                  <span className="text-xs font-semibold text-[#1E8A50] dark:text-[#6EE7C8]">
+                    স্বয়ংক্রিয় অনলাইন পেমেন্ট গেটওয়ে চালু আছে
+                  </span>
+                ) : (
+                  <span className="text-xs font-semibold text-[#D99117] dark:text-[#E9A426]">
+                    অনলাইন গেটওয়ে বন্ধ আছে (অর্ডার তৈরি করে সাপোর্ট বা ম্যানুয়াল যাচাইয়ে নেওয়া যাবে)
+                  </span>
+                )
               )}
             </div>
+
+            {highlightedPlanId && matchedPreselectedPlan && (
+              <div className="rounded-2xl border border-[#E9A426]/65 bg-[#E9A426]/14 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 text-xs sm:text-sm text-[#06231E] dark:text-[#FAF6F0]">
+                  <Sparkles className="h-4 w-4 text-[#D99117] dark:text-[#E9A426] shrink-0 mt-0.5" strokeWidth={2.2} />
+                  <div>
+                    <p className="font-bold">
+                      নির্বাচিত প্যাকেজ: {matchedPreselectedPlan.name} ({formatBnBdt(matchedPreselectedPlan.priceBdt)})
+                    </p>
+                    <p className="text-xs text-[#355952] dark:text-[#B9CFC9] mt-0.5">
+                      নিচে আপনার নির্বাচিত প্যাকেজটি হাইলাইট করা হয়েছে — এখনই কিনতে বাটনে চাপ দিন।
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openPlanPurchase(matchedPreselectedPlan)}
+                    className="xona-btn-primary px-4 py-2 text-xs cursor-pointer whitespace-nowrap"
+                  >
+                    <span>এখনই কিনুন</span>
+                    <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2.2} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHighlightedPlanId(null)}
+                    aria-label="হাইলাইট সরান"
+                    className="rounded-full p-1.5 text-[#4C7169] hover:bg-[#0E6B5C]/10 dark:text-[#B9CFC9] cursor-pointer"
+                  >
+                    <X className="h-4 w-4" strokeWidth={2} />
+                  </button>
+                </div>
+              </div>
+            )}
 
             {loadingPlans ? (
               <div className="xona-glass p-10 flex flex-col items-center justify-center gap-3 text-center">
@@ -1189,7 +1455,7 @@ export function TenantBillingTab({
                 <p className="text-sm text-[#4C7169] dark:text-[#B9CFC9] max-w-md mx-auto">
                   {plansError
                     ? plansError
-                    : 'এই মুহূর্তে অনলাইন রিচার্জের জন্য কোনো প্যাকেজ চালু করা হয়নি। সুপার অ্যাডমিন নতুন প্যাকেজ সক্রিয় করলে এখান থেকেই সরাসরি কিনতে পারবেন।'}
+                    : 'এই মুহূর্তে কোনো মিনিট প্যাকেজ চালু করা হয়নি। সুপার অ্যাডমিন নতুন প্যাকেজ সক্রিয় করলে এখান থেকেই সরাসরি কিনতে পারবেন।'}
                 </p>
                 <button
                   type="button"
@@ -1206,9 +1472,11 @@ export function TenantBillingTab({
               {mainPackages.map((plan) => (
                 <PlanPricingCard
                   key={plan.id}
+                  cardId={`xona-plan-card-${plan.id}`}
                   plan={plan}
                   mode="merchant"
                   variant="package"
+                  selected={highlightedPlanId === plan.id}
                   onSelect={() => openPlanPurchase(plan)}
                 />
               ))}
@@ -1237,9 +1505,11 @@ export function TenantBillingTab({
               {topupPacks.map((pack) => (
                 <PlanPricingCard
                   key={pack.id}
+                  cardId={`xona-plan-card-${pack.id}`}
                   plan={pack}
                   mode="merchant"
                   variant="topup"
+                  selected={highlightedPlanId === pack.id}
                   onSelect={() => openPlanPurchase(pack)}
                 />
               ))}
@@ -1792,8 +2062,9 @@ export function TenantBillingTab({
             </div>
 
             <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
-              এগিয়ে গেলে আপনার জন্য একটি ইউনিক <span className="font-mono font-semibold">XN-</span>{' '}
-              অর্ডার নম্বর তৈরি হবে। কেবল অনলাইন পেমেন্ট যাচাইয়ের পরই মিনিট যোগ হবে।
+              {paymentSettings?.payVerifyEnabled
+                ? 'এগিয়ে গেলে আপনার জন্য একটি ইউনিক XN- অর্ডার নম্বর তৈরি হবে এবং PayVerify অনলাইন পেমেন্ট সেশন চালু হবে। পেমেন্ট যাচাইয়ের পর কেবল একবারই মিনিট যোগ হবে।'
+                : 'অনলাইন পেমেন্ট গেটওয়ে বর্তমানে বন্ধ আছে। এগিয়ে গেলে একটি অপেক্ষমাণ (Pending) XN- অর্ডার তৈরি হবে — ম্যানুয়াল যাচাই ও অনুমোদনের পরই কেবল মিনিট যোগ হবে।'}
             </p>
 
             {createOrderError && (
@@ -2081,15 +2352,23 @@ export function TenantBillingTab({
                   </div>
 
                   {isSafeHttpsUrl(paymentModal.paymentUrl) && (
-                    <a
-                      href={paymentModal.paymentUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="xona-btn-primary w-full py-3 text-sm"
-                    >
-                      <span>অনলাইন পেমেন্ট পাতায় যান</span>
-                      <ExternalLink className="h-4 w-4" strokeWidth={2} />
-                    </a>
+                    <div className="space-y-2">
+                      {paymentModal.redirectingToGateway && (
+                        <div className="flex items-center justify-center gap-2 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
+                          <span>PayVerify পেমেন্ট পাতায় নিয়ে যাওয়া হচ্ছে...</span>
+                        </div>
+                      )}
+                      <a
+                        href={paymentModal.paymentUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="xona-btn-primary w-full py-3 text-sm"
+                      >
+                        <span>PayVerify পেমেন্ট পাতায় যান</span>
+                        <ExternalLink className="h-4 w-4" strokeWidth={2} />
+                      </a>
+                    </div>
                   )}
                 </div>
 
@@ -2138,8 +2417,7 @@ export function TenantBillingTab({
                   {trxNoteError && <p className="text-xs text-[#E4572E]">{trxNoteError}</p>}
                   {trxNoteSaved && (
                     <p className="text-xs text-[#2FBF71]">
-                      TrxID নোট সংরক্ষিত হয়েছে। পেমেন্ট নিশ্চিত করলেই স্বয়ংক্রিয়ভাবে মিনিট যোগ
-                      হবে।
+                      TrxID নোট সংরক্ষিত হয়েছে। এটি কেবল যাচাইয়ের নোট—পেমেন্ট নিশ্চিত হলে তবেই মিনিট যোগ হবে।
                     </p>
                   )}
                 </form>

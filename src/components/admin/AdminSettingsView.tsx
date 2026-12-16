@@ -736,6 +736,23 @@ export function AdminSettingsView({
           if (sKey === 'site') {
             delete cleanData.lastBackupAt;
             delete cleanData.lastBackupByEmail;
+            delete cleanData.storeId;
+            delete cleanData.payBaseUrl;
+            delete cleanData.payWebUrl;
+            delete cleanData.apiBaseUrl;
+            delete cleanData.webUrl;
+            delete cleanData.payVerifyEnabled;
+            delete cleanData.enabled;
+            delete cleanData.payVerifyStoreId;
+            delete cleanData.payVerifyStoreKey;
+            delete cleanData.payVerifyWebhookSecret;
+          }
+          if (sKey === 'payment') {
+            delete cleanData.storeId;
+            delete cleanData.updatedByEmail;
+            delete cleanData.apiBaseUrl;
+            delete cleanData.webUrl;
+            delete cleanData.enabled;
           }
           ops.push((b) =>
             b.set(doc(db, 'settings', sKey), cleanData, { merge: restoreMode === 'merge' }),

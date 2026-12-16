@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowUpRight,
@@ -145,6 +145,7 @@ const AVAILABILITY_OPTIONS: {
 
 export function TenantPanel() {
   const { tab, subtab } = useParams<{ tab?: string; subtab?: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { user, tenant, userLink, staffProfile, isStaff, wrongPortalNotice, clearWrongPortalNotice, logOut } =
     useAuth();
@@ -727,7 +728,7 @@ export function TenantPanel() {
     }
   };
 
-  // Strict role filtering for tabs and URL routes
+  // Strict role filtering for tabs and URL routes (supports both /app/:tab and /app?tab=...)
   const visibleTabs = useMemo(() => {
     if (isStaff) {
       return TENANT_TABS.filter((t) => STAFF_ALLOWED_TABS.includes(t.id));
@@ -735,18 +736,43 @@ export function TenantPanel() {
     return TENANT_TABS;
   }, [isStaff]);
 
-  const requestedTabValid = TENANT_TABS.some((t) => t.id === tab);
+  const queryTab = searchParams.get('tab')?.trim() || undefined;
+  const effectiveTabParam = tab ?? queryTab;
+  const requestedTabValid = TENANT_TABS.some((t) => t.id === effectiveTabParam);
   const isStaffRestrictedRoute =
-    isStaff && Boolean(tab) && !STAFF_ALLOWED_TABS.includes(tab as TenantTabId);
+    isStaff &&
+    Boolean(effectiveTabParam) &&
+    !STAFF_ALLOWED_TABS.includes(effectiveTabParam as TenantTabId);
+
+  // Canonicalize legacy/deep-link /app?tab=<validTab>&... URLs to /app/<validTab>?... without losing other params (e.g. ?plan=...)
+  useEffect(() => {
+    if (!tab && queryTab && requestedTabValid && !isStaffRestrictedRoute) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('tab');
+      const qs = nextParams.toString();
+      navigate(`/app/${queryTab}${qs ? `?${qs}` : ''}`, { replace: true });
+    }
+  }, [tab, queryTab, requestedTabValid, isStaffRestrictedRoute, searchParams, navigate]);
 
   if (isStaffRestrictedRoute) {
     return <Navigate to="/app" replace />;
   }
 
   const activeTab: TenantTabId =
-    requestedTabValid && visibleTabs.some((t) => t.id === tab)
-      ? (tab as TenantTabId)
+    requestedTabValid && visibleTabs.some((t) => t.id === effectiveTabParam)
+      ? (effectiveTabParam as TenantTabId)
       : 'dashboard';
+
+  const billingPlanParam = searchParams.get('plan') || searchParams.get('planId') || null;
+  const billingReturnOrderId =
+    searchParams.get('orderId') || searchParams.get('order_id') || null;
+  const billingReturnStatus =
+    searchParams.get('payment') || searchParams.get('status') || null;
+
+  const clearBillingQueryParams = useCallback(() => {
+    if (!searchParams.toString()) return;
+    navigate(subtab ? `/app/billing/${subtab}` : '/app/billing', { replace: true });
+  }, [navigate, searchParams, subtab]);
 
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
@@ -1253,6 +1279,10 @@ export function TenantPanel() {
                   onNavigateTab={selectTab}
                   urlSubtab={subtab}
                   onSelectSubtab={(nextSub) => selectTab('billing', nextSub)}
+                  preselectedPlanId={billingPlanParam}
+                  paymentReturnOrderId={billingReturnOrderId}
+                  paymentReturnStatus={billingReturnStatus}
+                  onClearBillingQueryParams={clearBillingQueryParams}
                 />
               )}
               {!isStaff && activeTab === 'reports' && tenant && (

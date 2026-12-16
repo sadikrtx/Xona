@@ -1,5 +1,8 @@
 import {
+  deleteDoc,
+  deleteField,
   doc,
+  getDoc,
   runTransaction,
   serverTimestamp,
   setDoc,
@@ -1188,10 +1191,40 @@ export type WorkerBillingSessionResult =
       message: string;
     };
 
+export function saveSessionPaymentUrl(orderId: string, paymentUrl: string): void {
+  if (!orderId || !isSafeHttpsUrl(paymentUrl)) return;
+  try {
+    const raw = window.sessionStorage.getItem('xona_billing_payment_urls');
+    const parsed = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    parsed[orderId] = paymentUrl.trim();
+    const keys = Object.keys(parsed);
+    if (keys.length > 20) {
+      delete parsed[keys[0]];
+    }
+    window.sessionStorage.setItem('xona_billing_payment_urls', JSON.stringify(parsed));
+  } catch {
+    // sessionStorage unavailable
+  }
+}
+
+export function readSessionPaymentUrl(orderId: string): string {
+  if (!orderId) return '';
+  try {
+    const raw = window.sessionStorage.getItem('xona_billing_payment_urls');
+    if (!raw) return '';
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const candidate = typeof parsed?.[orderId] === 'string' ? parsed[orderId].trim() : '';
+    return isSafeHttpsUrl(candidate) ? candidate : '';
+  } catch {
+    return '';
+  }
+}
+
 export async function createWorkerBillingOrderSession(
   workerUrl: string,
   tenantId: string,
   orderId: string,
+  options?: { returnUrl?: string; cancelUrl?: string },
 ): Promise<WorkerBillingSessionResult> {
   const base = (workerUrl || '').trim().replace(/\/+$/, '');
   if (!isSafeHttpsUrl(base)) {
@@ -1205,10 +1238,18 @@ export async function createWorkerBillingOrderSession(
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 12000);
   try {
+    const payload: Record<string, string> = { tenantId, orderId };
+    if (options?.returnUrl && options.returnUrl.startsWith('https://')) {
+      payload.returnUrl = options.returnUrl;
+    }
+    if (options?.cancelUrl && options.cancelUrl.startsWith('https://')) {
+      payload.cancelUrl = options.cancelUrl;
+    }
+
     const res = await fetch(`${base}/v1/billing/order`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tenantId, orderId }),
+      body: JSON.stringify(payload),
       signal: controller.signal,
     });
 
@@ -1232,15 +1273,25 @@ export async function createWorkerBillingOrderSession(
         typeof body?.message === 'string' && body.message.trim()
           ? body.message.trim()
           : `পেমেন্ট সেশন তৈরি করা যায়নি (HTTP ${res.status})`;
+      const codeLower = typeof body?.code === 'string' ? body.code.toLowerCase() : '';
       return {
         ok: false,
-        notConfigured: res.status === 503,
+        notConfigured:
+          res.status === 503 ||
+          codeLower === 'disabled' ||
+          codeLower === 'payverify_disabled' ||
+          codeLower === 'not_configured' ||
+          codeLower === 'missing_secrets',
         message: serverMsg,
       };
     }
 
     const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
-    const paymentUrl = typeof body?.paymentUrl === 'string' ? body.paymentUrl.trim() : '';
+    const paymentUrl =
+      (typeof body?.paymentUrl === 'string' && body.paymentUrl.trim()) ||
+      (typeof body?.checkoutUrl === 'string' && body.checkoutUrl.trim()) ||
+      (typeof body?.redirectUrl === 'string' && body.redirectUrl.trim()) ||
+      '';
     const walletNumber = typeof body?.walletNumber === 'string' ? body.walletNumber.trim() : '';
     const method = typeof body?.method === 'string' ? body.method.trim() : 'মোবাইল ব্যাংকিং';
     const expiresAt = typeof body?.expiresAt === 'string' ? body.expiresAt.trim() : '';
@@ -2011,3 +2062,232 @@ export async function manualRefundOrderTx(
     return { balanceBefore, balanceAfter, deductedMinutes };
   });
 }
+
+const LEGACY_SITE_PAYVERIFY_KEYS = [
+  'storeId',
+  'storeKey',
+  'webhookSecret',
+  'payVerifyStoreId',
+  'payVerifyStoreKey',
+  'payVerifyWebhookSecret',
+  'payVerifyEnabled',
+  'payBaseUrl',
+  'payWebUrl',
+  'apiBaseUrl',
+  'webUrl',
+  'enabled',
+] as const;
+
+const LEGACY_PAYMENT_SECRET_KEYS = [
+  'storeId',
+  'storeKey',
+  'webhookSecret',
+  'payVerifyStoreId',
+  'payVerifyStoreKey',
+  'payVerifyWebhookSecret',
+  'updatedByEmail',
+  'apiBaseUrl',
+  'webUrl',
+  'enabled',
+] as const;
+
+const PRIVATE_PAYVERIFY_KEYS = [
+  'enabled',
+  'apiBaseUrl',
+  'webUrl',
+  'storeId',
+  'storeKey',
+  'webhookSecret',
+  'updatedAt',
+] as const;
+
+function pickFirstNonEmptyStr(...values: unknown[]): string {
+  for (const val of values) {
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val.trim();
+    }
+  }
+  return '';
+}
+
+/**
+ * Automatically migrates legacy PayVerify config/secrets from settings/paymentSecrets,
+ * settings/payment, and settings/site into the single Super-Admin-only doc
+ * `settings/privatePayverify` { enabled, apiBaseUrl, webUrl, storeId, storeKey, webhookSecret, updatedAt },
+ * then removes any secret fields from settings/site, settings/payment, and settings/paymentSecrets.
+ */
+export async function migrateLegacyPayVerifySettings(
+  db: Firestore,
+  options: {
+    appEnv: 'test' | 'production';
+    defaultBaseUrl?: string;
+    defaultWebUrl?: string;
+  },
+): Promise<{ migrated: boolean; cleanedLegacyDocs: boolean }> {
+  const privateRef = doc(db, 'settings', 'privatePayverify');
+  const legacySecretsRef = doc(db, 'settings', 'paymentSecrets');
+  const paymentRef = doc(db, 'settings', 'payment');
+  const siteRef = doc(db, 'settings', 'site');
+
+  const [privSnap, secSnap, paySnap, siteSnap] = await Promise.all([
+    getDoc(privateRef),
+    getDoc(legacySecretsRef).catch(() => null),
+    getDoc(paymentRef).catch(() => null),
+    getDoc(siteRef).catch(() => null),
+  ]);
+
+  const privData = privSnap.exists() ? (privSnap.data() as Record<string, unknown>) : {};
+  const secData = secSnap && secSnap.exists() ? (secSnap.data() as Record<string, unknown>) : {};
+  const payData = paySnap && paySnap.exists() ? (paySnap.data() as Record<string, unknown>) : {};
+  const siteData = siteSnap && siteSnap.exists() ? (siteSnap.data() as Record<string, unknown>) : {};
+
+  const siteHasLegacy = LEGACY_SITE_PAYVERIFY_KEYS.some((k) => k in siteData);
+  const payHasLegacySecrets = LEGACY_PAYMENT_SECRET_KEYS.some((k) => k in payData);
+  const secExists = Boolean(secSnap && secSnap.exists());
+
+  const defaultBase = (options.defaultBaseUrl || '').trim().replace(/\/+$/, '').slice(0, 300);
+  const defaultWeb = (options.defaultWebUrl || '').trim().replace(/\/+$/, '').slice(0, 300);
+
+  const rawEnabled =
+    typeof privData.enabled === 'boolean'
+      ? privData.enabled
+      : typeof payData.payVerifyEnabled === 'boolean'
+        ? payData.payVerifyEnabled
+        : typeof siteData.payVerifyEnabled === 'boolean'
+          ? siteData.payVerifyEnabled
+          : typeof siteData.enabled === 'boolean'
+            ? siteData.enabled
+            : false;
+
+  const apiBaseUrl = (
+    pickFirstNonEmptyStr(
+      privData.apiBaseUrl,
+      payData.payBaseUrl,
+      payData.apiBaseUrl,
+      siteData.payBaseUrl,
+      siteData.apiBaseUrl,
+    ) || defaultBase
+  )
+    .replace(/\/+$/, '')
+    .slice(0, 300);
+
+  const webUrl = (
+    pickFirstNonEmptyStr(
+      privData.webUrl,
+      payData.payWebUrl,
+      payData.webUrl,
+      siteData.payWebUrl,
+      siteData.webUrl,
+    ) || defaultWeb
+  )
+    .replace(/\/+$/, '')
+    .slice(0, 300);
+
+  const storeId = pickFirstNonEmptyStr(
+    privData.storeId,
+    secData.storeId,
+    payData.storeId,
+    siteData.storeId,
+    siteData.payVerifyStoreId,
+  ).slice(0, 120);
+
+  const storeKey = pickFirstNonEmptyStr(
+    privData.storeKey,
+    secData.storeKey,
+    payData.storeKey,
+    siteData.storeKey,
+    siteData.payVerifyStoreKey,
+  ).slice(0, 300);
+
+  const webhookSecret = pickFirstNonEmptyStr(
+    privData.webhookSecret,
+    secData.webhookSecret,
+    payData.webhookSecret,
+    siteData.webhookSecret,
+    siteData.payVerifyWebhookSecret,
+  ).slice(0, 300);
+
+  const safeEnabled = Boolean(rawEnabled && apiBaseUrl.length >= 8 && webUrl.length >= 8);
+
+  const hasAnyLegacySource =
+    secExists || Boolean(paySnap && paySnap.exists()) || siteHasLegacy;
+
+  const privKeys = Object.keys(privData);
+  const privSchemaExact =
+    privSnap.exists() &&
+    PRIVATE_PAYVERIFY_KEYS.every((k) => k in privData) &&
+    privKeys.every((k) => (PRIVATE_PAYVERIFY_KEYS as readonly string[]).includes(k));
+
+  const privNeedsUpdate =
+    (!privSnap.exists() && hasAnyLegacySource) ||
+    (privSnap.exists() &&
+      (!privSchemaExact ||
+        privData.enabled !== safeEnabled ||
+        (privData.apiBaseUrl ?? '') !== apiBaseUrl ||
+        (privData.webUrl ?? '') !== webUrl ||
+        (privData.storeId ?? '') !== storeId ||
+        (privData.storeKey ?? '') !== storeKey ||
+        (privData.webhookSecret ?? '') !== webhookSecret));
+
+  let migrated = false;
+  if (privNeedsUpdate) {
+    await setDoc(privateRef, {
+      enabled: safeEnabled,
+      apiBaseUrl,
+      webUrl,
+      storeId,
+      storeKey,
+      webhookSecret,
+      updatedAt: serverTimestamp(),
+    });
+    migrated = true;
+  }
+
+  let cleanedLegacyDocs = false;
+
+  // Sync non-secret merchant status doc settings/payment & strip any stray secret keys
+  const paymentOutOfSync =
+    (privSnap.exists() || migrated) &&
+    Boolean(paySnap && paySnap.exists()) &&
+    (payData.payVerifyEnabled !== safeEnabled ||
+      (payData.payBaseUrl ?? '') !== apiBaseUrl ||
+      (payData.payWebUrl ?? '') !== webUrl);
+
+  if (payHasLegacySecrets || paymentOutOfSync) {
+    const cleanPaymentPayload: Record<string, unknown> = {
+      payVerifyEnabled: safeEnabled,
+      payBaseUrl: apiBaseUrl,
+      payWebUrl: webUrl,
+      environment: options.appEnv,
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof payData.supportWhatsApp === 'string' && payData.supportWhatsApp.trim()) {
+      cleanPaymentPayload.supportWhatsApp = payData.supportWhatsApp.trim().slice(0, 30);
+    }
+    await setDoc(paymentRef, cleanPaymentPayload);
+    cleanedLegacyDocs = true;
+  }
+
+  // Strip any secret/PayVerify fields from settings/site cleanly
+  if (siteHasLegacy) {
+    const sitePatch: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    for (const key of LEGACY_SITE_PAYVERIFY_KEYS) {
+      if (key in siteData) {
+        sitePatch[key] = deleteField();
+      }
+    }
+    await updateDoc(siteRef, sitePatch);
+    cleanedLegacyDocs = true;
+  }
+
+  // Delete legacy settings/paymentSecrets doc only after settings/privatePayverify is written
+  if (secExists) {
+    await deleteDoc(legacySecretsRef);
+    cleanedLegacyDocs = true;
+  }
+
+  return { migrated, cleanedLegacyDocs };
+}
+

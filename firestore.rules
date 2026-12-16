@@ -1199,12 +1199,16 @@ service cloud.firestore {
         d.updatedAt is timestamp;
     }
 
-    function isValidPaymentSecrets(d) {
-      return d.keys().hasAll(['environment', 'updatedAt']) &&
-        d.keys().hasOnly(['environment', 'storeId', 'storeKey', 'webhookSecret', 'updatedByEmail', 'updatedAt']) &&
-        d.environment in ['test', 'production'] &&
-        optStrNN(d, 'storeId', 120) && optStrNN(d, 'storeKey', 300) && optStrNN(d, 'webhookSecret', 300) &&
-        optStr(d, 'updatedByEmail', 254) && d.updatedAt is timestamp;
+    function isValidPrivatePayVerify(d) {
+      return exactKeys(d, ['enabled', 'apiBaseUrl', 'webUrl', 'storeId', 'storeKey', 'webhookSecret', 'updatedAt']) &&
+        d.enabled is bool &&
+        optStrNN(d, 'apiBaseUrl', 300) &&
+        optStrNN(d, 'webUrl', 300) &&
+        (!d.enabled || (reqStr(d, 'apiBaseUrl', 8, 300) && reqStr(d, 'webUrl', 8, 300))) &&
+        optStrNN(d, 'storeId', 120) &&
+        optStrNN(d, 'storeKey', 300) &&
+        optStrNN(d, 'webhookSecret', 300) &&
+        d.updatedAt is timestamp;
     }
 
     function isValidPlanSnapshot(s) {
@@ -1342,13 +1346,14 @@ service cloud.firestore {
     match /settings/{docId} {
       allow get: if docId in ['site', 'plans', 'launch', 'demoUsage', 'supportStatus'] ||
         (docId in ['payment', 'supportUsage'] && isSignedIn()) ||
-        (docId in ['security', 'superAdmins', 'xadikSupport', 'paymentSecrets'] && isSuperAdmin());
-      allow list, delete: if false;
+        (docId in ['security', 'superAdmins', 'xadikSupport', 'privatePayverify', 'paymentSecrets'] && isSuperAdmin());
+      allow list: if false;
+      allow delete: if docId == 'paymentSecrets' && isSuperAdmin();
       allow create, update: if isSuperAdmin() && (
         (docId == 'security' && isValidPlatformSecuritySettings(incoming()) && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time)) ||
         (docId == 'plans' && isValidPlanSettings(incoming()) && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time) && (resource == null || incoming().diff(existing()).affectedKeys().hasOnly(['starterPrice', 'growthPrice', 'businessPrice', 'publicCatalog', 'updatedAt']))) ||
         (docId == 'payment' && isValidPaymentSettings(incoming()) && incoming().updatedAt == request.time) ||
-        (docId == 'paymentSecrets' && isValidPaymentSecrets(incoming()) && incoming().updatedAt == request.time) ||
+        (docId == 'privatePayverify' && isValidPrivatePayVerify(incoming()) && incoming().updatedAt == request.time) ||
         (docId == 'launch' && isValidLaunchSettings(incoming()) && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time)) ||
         (docId == 'xadikSupport' && isValidXadikSupportSettings(incoming()) && incoming().updatedAt == request.time) ||
         (docId == 'supportStatus' && isValidSupportPublicStatus(incoming()) && incoming().updatedAt == request.time)
@@ -1375,7 +1380,10 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'siteName', 'workerUrl', 'trialMinutes', 'lastBackupAt', 'lastBackupByEmail',
               'defaultSessionIdleMinutes', 'defaultWidgetRateLimitPerMinute',
-              'defaultMaxCallDurationMinutes', 'defaultDailyMinuteCap', 'updatedAt'
+              'defaultMaxCallDurationMinutes', 'defaultDailyMinuteCap', 'updatedAt',
+              'storeId', 'storeKey', 'webhookSecret', 'payVerifyStoreId',
+              'payVerifyStoreKey', 'payVerifyWebhookSecret', 'payVerifyEnabled',
+              'payBaseUrl', 'payWebUrl', 'apiBaseUrl', 'webUrl', 'enabled'
             ]) &&
             (!('lastBackupAt' in incoming()) || incoming().lastBackupAt == existing().lastBackupAt || incoming().lastBackupAt == request.time)
           )

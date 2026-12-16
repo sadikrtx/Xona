@@ -90,11 +90,13 @@ import {
   formatBnNumber,
   getOrderStatusMeta,
   manualAdjustTenantMinutesTx,
+  migrateLegacyPayVerifySettings,
   normalizeBillingPlanDoc,
   syncPublicPlansCatalogSnapshot,
 } from '../lib/billingUtils';
 import {
   ACTIVE_FIREBASE_PROJECT_ID,
+  APP_ENV,
   DEFAULT_WORKER_URL_FOR_ENV,
   IS_PRODUCTION,
   IS_TEST,
@@ -428,6 +430,14 @@ export function AdminPanel() {
           }
         }
 
+        // 2b. Migrate any legacy PayVerify secrets/config into Super-Admin-only settings/privatePayverify
+        //     and scrub any secret fields from settings/site, settings/payment, and settings/paymentSecrets.
+        await migrateLegacyPayVerifySettings(db, {
+          appEnv: APP_ENV,
+          defaultBaseUrl: IS_TEST ? '' : DEFAULT_PAYVERIFY_BASE_URL,
+          defaultWebUrl: IS_TEST ? '' : DEFAULT_PAYVERIFY_WEB_URL,
+        });
+
         // 3. Silently seed the 3 canonical active plans ONLY if the collection is completely empty,
         //    or populate settings/plans publicCatalog mirror if plans exist without a public snapshot.
         const plansSnap = await getDocs(query(collection(db, 'plans'), limit(1)));
@@ -500,15 +510,15 @@ export function AdminPanel() {
     };
   }, [authReady, user, isSuperAdmin, workerUrl]);
 
-  // Read-only listener for settings/payment (never writes or resets PayVerify ON state)
+  // Read-only listener for Super-Admin settings/privatePayverify (never writes or resets ON state)
   useEffect(() => {
     if (!authReady || !user || !isSuperAdmin) return;
     const unsub = onSnapshot(
-      doc(db, 'settings', 'payment'),
+      doc(db, 'settings', 'privatePayverify'),
       (snap) => {
         if (snap.exists()) {
           const data = snap.data() as Record<string, unknown>;
-          setPayVerifyEnabled(data.payVerifyEnabled === true);
+          setPayVerifyEnabled(data.enabled === true);
         } else {
           setPayVerifyEnabled(false);
         }

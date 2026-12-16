@@ -39,7 +39,7 @@ import {
   DEFAULT_TRIAL_MINUTES,
   validateSessionIdleMinutes,
 } from '../lib/securityUtils';
-import { logLaunchHistory } from '../lib/adminOpsUtils';
+import { buildCleanLaunchSettingsDoc, logLaunchHistory } from '../lib/adminOpsUtils';
 import type {
   BillingPlanRecord,
   DemoUsageSnapshot,
@@ -67,6 +67,8 @@ interface SiteSettingsContextValue {
   retryPlans: () => Promise<void>;
   launchSettings: LaunchSettings;
   demoUsage: DemoUsageSnapshot | null;
+  demoUsageLoaded: boolean;
+  platformSecurityLoaded: boolean;
   launchLoaded: boolean;
   settingsLoaded: boolean;
   ensureSiteSettingsExists: () => Promise<void>;
@@ -111,6 +113,8 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
   const [plansReloadTick, setPlansReloadTick] = useState(0);
   const [launchSettings, setLaunchSettings] = useState<LaunchSettings>(DEFAULT_LAUNCH_SETTINGS);
   const [demoUsage, setDemoUsage] = useState<DemoUsageSnapshot | null>(null);
+  const [demoUsageLoaded, setDemoUsageLoaded] = useState(false);
+  const [platformSecurityLoaded, setPlatformSecurityLoaded] = useState(false);
   const [launchLoaded, setLaunchLoaded] = useState(false);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
 
@@ -134,9 +138,11 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
         } else {
           setDemoUsage(null);
         }
+        setDemoUsageLoaded(true);
       },
       () => {
         setDemoUsage(null);
+        setDemoUsageLoaded(true);
       },
     );
     return () => unsub();
@@ -225,8 +231,10 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
           adminTotpEnabled: false,
           adminSessionIdleMinutes: DEFAULT_SESSION_IDLE_MINUTES,
         });
+        setPlatformSecurityLoaded(true);
         return;
       }
+      setPlatformSecurityLoaded(false);
       const securityRef = doc(adminDb, 'settings', 'security');
       unsubscribeSecurity = onSnapshot(
         securityRef,
@@ -247,9 +255,10 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
               adminSessionIdleMinutes: DEFAULT_SESSION_IDLE_MINUTES,
             });
           }
+          setPlatformSecurityLoaded(true);
         },
         () => {
-          // Non-allowlisted sessions fail silently until rejected
+          setPlatformSecurityLoaded(true);
         },
       );
     });
@@ -575,48 +584,10 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
   const updateLaunchSettings = useCallback(async (next: LaunchSettings) => {
     const clean = mergeLaunchSettings(next);
     const cleanTrial = Math.max(0, Math.min(60, Math.round(clean.trialMinutes)));
-    const payload = {
-      heroTitle: clean.heroTitle.slice(0, 200),
-      heroSubtitle: clean.heroSubtitle.slice(0, 600),
-      heroCtaLabel: clean.heroCtaLabel.slice(0, 100),
-      demoEnabled: Boolean(clean.demoEnabled),
-      demoCapMinutes: Math.max(1, Math.min(15, Math.round(clean.demoCapMinutes))),
-      demoTenantId: clean.demoTenantId.slice(0, 128),
-      demoWidgetKey: clean.demoWidgetKey.slice(0, 128),
-      demoBudgetMinutes: Math.max(1, Math.min(100000, Math.round(clean.demoBudgetMinutes))),
-      demoDailyCapMinutes: Math.max(1, Math.min(10000, Math.round(clean.demoDailyCapMinutes))),
-      demoMaxCallsPerVisitorPerDay: Math.max(
-        1,
-        Math.min(20, Math.round(clean.demoMaxCallsPerVisitorPerDay)),
-      ),
-      demoAllowedOrigins: clean.demoAllowedOrigins.slice(0, 10),
-      trialMinutes: cleanTrial,
-      announcementActive: Boolean(clean.announcementActive),
-      announcementText: clean.announcementText.slice(0, 300),
-      maintenanceMode: Boolean(clean.maintenanceMode),
-      maintenanceText: clean.maintenanceText.slice(0, 400),
-      faqs: clean.faqs.slice(0, 30).map((item, idx) => ({
-        id: item.id || `faq-${idx + 1}`,
-        question: item.question.slice(0, 240),
-        answer: item.answer.slice(0, 1500),
-      })),
-      contact: {
-        phone: clean.contact.phone.slice(0, 40),
-        whatsapp: clean.contact.whatsapp.slice(0, 40),
-        email: clean.contact.email.slice(0, 150),
-        address: clean.contact.address.slice(0, 250),
-        hours: clean.contact.hours.slice(0, 120),
-      },
-      policies: {
-        privacy: clean.policies.privacy.slice(0, 12000),
-        terms: clean.policies.terms.slice(0, 12000),
-        refund: clean.policies.refund.slice(0, 12000),
-      },
-      updatedAt: serverTimestamp(),
-    };
+    const payload = buildCleanLaunchSettingsDoc(clean);
 
     try {
-      await setDoc(doc(adminDb, 'settings', 'launch'), payload, { merge: true });
+      await setDoc(doc(adminDb, 'settings', 'launch'), payload);
       await setDoc(
         doc(adminDb, 'settings', 'site'),
         { trialMinutes: cleanTrial, updatedAt: serverTimestamp() },
@@ -636,66 +607,14 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
       actorEmail?: string | null,
     ) => {
       const merged = mergeLaunchSettings({ ...launchSettings, ...patch });
-      const payload: Record<string, unknown> = {
-        updatedAt: serverTimestamp(),
-      };
-
-      if (section === 'demo_hero') {
-        const cleanTrial = Math.max(0, Math.min(60, Math.round(merged.trialMinutes)));
-        payload.heroTitle = merged.heroTitle.slice(0, 200);
-        payload.heroSubtitle = merged.heroSubtitle.slice(0, 600);
-        payload.heroCtaLabel = merged.heroCtaLabel.slice(0, 100);
-        payload.demoEnabled = Boolean(merged.demoEnabled);
-        payload.demoCapMinutes = Math.max(1, Math.min(15, Math.round(merged.demoCapMinutes)));
-        payload.demoTenantId = merged.demoTenantId.slice(0, 128);
-        payload.demoWidgetKey = merged.demoWidgetKey.slice(0, 128);
-        payload.demoBudgetMinutes = Math.max(
-          1,
-          Math.min(100000, Math.round(merged.demoBudgetMinutes)),
-        );
-        payload.demoDailyCapMinutes = Math.max(
-          1,
-          Math.min(10000, Math.round(merged.demoDailyCapMinutes)),
-        );
-        payload.demoMaxCallsPerVisitorPerDay = Math.max(
-          1,
-          Math.min(20, Math.round(merged.demoMaxCallsPerVisitorPerDay)),
-        );
-        payload.demoAllowedOrigins = merged.demoAllowedOrigins.slice(0, 10);
-        payload.trialMinutes = cleanTrial;
-      } else if (section === 'announcement_maintenance') {
-        payload.announcementActive = Boolean(merged.announcementActive);
-        payload.announcementText = merged.announcementText.slice(0, 300);
-        payload.maintenanceMode = Boolean(merged.maintenanceMode);
-        payload.maintenanceText = merged.maintenanceText.slice(0, 400);
-      } else if (section === 'faqs') {
-        payload.faqs = merged.faqs.slice(0, 30).map((item, idx) => ({
-          id: item.id || `faq-${idx + 1}`,
-          question: item.question.slice(0, 240),
-          answer: item.answer.slice(0, 1500),
-        }));
-      } else if (section === 'contact') {
-        payload.contact = {
-          phone: merged.contact.phone.slice(0, 40),
-          whatsapp: merged.contact.whatsapp.slice(0, 40),
-          email: merged.contact.email.slice(0, 150),
-          address: merged.contact.address.slice(0, 250),
-          hours: merged.contact.hours.slice(0, 120),
-        };
-      } else if (section === 'policies') {
-        payload.policies = {
-          privacy: merged.policies.privacy.slice(0, 12000),
-          terms: merged.policies.terms.slice(0, 12000),
-          refund: merged.policies.refund.slice(0, 12000),
-        };
-      }
+      const cleanDoc = buildCleanLaunchSettingsDoc(merged);
 
       try {
-        await setDoc(doc(adminDb, 'settings', 'launch'), payload, { merge: true });
-        if (section === 'demo_hero' && typeof payload.trialMinutes === 'number') {
+        await setDoc(doc(adminDb, 'settings', 'launch'), cleanDoc);
+        if (section === 'demo_hero') {
           await setDoc(
             doc(adminDb, 'settings', 'site'),
-            { trialMinutes: payload.trialMinutes, updatedAt: serverTimestamp() },
+            { trialMinutes: Math.max(0, Math.min(60, Math.round(merged.trialMinutes))), updatedAt: serverTimestamp() },
             { merge: true },
           );
         }
@@ -756,6 +675,8 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
         retryPlans,
         launchSettings: { ...launchSettings, trialMinutes },
         demoUsage,
+        demoUsageLoaded,
+        platformSecurityLoaded,
         launchLoaded,
         settingsLoaded,
         ensureSiteSettingsExists,

@@ -150,22 +150,21 @@ function translateSettingsError(error: unknown, actionLabel: string): string {
     lower.includes('permission-denied') ||
     lower.includes('insufficient permissions')
   ) {
-    return `${actionLabel} সংরক্ষণ/লোড করার অনুমতি মেলেনি (permission-denied)। আপনার মালিক অ্যাকাউন্ট সক্রিয় কিনা এবং Firebase Console-এ সর্বশেষ firestore.rules পাবলিশ করা আছে কিনা যাচাই করুন।`;
+    return `${actionLabel} সংরক্ষণ/লোড করার অনুমতি মেলেনি। অনুগ্রহ করে নিশ্চিত করুন আপনার মালিক অ্যাকাউন্ট সক্রিয় আছে এবং পুনরায় লগইন করে চেষ্টা করুন।`;
   }
   if (code === 'unauthenticated' || lower.includes('unauthenticated')) {
     return `${actionLabel} ব্যর্থ — আপনার লগইন সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।`;
   }
   if (code === 'unavailable' || lower.includes('unavailable') || lower.includes('offline')) {
-    return `${actionLabel} ব্যর্থ — Firestore সার্ভারে সংযোগ পাওয়া যাচ্ছে না। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।`;
+    return `${actionLabel} ব্যর্থ — ডাটাবেস সার্ভারে সংযোগ পাওয়া যাচ্ছে না। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।`;
   }
   if (code === 'invalid-argument' || lower.includes('invalid-argument')) {
-    return `${actionLabel} ব্যর্থ — প্রদত্ত তথ্যের ফরম্যাট সঠিক নয় (invalid-argument)। প্রতিটি ঘর যাচাই করে আবার চেষ্টা করুন।`;
+    return `${actionLabel} ব্যর্থ — প্রদত্ত তথ্যের ফরম্যাট সঠিক নয়। প্রতিটি ঘর যাচাই করে আবার চেষ্টা করুন।`;
   }
   if (code === 'not-found' || lower.includes('not-found')) {
-    return `${actionLabel} ব্যর্থ — ব্যবসার প্রোফাইল ডকুমেন্ট খুঁজে পাওয়া যায়নি (not-found)।`;
+    return `${actionLabel} ব্যর্থ — ব্যবসার প্রোফাইল ডকুমেন্ট খুঁজে পাওয়া যায়নি।`;
   }
-  const suffix = code ? ` (${code})` : '';
-  return `${actionLabel} সম্পন্ন করা যায়নি${suffix}। অনুগ্রহ করে আবার চেষ্টা করুন।`;
+  return `${actionLabel} সম্পন্ন করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।`;
 }
 
 export function TenantSettingsView({

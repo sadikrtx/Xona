@@ -144,7 +144,7 @@ export function translateAuthError(error: unknown): string {
     message.includes('the client is offline') ||
     message.includes('permission denied on the service')
   ) {
-    return `Firestore সার্ভারে সংযোগ করা যাচ্ছে না (${ACTIVE_FIREBASE_PROJECT_ID})। Firebase Console থেকে Firestore Database (default) তৈরি ও Cloud Firestore API চালু আছে কিনা নিশ্চিত করুন।`;
+    return 'সার্ভারের সাথে সংযোগ করা যাচ্ছে না। অনুগ্রহ করে ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।';
   }
 
   switch (code) {
@@ -178,7 +178,7 @@ export function translateAuthError(error: unknown): string {
     case 'auth/network-request-failed':
       return 'ইন্টারনেট সংযোগ বিচ্ছিন্ন। সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।';
     case 'auth/operation-not-allowed':
-      return 'ইমেইল ও পাসওয়ার্ড লগইন এখনও সক্রিয় করা হয়নি। Firebase Console থেকে Email/Password সাইন-ইন চালু করুন।';
+      return 'ইমেইল ও পাসওয়ার্ড লগইন এই মুহূর্তে সক্রিয় নেই। অনুগ্রহ করে সাপোর্টে যোগাযোগ করুন।';
     default:
       if (message.includes('no_merchant_profile')) {
         return 'এই অ্যাকাউন্টে এখনো ব্যবসার প্রোফাইল সম্পূর্ণ করা হয়নি। নিচের ফর্ম থেকে প্রোফাইল সম্পূর্ণ করুন।';

@@ -22,7 +22,6 @@ import {
   writeBatch,
   type Firestore,
 } from 'firebase/firestore';
-import { ACTIVE_FIREBASE_PROJECT_ID } from '../lib/environment';
 import {
   adminAuth,
   adminDb,
@@ -342,13 +341,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let unsubscribeTenant: (() => void) | null = null;
     let unsubscribeStaffSelf: (() => void) | null = null;
     let unsubscribeTotp: (() => void) | null = null;
+    let retryTimerId: number | null = null;
     let currentTenantId: string | null = null;
     let setupCheckedForTenantId: string | null = null;
     let trialBackfillCheckedForTenantId: string | null = null;
     let ownerStaffEnsuredForTenantId: string | null = null;
     let active = true;
 
-    const cleanupListeners = () => {
+    const cleanupProfileListeners = () => {
+      if (retryTimerId !== null) {
+        window.clearTimeout(retryTimerId);
+        retryTimerId = null;
+      }
       if (unsubscribeUserDoc) {
         unsubscribeUserDoc();
         unsubscribeUserDoc = null;
@@ -361,21 +365,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         unsubscribeStaffSelf();
         unsubscribeStaffSelf = null;
       }
-      if (unsubscribeTotp) {
-        unsubscribeTotp();
-        unsubscribeTotp = null;
-      }
       currentTenantId = null;
       setupCheckedForTenantId = null;
       trialBackfillCheckedForTenantId = null;
       ownerStaffEnsuredForTenantId = null;
     };
 
+    const cleanupListeners = () => {
+      cleanupProfileListeners();
+      if (unsubscribeTotp) {
+        unsubscribeTotp();
+        unsubscribeTotp = null;
+      }
+    };
+
     const reportListenerError = (error: unknown, path: string) => {
       if (!active) return;
       const errCode =
         typeof error === 'object' && error !== null && 'code' in error
-          ? String((error as { code?: string }).code)
+          ? String((error as { code?: string }).code).toLowerCase()
           : '';
       const message = error instanceof Error ? error.message : String(error);
       console.warn(`Firestore listener error on ${path}:`, message);
@@ -386,20 +394,236 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         lower.includes('offline')
       ) {
         setFirestoreError(
-          `Firestore ডাটাবেসে সংযোগ পাওয়া যায়নি। Firebase Console (${ACTIVE_FIREBASE_PROJECT_ID}) থেকে Firestore Database (default) তৈরি, Cloud Firestore API সক্রিয়, এবং API Key-তে সীমাবদ্ধতা নেই কিনা নিশ্চিত করুন।`,
+          'ডাটাবেস সার্ভারে সংযোগ পাওয়া যায়নি। অনুগ্রহ করে ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।',
         );
       } else if (
         errCode === 'permission-denied' ||
         lower.includes('missing or insufficient permissions')
       ) {
         setFirestoreError(
-          `Firestore অ্যাক্সেস অনুমোদিত নয়। Firebase Console (${ACTIVE_FIREBASE_PROJECT_ID} → Firestore Database → Rules) থেকে প্রজেক্টের firestore.rules পাবলিশ করে আবার চেষ্টা করুন।`,
+          'আপনার অ্যাকাউন্টের প্রোফাইল তথ্য লোড করা যাচ্ছে না। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন অথবা পুনরায় লগইন করুন।',
         );
       } else {
         setFirestoreError('ডাটাবেস থেকে আপনার প্রোফাইল লোড করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
       }
       setProfileLoading(false);
       setAuthReady(true);
+    };
+
+    const isTransientListenerError = (error: unknown): boolean => {
+      const errCode =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: string }).code).toLowerCase()
+          : '';
+      const lower = (error instanceof Error ? error.message : String(error)).toLowerCase();
+      return (
+        errCode === 'permission-denied' ||
+        errCode === 'unavailable' ||
+        errCode === 'deadline-exceeded' ||
+        errCode === 'aborted' ||
+        errCode === 'internal' ||
+        lower.includes('missing or insufficient permissions') ||
+        lower.includes('permission denied') ||
+        lower.includes('offline')
+      );
+    };
+
+    const attachProfileListeners = (firebaseUser: User, attempt = 0) => {
+      if (!active) return;
+
+      const handleSnapshotFailure = (error: unknown, path: string) => {
+        if (!active) return;
+        if (attempt < 2 && isTransientListenerError(error)) {
+          cleanupProfileListeners();
+          setFirestoreError(null);
+          setProfileLoading(true);
+          const delayMs = attempt === 0 ? 700 : 1500;
+          retryTimerId = window.setTimeout(() => {
+            retryTimerId = null;
+            if (!active || auth.currentUser?.uid !== firebaseUser.uid) return;
+            void firebaseUser
+              .getIdToken(true)
+              .catch(() => undefined)
+              .finally(() => {
+                if (!active || auth.currentUser?.uid !== firebaseUser.uid) return;
+                attachProfileListeners(firebaseUser, attempt + 1);
+              });
+          }, delayMs);
+          return;
+        }
+        reportListenerError(error, path);
+      };
+
+      const userDocPath = `users/${firebaseUser.uid}`;
+      unsubscribeUserDoc = onSnapshot(
+        doc(db, 'users', firebaseUser.uid),
+        (userSnap) => {
+          if (!active) return;
+          setFirestoreError(null);
+          if (!userSnap.exists()) {
+            setUserLink(null);
+            if (unsubscribeTenant) {
+              unsubscribeTenant();
+              unsubscribeTenant = null;
+              currentTenantId = null;
+            }
+            if (unsubscribeStaffSelf) {
+              unsubscribeStaffSelf();
+              unsubscribeStaffSelf = null;
+            }
+            setTenant(null);
+            setStaffProfile(null);
+            setProfileLoading(false);
+            setAuthReady(true);
+            return;
+          }
+
+          const linkData = userSnap.data() as UserLinkRecord;
+          setUserLink(linkData);
+
+          if (linkData.tenantId && linkData.tenantId !== currentTenantId) {
+            if (unsubscribeTenant) {
+              unsubscribeTenant();
+              unsubscribeTenant = null;
+            }
+            if (unsubscribeStaffSelf) {
+              unsubscribeStaffSelf();
+              unsubscribeStaffSelf = null;
+            }
+            currentTenantId = linkData.tenantId;
+
+            const staffPath = `tenants/${linkData.tenantId}/staff/${firebaseUser.uid}`;
+            unsubscribeStaffSelf = onSnapshot(
+              doc(db, 'tenants', linkData.tenantId, 'staff', firebaseUser.uid),
+              (staffSnap) => {
+                if (!active) return;
+                if (staffSnap.exists()) {
+                  const sData = staffSnap.data() as StaffMemberRecord;
+                  setStaffProfile(sData);
+                  if (linkData.role === 'staff' && sData.active === false) {
+                    setFirestoreError(
+                      'আপনার স্টাফ অ্যাকাউন্টটি ব্যবসার মালিক নিষ্ক্রিয় করেছেন। পুনরায় প্রবেশ করতে মালিকের সাথে যোগাযোগ করুন।',
+                    );
+                  }
+                } else {
+                  setStaffProfile(null);
+                  if (
+                    linkData.role === 'owner' &&
+                    ownerStaffEnsuredForTenantId !== linkData.tenantId
+                  ) {
+                    ownerStaffEnsuredForTenantId = linkData.tenantId;
+                    void ensureOwnerStaffRecord(
+                      db,
+                      linkData.tenantId,
+                      firebaseUser.uid,
+                      linkData.name || 'মালিক',
+                      linkData.email || firebaseUser.email || '',
+                    ).catch((err) =>
+                      console.warn('Could not initialize owner extension 100 record:', err),
+                    );
+                  }
+                }
+              },
+              (err) => {
+                console.warn(`Staff self listener warning on ${staffPath}:`, err);
+              },
+            );
+
+            const tenantPath = `tenants/${linkData.tenantId}`;
+            unsubscribeTenant = onSnapshot(
+              doc(db, 'tenants', linkData.tenantId),
+              (tenantSnap) => {
+                if (!active) return;
+                setFirestoreError(null);
+                if (tenantSnap.exists()) {
+                  const raw = tenantSnap.data() as TenantRecord;
+                  const data: TenantRecord = {
+                    ...raw,
+                    tenantId: raw.tenantId || tenantSnap.id,
+                  };
+                  setTenant(data);
+
+                  // Create setup booleans default false ONLY if missing; never overwrite true back to false
+                  if (
+                    setupCheckedForTenantId !== data.tenantId &&
+                    data.ownerUid === firebaseUser.uid
+                  ) {
+                    setupCheckedForTenantId = data.tenantId;
+                    const missingUpdates: Record<string, boolean> = {};
+                    if (typeof data.setup?.websiteConnected !== 'boolean') {
+                      missingUpdates['setup.websiteConnected'] = false;
+                    }
+                    if (typeof data.setup?.knowledgeAdded !== 'boolean') {
+                      missingUpdates['setup.knowledgeAdded'] = false;
+                    }
+                    if (typeof data.setup?.numberConfigured !== 'boolean') {
+                      missingUpdates['setup.numberConfigured'] = false;
+                    }
+                    if (Object.keys(missingUpdates).length > 0) {
+                      void updateDoc(doc(db, 'tenants', data.tenantId), missingUpdates).catch(
+                        (err) => console.warn('Could not backfill missing setup flags:', err),
+                      );
+                    }
+                  }
+
+                  // Idempotent one-time trial credit for existing 0-minute tenants with no billing orders
+                  if (
+                    trialBackfillCheckedForTenantId !== data.tenantId &&
+                    data.ownerUid === firebaseUser.uid &&
+                    data.trialGranted !== true &&
+                    Math.max(0, Number(data.minutesBalance) || 0) === 0
+                  ) {
+                    trialBackfillCheckedForTenantId = data.tenantId;
+                    void (async () => {
+                      try {
+                        const ordersSnap = await getDocs(
+                          query(collection(db, 'tenants', data.tenantId, 'billingOrders'), limit(1)),
+                        );
+                        if (!ordersSnap.empty) return;
+                        const trialMins = await resolveConfiguredTrialMinutes();
+                        if (trialMins <= 0) return;
+
+                        const tRef = doc(db, 'tenants', data.tenantId);
+                        await runTransaction(db, async (tx) => {
+                          const latestSnap = await tx.get(tRef);
+                          if (!latestSnap.exists()) return;
+                          const latest = latestSnap.data() as TenantRecord;
+                          if (latest.trialGranted === true) return;
+                          if (Math.max(0, Number(latest.minutesBalance) || 0) > 0) return;
+                          tx.update(tRef, {
+                            minutesBalance: trialMins,
+                            trialGranted: true,
+                            trialGrantedAt: serverTimestamp(),
+                            trialMinutesCredited: trialMins,
+                            plan: latest.plan || 'trial',
+                          });
+                        });
+                      } catch (err) {
+                        console.warn('Trial minute idempotent backfill skipped:', err);
+                      }
+                    })();
+                  }
+                } else {
+                  setTenant(null);
+                }
+                setProfileLoading(false);
+                setAuthReady(true);
+              },
+              (error) => {
+                handleSnapshotFailure(error, tenantPath);
+              },
+            );
+          } else if (!linkData.tenantId) {
+            setTenant(null);
+            setStaffProfile(null);
+            setProfileLoading(false);
+            setAuthReady(true);
+          }
+        },
+        (error) => {
+          handleSnapshotFailure(error, userDocPath);
+        },
+      );
     };
 
     const unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
@@ -448,176 +672,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       try {
         void ensureSiteSettingsExists();
-
-        const userDocPath = `users/${firebaseUser.uid}`;
-        unsubscribeUserDoc = onSnapshot(
-          doc(db, 'users', firebaseUser.uid),
-          (userSnap) => {
-            if (!active) return;
-            setFirestoreError(null);
-            if (!userSnap.exists()) {
-              setUserLink(null);
-              if (unsubscribeTenant) {
-                unsubscribeTenant();
-                unsubscribeTenant = null;
-                currentTenantId = null;
-              }
-              if (unsubscribeStaffSelf) {
-                unsubscribeStaffSelf();
-                unsubscribeStaffSelf = null;
-              }
-              setTenant(null);
-              setStaffProfile(null);
-              setProfileLoading(false);
-              setAuthReady(true);
-              return;
-            }
-
-            const linkData = userSnap.data() as UserLinkRecord;
-            setUserLink(linkData);
-
-            if (linkData.tenantId && linkData.tenantId !== currentTenantId) {
-              if (unsubscribeTenant) {
-                unsubscribeTenant();
-                unsubscribeTenant = null;
-              }
-              if (unsubscribeStaffSelf) {
-                unsubscribeStaffSelf();
-                unsubscribeStaffSelf = null;
-              }
-              currentTenantId = linkData.tenantId;
-
-              const staffPath = `tenants/${linkData.tenantId}/staff/${firebaseUser.uid}`;
-              unsubscribeStaffSelf = onSnapshot(
-                doc(db, 'tenants', linkData.tenantId, 'staff', firebaseUser.uid),
-                (staffSnap) => {
-                  if (!active) return;
-                  if (staffSnap.exists()) {
-                    const sData = staffSnap.data() as StaffMemberRecord;
-                    setStaffProfile(sData);
-                    if (linkData.role === 'staff' && sData.active === false) {
-                      setFirestoreError(
-                        'আপনার স্টাফ অ্যাকাউন্টটি ব্যবসার মালিক নিষ্ক্রিয় করেছেন। পুনরায় প্রবেশ করতে মালিকের সাথে যোগাযোগ করুন।',
-                      );
-                    }
-                  } else {
-                    setStaffProfile(null);
-                    if (
-                      linkData.role === 'owner' &&
-                      ownerStaffEnsuredForTenantId !== linkData.tenantId
-                    ) {
-                      ownerStaffEnsuredForTenantId = linkData.tenantId;
-                      void ensureOwnerStaffRecord(
-                        db,
-                        linkData.tenantId,
-                        firebaseUser.uid,
-                        linkData.name || 'মালিক',
-                        linkData.email || firebaseUser.email || '',
-                      ).catch((err) =>
-                        console.warn('Could not initialize owner extension 100 record:', err),
-                      );
-                    }
-                  }
-                },
-                (err) => {
-                  console.warn(`Staff self listener warning on ${staffPath}:`, err);
-                },
-              );
-
-              const tenantPath = `tenants/${linkData.tenantId}`;
-              unsubscribeTenant = onSnapshot(
-                doc(db, 'tenants', linkData.tenantId),
-                (tenantSnap) => {
-                  if (!active) return;
-                  if (tenantSnap.exists()) {
-                    const raw = tenantSnap.data() as TenantRecord;
-                    const data: TenantRecord = {
-                      ...raw,
-                      tenantId: raw.tenantId || tenantSnap.id,
-                    };
-                    setTenant(data);
-
-                    // Create setup booleans default false ONLY if missing; never overwrite true back to false
-                    if (
-                      setupCheckedForTenantId !== data.tenantId &&
-                      data.ownerUid === firebaseUser.uid
-                    ) {
-                      setupCheckedForTenantId = data.tenantId;
-                      const missingUpdates: Record<string, boolean> = {};
-                      if (typeof data.setup?.websiteConnected !== 'boolean') {
-                        missingUpdates['setup.websiteConnected'] = false;
-                      }
-                      if (typeof data.setup?.knowledgeAdded !== 'boolean') {
-                        missingUpdates['setup.knowledgeAdded'] = false;
-                      }
-                      if (typeof data.setup?.numberConfigured !== 'boolean') {
-                        missingUpdates['setup.numberConfigured'] = false;
-                      }
-                      if (Object.keys(missingUpdates).length > 0) {
-                        void updateDoc(doc(db, 'tenants', data.tenantId), missingUpdates).catch(
-                          (err) => console.warn('Could not backfill missing setup flags:', err),
-                        );
-                      }
-                    }
-
-                    // Idempotent one-time trial credit for existing 0-minute tenants with no billing orders
-                    if (
-                      trialBackfillCheckedForTenantId !== data.tenantId &&
-                      data.ownerUid === firebaseUser.uid &&
-                      data.trialGranted !== true &&
-                      Math.max(0, Number(data.minutesBalance) || 0) === 0
-                    ) {
-                      trialBackfillCheckedForTenantId = data.tenantId;
-                      void (async () => {
-                        try {
-                          const ordersSnap = await getDocs(
-                            query(collection(db, 'tenants', data.tenantId, 'billingOrders'), limit(1)),
-                          );
-                          if (!ordersSnap.empty) return;
-                          const trialMins = await resolveConfiguredTrialMinutes();
-                          if (trialMins <= 0) return;
-
-                          const tRef = doc(db, 'tenants', data.tenantId);
-                          await runTransaction(db, async (tx) => {
-                            const latestSnap = await tx.get(tRef);
-                            if (!latestSnap.exists()) return;
-                            const latest = latestSnap.data() as TenantRecord;
-                            if (latest.trialGranted === true) return;
-                            if (Math.max(0, Number(latest.minutesBalance) || 0) > 0) return;
-                            tx.update(tRef, {
-                              minutesBalance: trialMins,
-                              trialGranted: true,
-                              trialGrantedAt: serverTimestamp(),
-                              trialMinutesCredited: trialMins,
-                              plan: latest.plan || 'trial',
-                            });
-                          });
-                        } catch (err) {
-                          console.warn('Trial minute idempotent backfill skipped:', err);
-                        }
-                      })();
-                    }
-                  } else {
-                    setTenant(null);
-                  }
-                  setProfileLoading(false);
-                  setAuthReady(true);
-                },
-                (error) => {
-                  reportListenerError(error, tenantPath);
-                },
-              );
-            } else if (!linkData.tenantId) {
-              setTenant(null);
-              setStaffProfile(null);
-              setProfileLoading(false);
-              setAuthReady(true);
-            }
-          },
-          (error) => {
-            reportListenerError(error, userDocPath);
-          },
-        );
+        attachProfileListeners(firebaseUser, 0);
       } catch (err) {
         console.warn('Merchant auth profile load error:', err);
         if (active) {

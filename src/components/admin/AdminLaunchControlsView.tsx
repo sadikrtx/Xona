@@ -39,6 +39,7 @@ import {
   DEMO_WIDGET_KEY,
   logAdminAudit,
   seedAndEnablePublicDemoTx,
+  translateDemoSeedErrorBn,
 } from '../../lib/adminOpsUtils';
 import { formatBnNumber } from '../../lib/billingUtils';
 import { adminDb as db } from '../../lib/firebase';
@@ -68,17 +69,30 @@ export function AdminLaunchControlsView({
   tenants,
   onNavigateTab,
 }: AdminLaunchControlsViewProps) {
-  const { adminUser, adminTotpEnabled } = useAuth();
+  const { adminUser, adminTotpEnabled, adminTotpConfigLoading } = useAuth();
   const {
     siteName,
     workerUrl,
     activePlans,
+    plansLoaded,
     launchSettings,
+    launchLoaded,
+    settingsLoaded,
     demoUsage,
+    demoUsageLoaded,
     lastBackupAt,
     platformSecurity,
+    platformSecurityLoaded,
     updateLaunchSection,
   } = useSiteSettings();
+
+  const checklistReady =
+    settingsLoaded &&
+    launchLoaded &&
+    plansLoaded &&
+    demoUsageLoaded &&
+    platformSecurityLoaded &&
+    !adminTotpConfigLoading;
 
   const [draft, setDraft] = useState<LaunchSettings>(launchSettings);
   const [originsText, setOriginsText] = useState<string>(
@@ -195,10 +209,7 @@ export function AdminLaunchControlsView({
       setSectionFeedback({
         section: 'demo_seed',
         type: 'err',
-        text:
-          err instanceof Error
-            ? `ডেমো চালু করা যায়নি: ${err.message}`
-            : 'পাবলিক ডেমো চালু করা যায়নি। Firestore rules প্রকাশিত আছে কি না যাচাই করুন।',
+        text: translateDemoSeedErrorBn('পাবলিক ডেমো চালু', err),
       });
     } finally {
       setSeedingDemo(false);
@@ -243,7 +254,10 @@ export function AdminLaunchControlsView({
       setSectionFeedback({
         section: 'demo_hero',
         type: 'err',
-        text: err instanceof Error ? err.message : 'ডেমো স্ট্যাটাস পরিবর্তন করা যায়নি।',
+        text: translateDemoSeedErrorBn(
+          nextEnabled ? 'পাবলিক ডেমো চালু' : 'পাবলিক ডেমো বন্ধ',
+          err,
+        ),
       });
     } finally {
       setSavingSection(null);
@@ -254,18 +268,14 @@ export function AdminLaunchControlsView({
     setResettingTodayCap(true);
     setSectionFeedback(null);
     try {
-      await setDoc(
-        doc(db, 'settings', 'demoUsage'),
-        {
-          totalCalls: Math.max(0, Number(demoUsage?.totalCalls || 0)),
-          totalMinutesUsed: Math.max(0, Number(demoUsage?.totalMinutesUsed || 0)),
-          todayCalls: 0,
-          todayMinutesUsed: 0,
-          todayDateKey: getDhakaDateKey(),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true },
-      );
+      await setDoc(doc(db, 'settings', 'demoUsage'), {
+        totalCalls: Math.max(0, Number(demoUsage?.totalCalls || 0)),
+        totalMinutesUsed: Math.max(0, Number(demoUsage?.totalMinutesUsed || 0)),
+        todayCalls: 0,
+        todayMinutesUsed: 0,
+        todayDateKey: getDhakaDateKey(),
+        updatedAt: serverTimestamp(),
+      });
       void logAdminAudit(db, {
         action: 'reset_demo_daily_quota',
         category: 'demo',
@@ -285,7 +295,7 @@ export function AdminLaunchControlsView({
       setSectionFeedback({
         section: 'demo_seed',
         type: 'err',
-        text: err instanceof Error ? err.message : 'কোটা রিসেট করা যায়নি।',
+        text: translateDemoSeedErrorBn('দৈনিক কোটা রিসেট', err),
       });
     } finally {
       setResettingTodayCap(false);
@@ -376,7 +386,7 @@ export function AdminLaunchControlsView({
       setSectionFeedback({
         section,
         type: 'err',
-        text: err instanceof Error ? err.message : 'সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।',
+        text: translateDemoSeedErrorBn('সেকশন সংরক্ষণ', err),
       });
     } finally {
       setSavingSection(null);
@@ -661,50 +671,69 @@ export function AdminLaunchControlsView({
                 প্ল্যাটফর্ম লঞ্চ চেকলিস্ট (একক উৎস)
               </h2>
               <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-                প্রস্তুতি: {formatBnNumber(readinessChecks.done)}/{formatBnNumber(readinessChecks.total)} সম্পন্ন
+                {checklistReady
+                  ? `প্রস্তুতি: ${formatBnNumber(readinessChecks.done)}/${formatBnNumber(readinessChecks.total)} সম্পন্ন`
+                  : 'লঞ্চ চেকলিস্ট যাচাই হচ্ছে...'}
               </p>
             </div>
           </div>
-          <span
-            className={`text-xs font-semibold ${
-              readinessChecks.done === readinessChecks.total
-                ? 'text-[#2FBF71]'
-                : 'text-[#E9A426]'
-            }`}
-          >
-            {readinessChecks.done === readinessChecks.total
-              ? 'সম্পূর্ণ প্রস্তুত'
-              : 'কয়েকটি ধাপ বাকি'}
-          </span>
+          {checklistReady ? (
+            <span
+              className={`text-xs font-semibold ${
+                readinessChecks.done === readinessChecks.total
+                  ? 'text-[#2FBF71]'
+                  : 'text-[#E9A426]'
+              }`}
+            >
+              {readinessChecks.done === readinessChecks.total
+                ? 'সম্পূর্ণ প্রস্তুত'
+                : 'কয়েকটি ধাপ বাকি'}
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <span>যাচাই হচ্ছে</span>
+            </span>
+          )}
         </div>
 
         <div className="mt-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          {readinessChecks.items.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onNavigateTab?.(item.actionTab)}
-              className={`text-left rounded-2xl border px-3.5 py-3 flex items-start gap-2.5 transition-colors cursor-pointer ${
-                item.ok
-                  ? 'border-[#2FBF71]/30 bg-[#2FBF71]/8'
-                  : 'border-[#E9A426]/35 bg-[#E9A426]/8 hover:border-[#E9A426]'
-              }`}
-            >
-              {item.ok ? (
-                <CheckCircle2 className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" strokeWidth={2} />
-              ) : (
-                <AlertTriangle className="h-4 w-4 text-[#E9A426] shrink-0 mt-0.5" strokeWidth={2} />
-              )}
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                  {item.label}
-                </p>
-                <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] truncate mt-0.5">
-                  {item.hint}
-                </p>
-              </div>
-            </button>
-          ))}
+          {!checklistReady
+            ? Array.from({ length: 6 }).map((_, idx) => (
+                <div
+                  key={`checklist-skeleton-${idx}`}
+                  className="rounded-2xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#0E6B5C]/5 dark:bg-[#FAF6F0]/5 px-3.5 py-3.5 animate-pulse space-y-2"
+                >
+                  <div className="h-3.5 w-3/4 rounded bg-[#0E6B5C]/15 dark:bg-[#FAF6F0]/12" />
+                  <div className="h-2.5 w-1/2 rounded bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8" />
+                </div>
+              ))
+            : readinessChecks.items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onNavigateTab?.(item.actionTab)}
+                  className={`text-left rounded-2xl border px-3.5 py-3 flex items-start gap-2.5 transition-colors cursor-pointer ${
+                    item.ok
+                      ? 'border-[#2FBF71]/30 bg-[#2FBF71]/8'
+                      : 'border-[#E9A426]/35 bg-[#E9A426]/8 hover:border-[#E9A426]'
+                  }`}
+                >
+                  {item.ok ? (
+                    <CheckCircle2 className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" strokeWidth={2} />
+                  ) : (
+                    <AlertTriangle className="h-4 w-4 text-[#E9A426] shrink-0 mt-0.5" strokeWidth={2} />
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                      {item.label}
+                    </p>
+                    <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] truncate mt-0.5">
+                      {item.hint}
+                    </p>
+                  </div>
+                </button>
+              ))}
         </div>
       </section>
 

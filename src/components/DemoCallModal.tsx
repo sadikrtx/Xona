@@ -11,7 +11,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { doc, getDoc, runTransaction, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
 import { DEMO_TENANT_ID } from '../lib/adminOpsUtils';
 import { formatBnNumber } from '../lib/billingUtils';
@@ -19,6 +19,12 @@ import {
   buildDemoSalesGreetingInstruction,
   getSellableDemoPlans,
 } from '../lib/demoSalesUtils';
+import {
+  DEMO_LAST_SESSION_STORAGE_KEY,
+  readVisitorDailyDemoCallCount,
+  recordDemoSessionConnected,
+  recordDemoSessionEnded,
+} from '../lib/demoUsageUtils';
 import { db } from '../lib/firebase';
 import { evaluatePublicDemoAvailability, getDhakaDateKey } from '../lib/launchDefaults';
 import { resolveEffectiveDurationCapSeconds } from '../lib/securityUtils';
@@ -32,60 +38,7 @@ interface DemoCallModalProps {
 }
 
 const VALID_KEY_PATTERN = /^[a-zA-Z0-9_-]{5,128}$/;
-const VISITOR_ID_STORAGE_KEY = 'xona_demo_visitor_id';
-const VISITOR_DAILY_CALLS_KEY = 'xona_demo_daily_calls_v1';
-export const DEMO_LAST_SESSION_STORAGE_KEY = 'xona_demo_last_session_id';
-
-function getOrCreateVisitorId(): string {
-  try {
-    const existing = window.localStorage.getItem(VISITOR_ID_STORAGE_KEY);
-    if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) {
-      return existing;
-    }
-    const randomPart =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID().replace(/-/g, '')
-        : `${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
-    const nextId = `v_${randomPart.slice(0, 32)}`;
-    window.localStorage.setItem(VISITOR_ID_STORAGE_KEY, nextId);
-    return nextId;
-  } catch {
-    return `v_${Date.now()}`;
-  }
-}
-
-function readVisitorDailyCallCount(todayKey: string): number {
-  try {
-    const raw = window.localStorage.getItem(VISITOR_DAILY_CALLS_KEY);
-    if (!raw) return 0;
-    const parsed = JSON.parse(raw) as { dateKey?: string; count?: number };
-    if (parsed.dateKey !== todayKey) return 0;
-    return Math.max(0, Math.floor(Number(parsed.count || 0)));
-  } catch {
-    return 0;
-  }
-}
-
-function incrementVisitorDailyCallCount(todayKey: string): number {
-  const next = readVisitorDailyCallCount(todayKey) + 1;
-  try {
-    window.localStorage.setItem(
-      VISITOR_DAILY_CALLS_KEY,
-      JSON.stringify({ dateKey: todayKey, count: next }),
-    );
-  } catch {
-    // Ignore storage restriction
-  }
-  return next;
-}
-
-function createDemoSessionId(): string {
-  const rand =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID().replace(/-/g, '').slice(0, 14)
-      : Math.random().toString(36).slice(2, 12);
-  return `demo_${Date.now()}_${rand}`;
-}
+export { DEMO_LAST_SESSION_STORAGE_KEY };
 
 export function DemoCallModal({ open, onClose }: DemoCallModalProps) {
   const {
@@ -140,7 +93,7 @@ export function DemoCallModal({ open, onClose }: DemoCallModalProps) {
       activeDemoSessionIdRef.current = null;
       return;
     }
-    setVisitorCallsToday(readVisitorDailyCallCount(todayKey));
+    setVisitorCallsToday(readVisitorDailyDemoCallCount(todayKey));
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -219,112 +172,40 @@ export function DemoCallModal({ open, onClose }: DemoCallModalProps) {
 
   const handleDemoCallConnected = useCallback(async () => {
     if (!widgetConfig) return;
-    const visitorId = getOrCreateVisitorId();
-    const sessionId = createDemoSessionId();
-    const origin = typeof window !== 'undefined' ? window.location.origin.slice(0, 200) : '';
     const resolvedDemoTenantId =
       widgetConfig.tenantId?.trim() || launchSettings.demoTenantId?.trim() || DEMO_TENANT_ID;
-
-    activeDemoSessionIdRef.current = sessionId;
     usageRecordedForSessionRef.current = null;
-
-    try {
-      window.localStorage.setItem(DEMO_LAST_SESSION_STORAGE_KEY, sessionId);
-    } catch {
-      // Ignore storage error
-    }
-
-    // Only count daily demo quota once the call actually connects
-    const nextCount = incrementVisitorDailyCallCount(todayKey);
-    setVisitorCallsToday(nextCount);
-
-    // Record anonymous connected demo session (zero PII)
-    try {
-      await setDoc(doc(db, 'demoSessions', sessionId), {
-        sessionId,
-        visitorId,
-        widgetKey: widgetConfig.widgetKey,
-        tenantId: resolvedDemoTenantId,
-        origin,
-        status: 'started',
-        durationSeconds: 0,
-        minutesUsed: 0,
-        endedByCap: false,
-        privacyAccepted: true,
-        dateKey: todayKey,
-        convertedToSignup: false,
-        createdAt: serverTimestamp(),
-      });
-    } catch (err) {
-      console.warn('Demo session start log skipped:', err);
-    }
+    const { sessionId, nextVisitorCallCount } = await recordDemoSessionConnected(db, {
+      widgetKey: widgetConfig.widgetKey,
+      tenantId: resolvedDemoTenantId,
+      todayKey,
+    });
+    activeDemoSessionIdRef.current = sessionId;
+    setVisitorCallsToday(nextVisitorCallCount);
   }, [widgetConfig, launchSettings.demoTenantId, todayKey]);
 
   const handleDemoCallEnded = useCallback(
     async (summary: { durationSeconds: number }) => {
-      const safeSecs = Math.max(0, Math.min(capMinutes * 60 + 30, Math.round(summary.durationSeconds || 0)));
-      const minutesUsed = Math.min(3, Math.max(0.1, Number((safeSecs / 60).toFixed(2))));
+      const sessionId = activeDemoSessionIdRef.current;
+      const shouldRecordUsage = Boolean(sessionId && usageRecordedForSessionRef.current !== sessionId);
+      if (shouldRecordUsage && sessionId) {
+        usageRecordedForSessionRef.current = sessionId;
+      }
+
+      const safeSecs = Math.max(
+        0,
+        Math.min(capMinutes * 60 + 30, Math.round(summary.durationSeconds || 0)),
+      );
       const endedByCap = safeSecs >= capMinutes * 60 - 2;
       setCallFinishedBanner({ durationSeconds: safeSecs, endedByCap });
 
-      const sessionId = activeDemoSessionIdRef.current;
-      if (!sessionId || usageRecordedForSessionRef.current === sessionId) return;
-      usageRecordedForSessionRef.current = sessionId;
-
-      try {
-        await setDoc(
-          doc(db, 'demoSessions', sessionId),
-          {
-            status: endedByCap ? 'capped' : 'completed',
-            durationSeconds: safeSecs,
-            minutesUsed,
-            endedByCap,
-            endedAt: serverTimestamp(),
-          },
-          { merge: true },
-        );
-      } catch (err) {
-        console.warn('Demo session completion update skipped:', err);
-      }
-
-      try {
-        const usageRef = doc(db, 'settings', 'demoUsage');
-        await runTransaction(db, async (tx) => {
-          const snap = await tx.get(usageRef);
-          if (!snap.exists()) {
-            tx.set(usageRef, {
-              totalCalls: 1,
-              totalMinutesUsed: minutesUsed,
-              todayCalls: 1,
-              todayMinutesUsed: minutesUsed,
-              todayDateKey: todayKey,
-              updatedAt: serverTimestamp(),
-            });
-            return;
-          }
-          const prev = snap.data();
-          const sameDay = prev.todayDateKey === todayKey;
-          const nextTotalCalls = Math.max(0, Number(prev.totalCalls || 0)) + 1;
-          const nextTotalMinutes = Number(
-            (Math.max(0, Number(prev.totalMinutesUsed || 0)) + minutesUsed).toFixed(2),
-          );
-          const nextTodayCalls = sameDay ? Math.max(0, Number(prev.todayCalls || 0)) + 1 : 1;
-          const nextTodayMinutes = sameDay
-            ? Number((Math.max(0, Number(prev.todayMinutesUsed || 0)) + minutesUsed).toFixed(2))
-            : minutesUsed;
-
-          tx.update(usageRef, {
-            totalCalls: nextTotalCalls,
-            totalMinutesUsed: nextTotalMinutes,
-            todayCalls: nextTodayCalls,
-            todayMinutesUsed: nextTodayMinutes,
-            todayDateKey: todayKey,
-            updatedAt: serverTimestamp(),
-          });
-        });
-      } catch (err) {
-        console.warn('Demo usage counter update skipped:', err);
-      }
+      if (!shouldRecordUsage || !sessionId) return;
+      await recordDemoSessionEnded(db, {
+        sessionId,
+        durationSeconds: safeSecs,
+        capMinutes,
+        todayKey,
+      });
     },
     [capMinutes, todayKey],
   );
@@ -343,10 +224,9 @@ export function DemoCallModal({ open, onClose }: DemoCallModalProps) {
 
   const canRunRealDemo = Boolean(
     settingsLoaded &&
-      demoAvailability.available &&
       VALID_KEY_PATTERN.test(demoWidgetKey) &&
       widgetConfig &&
-      !visitorQuotaExceeded,
+      (consentConfirmed || (demoAvailability.available && !visitorQuotaExceeded)),
   );
 
   const remainingVisitorCalls = Math.max(0, maxCallsPerVisitor - visitorCallsToday);

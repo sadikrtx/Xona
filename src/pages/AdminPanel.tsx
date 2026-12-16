@@ -357,6 +357,33 @@ export function AdminPanel() {
 
     void (async () => {
       try {
+        // 0. Normalize settings/superAdmins emails to lowercase so Firestore rules match reliably
+        try {
+          const superAdminsRef = doc(db, 'settings', 'superAdmins');
+          const superAdminsSnap = await getDoc(superAdminsRef);
+          if (superAdminsSnap.exists()) {
+            const rawEmails = superAdminsSnap.data()?.emails;
+            if (Array.isArray(rawEmails)) {
+              const normalizedEmails = Array.from(
+                new Set(
+                  rawEmails
+                    .filter((e): e is string => typeof e === 'string')
+                    .map((e) => e.trim().toLowerCase())
+                    .filter((e) => e.length >= 3 && e.length <= 254),
+                ),
+              ).slice(0, 50);
+              const needsNormalize =
+                normalizedEmails.length !== rawEmails.length ||
+                rawEmails.some((e, i) => typeof e !== 'string' || e !== normalizedEmails[i]);
+              if (needsNormalize && normalizedEmails.length > 0) {
+                await updateDoc(superAdminsRef, { emails: normalizedEmails });
+              }
+            }
+          }
+        } catch {
+          // Best-effort normalization only
+        }
+
         // 1. Ensure settings/site exists with env-safe defaults (TEST never defaults to prod Worker URL)
         const siteRef = doc(db, 'settings', 'site');
         const siteSnap = await getDoc(siteRef);

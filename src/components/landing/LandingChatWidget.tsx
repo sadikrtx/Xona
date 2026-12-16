@@ -41,6 +41,11 @@ import {
   syncDemoOrderTranscript,
   type DemoPaymentWalletOption,
 } from '../../lib/demoSalesUtils';
+import {
+  readVisitorDailyDemoCallCount,
+  recordDemoSessionConnected,
+  recordDemoSessionEnded,
+} from '../../lib/demoUsageUtils';
 import { db } from '../../lib/firebase';
 import {
   buildSharedChatToCallGreetingInstruction,
@@ -124,6 +129,12 @@ export function LandingChatWidget() {
   const chatSessionIdRef = useRef<string>(createChatSessionId());
   const visitorIdRef = useRef<string>(getLandingVisitorId());
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const activeChatDemoSessionIdRef = useRef<string | null>(null);
+  const usageRecordedForChatCallRef = useRef<string | null>(null);
+  const [visitorCallsToday, setVisitorCallsToday] = useState<number>(() =>
+    readVisitorDailyDemoCallCount(getDhakaDateKey()),
+  );
+  const [callSessionPermitted, setCallSessionPermitted] = useState(false);
 
   // Chat messages & input
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
@@ -240,6 +251,10 @@ export function LandingChatWidget() {
   const demoTenantId = launchSettings.demoTenantId?.trim() || DEMO_TENANT_ID;
   const demoWidgetKey = launchSettings.demoWidgetKey?.trim() || '';
   const demoCapMinutes = Math.max(1, Math.min(15, launchSettings.demoCapMinutes || 2));
+  const maxCallsPerVisitor = Math.max(
+    1,
+    Math.min(20, launchSettings.demoMaxCallsPerVisitorPerDay || 3),
+  );
   const todayKey = useMemo(() => getDhakaDateKey(), [open]);
   const demoAvailability = useMemo(
     () =>
@@ -251,9 +266,30 @@ export function LandingChatWidget() {
       }),
     [launchSettings, workerUrl, demoUsage, todayKey],
   );
+  const visitorQuotaExceeded = visitorCallsToday >= maxCallsPerVisitor;
   const canStartVoiceCall = Boolean(
-    demoAvailability.available && demoWidgetKey && workerUrl.trim(),
+    demoAvailability.available && demoWidgetKey && workerUrl.trim() && !visitorQuotaExceeded,
   );
+
+  useEffect(() => {
+    if (!open) return;
+    setVisitorCallsToday(readVisitorDailyDemoCallCount(todayKey));
+  }, [open, todayKey]);
+
+  const handleOpenVoiceCall = useCallback(() => {
+    const freshCount = readVisitorDailyDemoCallCount(todayKey);
+    setVisitorCallsToday(freshCount);
+    const allowed = Boolean(
+      demoAvailability.available &&
+        demoWidgetKey &&
+        workerUrl.trim() &&
+        freshCount < maxCallsPerVisitor,
+    );
+    setCallSessionPermitted(allowed);
+    activeChatDemoSessionIdRef.current = null;
+    usageRecordedForChatCallRef.current = null;
+    setViewMode('call');
+  }, [demoAvailability.available, demoWidgetKey, maxCallsPerVisitor, todayKey, workerUrl]);
 
   const buildChatTranscriptText = useCallback(
     () =>
@@ -634,6 +670,7 @@ export function LandingChatWidget() {
                     <button
                       type="button"
                       onClick={() => {
+                        setCallSessionPermitted(false);
                         setViewMode('chat');
                       }}
                       aria-label="চ্যাটে ফিরে যান"
@@ -670,12 +707,12 @@ export function LandingChatWidget() {
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {/* HEADER CALL BUTTON: starts AI voice call directly (disabled with শীঘ্রই when demo not ready) */}
+                  {/* HEADER CALL BUTTON: starts AI voice call directly (disabled when demo not ready or visitor cap reached) */}
                   {viewMode !== 'call' &&
                     (canStartVoiceCall ? (
                       <button
                         type="button"
-                        onClick={() => setViewMode('call')}
+                        onClick={handleOpenVoiceCall}
                         aria-label="সরাসরি AI ভয়েস কল শুরু করুন"
                         className="inline-flex items-center gap-1.5 rounded-xl bg-[#E9A426] text-[#06231E] px-3 py-2 text-xs font-extrabold shadow-sm hover:brightness-105 transition-all cursor-pointer"
                       >
@@ -687,11 +724,19 @@ export function LandingChatWidget() {
                         type="button"
                         disabled
                         aria-disabled="true"
-                        title={demoAvailability.helperTextBn}
+                        title={
+                          demoAvailability.available && visitorQuotaExceeded
+                            ? `আজকের আপনার সর্বোচ্চ ${formatBnNumber(maxCallsPerVisitor)}টি ডেমো কলের সীমা পূর্ণ হয়েছে`
+                            : demoAvailability.helperTextBn
+                        }
                         className="inline-flex items-center gap-1 rounded-xl border border-[#FAF6F0]/18 bg-[#FAF6F0]/8 text-[#B9CFC9] px-2.5 py-2 text-[11px] font-bold opacity-65 cursor-not-allowed"
                       >
                         <PhoneCall className="h-3.5 w-3.5" strokeWidth={2} />
-                        <span>কল (শীঘ্রই)</span>
+                        <span>
+                          {demoAvailability.available && visitorQuotaExceeded
+                            ? 'কল (সীমা পূর্ণ)'
+                            : 'কল (শীঘ্রই)'}
+                        </span>
                       </button>
                     ))}
 
@@ -776,7 +821,7 @@ export function LandingChatWidget() {
                           {msg.showDemoCallCta && canStartVoiceCall && (
                             <button
                               type="button"
-                              onClick={() => setViewMode('call')}
+                              onClick={handleOpenVoiceCall}
                               className="inline-flex items-center gap-1 rounded-lg border border-[#0E6B5C]/35 dark:border-[#E9A426]/40 px-2.5 py-1 text-[11px] font-bold text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/10 cursor-pointer"
                             >
                               <Phone className="h-3 w-3" />
@@ -1061,20 +1106,33 @@ export function LandingChatWidget() {
                   </span>
                 </div>
 
-                {!demoAvailability.available || !demoWidgetKey || !workerUrl.trim() ? (
+                {!callSessionPermitted &&
+                (!demoAvailability.available ||
+                  !demoWidgetKey ||
+                  !workerUrl.trim() ||
+                  visitorQuotaExceeded) ? (
                   <div className="flex-1 flex flex-col items-center justify-center text-center p-6 space-y-3">
                     <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#E9A426]/16 border border-[#E9A426]/35 text-[#E9A426]">
                       <Phone className="h-5 w-5" />
                     </div>
-                    <h3 className="text-sm font-bold">লাইভ ডেমো কল এই মুহূর্তে বিরতিতে আছে</h3>
+                    <h3 className="text-sm font-bold">
+                      {demoAvailability.available && visitorQuotaExceeded
+                        ? 'আজকের আপনার ডেমো কল সীমা পূর্ণ হয়েছে'
+                        : 'লাইভ ডেমো কল এই মুহূর্তে বিরতিতে আছে'}
+                    </h3>
                     <p className="text-xs text-[#B9CFC9] leading-relaxed max-w-xs">
-                      {demoAvailability.helperTextBn ||
-                        'অনুগ্রহ করে চ্যাটে আপনার প্রশ্ন লিখুন — AI আপনাকে সাহায্য করবে।'}
+                      {demoAvailability.available && visitorQuotaExceeded
+                        ? `প্রতিদিন একজন ভিজিটর সর্বোচ্চ ${formatBnNumber(maxCallsPerVisitor)}টি পাবলিক ডেমো কল করতে পারেন। অনুগ্রহ করে চ্যাটে প্রশ্ন করুন বা ফ্রি অ্যাকাউন্ট খুলুন।`
+                        : demoAvailability.helperTextBn ||
+                          'অনুগ্রহ করে চ্যাটে আপনার প্রশ্ন লিখুন — AI আপনাকে সাহায্য করবে।'}
                     </p>
                     <div className="flex flex-wrap justify-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setViewMode('chat')}
+                        onClick={() => {
+                          setCallSessionPermitted(false);
+                          setViewMode('chat');
+                        }}
                         className="rounded-xl bg-[#E9A426] text-[#06231E] px-4 py-2 text-xs font-bold cursor-pointer"
                       >
                         চ্যাটে ফিরে যান
@@ -1098,7 +1156,32 @@ export function LandingChatWidget() {
                       maxCapSeconds={demoCapMinutes * 60}
                       callerName={buyerName || staffName || undefined}
                       callerPhone={buyerPhone || staffPhone || undefined}
+                      onCallConnected={() => {
+                        usageRecordedForChatCallRef.current = null;
+                        void recordDemoSessionConnected(db, {
+                          widgetKey: demoWidgetKey,
+                          tenantId: demoTenantId,
+                          todayKey,
+                        }).then(({ sessionId, nextVisitorCallCount }) => {
+                          activeChatDemoSessionIdRef.current = sessionId;
+                          setVisitorCallsToday(nextVisitorCallCount);
+                        });
+                      }}
                       onCallEnded={(summary) => {
+                        const sessionId = activeChatDemoSessionIdRef.current;
+                        const shouldRecord = Boolean(
+                          sessionId && usageRecordedForChatCallRef.current !== sessionId,
+                        );
+                        if (shouldRecord && sessionId) {
+                          usageRecordedForChatCallRef.current = sessionId;
+                          void recordDemoSessionEnded(db, {
+                            sessionId,
+                            durationSeconds: summary.durationSeconds,
+                            capMinutes: demoCapMinutes,
+                            todayKey,
+                          });
+                        }
+
                         const callSnippet = summary.transcript
                           .slice(-4)
                           .map(

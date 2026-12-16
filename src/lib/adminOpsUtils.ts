@@ -6,10 +6,11 @@ import {
   setDoc,
   writeBatch,
   type Firestore,
+  type Timestamp,
 } from 'firebase/firestore';
 import { formatBnBdt, formatBnNumber } from './billingUtils';
 import { ACTIVE_APP_ORIGIN, IS_TEST } from './environment';
-import { DEFAULT_DEMO_ALLOWED_ORIGINS, getDhakaDateKey } from './launchDefaults';
+import { DEFAULT_DEMO_ALLOWED_ORIGINS, getDhakaDateKey, mergeLaunchSettings } from './launchDefaults';
 import type {
   AdminAuditCategory,
   BillingPlanRecord,
@@ -40,6 +41,105 @@ export interface LogAdminAuditParams {
   details: string;
   actorUid?: string | null;
   actorEmail?: string | null;
+}
+
+export function translateDemoSeedErrorBn(stepLabel: string, err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: string }).code).toLowerCase()
+      : '';
+  const rawMessage = err instanceof Error ? err.message : String(err ?? '');
+  const lower = rawMessage.toLowerCase();
+
+  if (
+    code === 'permission-denied' ||
+    lower.includes('missing or insufficient permissions') ||
+    lower.includes('permission-denied') ||
+    lower.includes('permission denied')
+  ) {
+    return `${stepLabel} ধাপে অনুমোদিত অ্যাক্সেস পাওয়া যায়নি — অনুগ্রহ করে নিশ্চিত করুন আপনার অ্যাকাউন্ট সুপার অ্যাডমিন হিসেবে অনুমোদিত এবং পুনরায় লগইন করে চেষ্টা করুন।`;
+  }
+  if (code === 'unauthenticated' || lower.includes('unauthenticated')) {
+    return `${stepLabel} ধাপে অ্যাডমিন সেশন যাচাই হয়নি — অনুগ্রহ করে পুনরায় লগইন করে চেষ্টা করুন।`;
+  }
+  if (code === 'unavailable' || lower.includes('offline') || lower.includes('network')) {
+    return `${stepLabel} ধাপে সার্ভারে সংযোগ পাওয়া যায়নি — ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।`;
+  }
+  if (code === 'deadline-exceeded' || lower.includes('timeout')) {
+    return `${stepLabel} ধাপে সংযোগে বেশি সময় লেগেছে — অনুগ্রহ করে আবার চেষ্টা করুন।`;
+  }
+
+  const hasBangla = /[\u0980-\u09FF]/.test(rawMessage);
+  const containsInternalHints =
+    lower.includes('firebase') ||
+    lower.includes('console') ||
+    lower.includes('firestore') ||
+    lower.includes('{');
+  if (hasBangla && !containsInternalHints && rawMessage.trim().length > 0) {
+    return rawMessage.trim();
+  }
+
+  return `${stepLabel} ধাপে প্রক্রিয়া সম্পন্ন করা যায়নি — অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।`;
+}
+
+function isFirestoreTimestamp(value: unknown): value is Timestamp {
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      typeof (value as { toMillis?: unknown }).toMillis === 'function',
+  );
+}
+
+export function buildCleanLaunchSettingsDoc(
+  base: LaunchSettings,
+  overrides: Partial<LaunchSettings> = {},
+): Record<string, unknown> {
+  const clean = mergeLaunchSettings({ ...base, ...overrides });
+  const cleanTrial = Math.max(0, Math.min(60, Math.round(clean.trialMinutes)));
+  const origins = (clean.demoAllowedOrigins || DEFAULT_DEMO_ALLOWED_ORIGINS)
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter((o) => o.startsWith('https://') && o.length >= 8 && o.length <= 200)
+    .slice(0, 10);
+
+  return {
+    heroTitle: clean.heroTitle.slice(0, 200),
+    heroSubtitle: clean.heroSubtitle.slice(0, 600),
+    heroCtaLabel: clean.heroCtaLabel.slice(0, 100),
+    demoEnabled: Boolean(clean.demoEnabled),
+    demoCapMinutes: Math.max(1, Math.min(15, Math.round(clean.demoCapMinutes))),
+    demoTenantId: clean.demoTenantId.slice(0, 128),
+    demoWidgetKey: clean.demoWidgetKey.slice(0, 128),
+    demoBudgetMinutes: Math.max(1, Math.min(100000, Math.round(clean.demoBudgetMinutes))),
+    demoDailyCapMinutes: Math.max(1, Math.min(10000, Math.round(clean.demoDailyCapMinutes))),
+    demoMaxCallsPerVisitorPerDay: Math.max(
+      1,
+      Math.min(20, Math.round(clean.demoMaxCallsPerVisitorPerDay)),
+    ),
+    demoAllowedOrigins: origins.length > 0 ? origins : [...DEFAULT_DEMO_ALLOWED_ORIGINS],
+    trialMinutes: cleanTrial,
+    announcementActive: Boolean(clean.announcementActive),
+    announcementText: clean.announcementText.slice(0, 300),
+    maintenanceMode: Boolean(clean.maintenanceMode),
+    maintenanceText: clean.maintenanceText.slice(0, 400),
+    faqs: clean.faqs.slice(0, 30).map((item, idx) => ({
+      id: item.id || `faq-${idx + 1}`,
+      question: item.question.slice(0, 240),
+      answer: item.answer.slice(0, 1500),
+    })),
+    contact: {
+      phone: clean.contact.phone.slice(0, 40),
+      whatsapp: clean.contact.whatsapp.slice(0, 40),
+      email: clean.contact.email.slice(0, 150),
+      address: clean.contact.address.slice(0, 250),
+      hours: clean.contact.hours.slice(0, 120),
+    },
+    policies: {
+      privacy: clean.policies.privacy.slice(0, 12000),
+      terms: clean.policies.terms.slice(0, 12000),
+      refund: clean.policies.refund.slice(0, 12000),
+    },
+    updatedAt: serverTimestamp(),
+  };
 }
 
 export async function logAdminAudit(
@@ -124,35 +224,84 @@ export async function seedAndEnablePublicDemoTx(
   demoWidgetKey: string;
   knowledgeCount: number;
 }> {
-  const demoCapMinutes = Math.max(1, Math.min(15, Math.round(params.demoCapMinutes ?? params.existingLaunch.demoCapMinutes ?? 2)));
-  const demoBudgetMinutes = Math.max(10, Math.min(100000, Math.round(params.demoBudgetMinutes ?? params.existingLaunch.demoBudgetMinutes ?? 100)));
-  const demoDailyCapMinutes = Math.max(5, Math.min(10000, Math.round(params.demoDailyCapMinutes ?? params.existingLaunch.demoDailyCapMinutes ?? 30)));
-  const demoMaxCallsPerVisitorPerDay = Math.max(1, Math.min(20, Math.round(params.demoMaxCallsPerVisitorPerDay ?? params.existingLaunch.demoMaxCallsPerVisitorPerDay ?? 3)));
-  const allowedOrigins = (params.demoAllowedOrigins && params.demoAllowedOrigins.length > 0
-    ? params.demoAllowedOrigins
-    : params.existingLaunch.demoAllowedOrigins && params.existingLaunch.demoAllowedOrigins.length > 0
-      ? params.existingLaunch.demoAllowedOrigins
-      : DEFAULT_DEMO_ALLOWED_ORIGINS
+  const demoCapMinutes = Math.max(
+    1,
+    Math.min(15, Math.round(params.demoCapMinutes ?? params.existingLaunch.demoCapMinutes ?? 2)),
+  );
+  const demoBudgetMinutes = Math.max(
+    10,
+    Math.min(100000, Math.round(params.demoBudgetMinutes ?? params.existingLaunch.demoBudgetMinutes ?? 100)),
+  );
+  const demoDailyCapMinutes = Math.max(
+    5,
+    Math.min(10000, Math.round(params.demoDailyCapMinutes ?? params.existingLaunch.demoDailyCapMinutes ?? 30)),
+  );
+  const demoMaxCallsPerVisitorPerDay = Math.max(
+    1,
+    Math.min(
+      20,
+      Math.round(
+        params.demoMaxCallsPerVisitorPerDay ??
+          params.existingLaunch.demoMaxCallsPerVisitorPerDay ??
+          3,
+      ),
+    ),
+  );
+  const allowedOrigins = (
+    params.demoAllowedOrigins && params.demoAllowedOrigins.length > 0
+      ? params.demoAllowedOrigins
+      : params.existingLaunch.demoAllowedOrigins && params.existingLaunch.demoAllowedOrigins.length > 0
+        ? params.existingLaunch.demoAllowedOrigins
+        : DEFAULT_DEMO_ALLOWED_ORIGINS
   )
     .map((o) => o.trim().replace(/\/+$/, ''))
-    .filter((o) => o.startsWith('https://'))
+    .filter((o) => o.startsWith('https://') && o.length >= 8 && o.length <= 200)
     .slice(0, 10);
 
-  const safeOrigins = allowedOrigins.length > 0 ? allowedOrigins : [...DEFAULT_DEMO_ALLOWED_ORIGINS];
-  const trialMinutes = Math.max(0, Math.round(params.existingLaunch.trialMinutes ?? 5));
-  const whatsappContact = params.existingLaunch.contact?.whatsapp?.trim() || 'ওয়েবসাইটের যোগাযোগ সেকশন';
+  const safeOrigins =
+    allowedOrigins.length > 0 ? allowedOrigins : [...DEFAULT_DEMO_ALLOWED_ORIGINS];
+  const trialMinutes = Math.max(0, Math.min(60, Math.round(params.existingLaunch.trialMinutes ?? 5)));
+  const whatsappContact =
+    params.existingLaunch.contact?.whatsapp?.trim() || 'ওয়েবসাইটের যোগাযোগ সেকশন';
 
+  const launchRef = doc(db, 'settings', 'launch');
+  let baseLaunch = params.existingLaunch;
+  let wasEnabledBefore = Boolean(params.existingLaunch.demoEnabled);
+  try {
+    const existingLaunchSnap = await getDoc(launchRef);
+    if (existingLaunchSnap.exists()) {
+      const liveRaw = existingLaunchSnap.data() as Partial<LaunchSettings>;
+      wasEnabledBefore = liveRaw.demoEnabled === true;
+      baseLaunch = mergeLaunchSettings({ ...liveRaw, ...params.existingLaunch });
+    }
+  } catch {
+    // Non-fatal: continue with caller's existingLaunch
+  }
+
+  const rollbackHalfEnabledLaunch = async () => {
+    if (!wasEnabledBefore) return;
+    try {
+      await setDoc(
+        launchRef,
+        buildCleanLaunchSettingsDoc(baseLaunch, {
+          demoEnabled: false,
+        }),
+      );
+    } catch {
+      // Best-effort rollback only
+    }
+  };
+
+  // Step 1: Dedicated isolated Demo Tenant (NEVER touches Xona Test Shop or any real merchant)
   const demoTenantRef = doc(db, 'tenants', DEMO_TENANT_ID);
-  const existingTenantSnap = await getDoc(demoTenantRef);
-
   const demoTenantEditableFields = {
     businessName: 'Xona Demo',
     businessType: 'AI ভয়েস কল সেন্টার (পাবলিক ডেমো)',
     ownerName: 'Xona Public Demo',
-    websiteUrl: ACTIVE_APP_ORIGIN,
-    plan: 'business',
+    websiteUrl: ACTIVE_APP_ORIGIN.slice(0, 200),
+    plan: 'business' as const,
     minutesBalance: demoBudgetMinutes,
-    status: 'active',
+    status: 'active' as const,
     setup: {
       websiteConnected: true,
       knowledgeAdded: true,
@@ -195,28 +344,60 @@ export async function seedAndEnablePublicDemoTx(
     updatedAt: serverTimestamp(),
   };
 
-  // 1. Dedicated isolated Demo Tenant (NEVER touches Xona Test Shop or any real merchant)
-  if (!existingTenantSnap.exists()) {
+  try {
+    const existingTenantSnap = await getDoc(demoTenantRef);
+    const existingData = existingTenantSnap.exists()
+      ? (existingTenantSnap.data() as Record<string, unknown>)
+      : null;
+    const ownerUid =
+      existingData &&
+      typeof existingData.ownerUid === 'string' &&
+      /^[a-zA-Z0-9_-]{1,128}$/.test(existingData.ownerUid)
+        ? existingData.ownerUid
+        : params.actorUid;
+    const ownerEmail =
+      existingData &&
+      typeof existingData.ownerEmail === 'string' &&
+      existingData.ownerEmail.trim().length >= 3
+        ? existingData.ownerEmail.trim().slice(0, 254)
+        : params.actorEmail.trim().toLowerCase().slice(0, 254);
+    const todayCalls =
+      existingData &&
+      typeof existingData.todayCalls === 'number' &&
+      Number.isFinite(existingData.todayCalls) &&
+      existingData.todayCalls >= 0
+        ? Math.min(10000000, Math.round(existingData.todayCalls))
+        : 0;
+    const totalCalls =
+      existingData &&
+      typeof existingData.totalCalls === 'number' &&
+      Number.isFinite(existingData.totalCalls) &&
+      existingData.totalCalls >= 0
+        ? Math.min(100000000, Math.round(existingData.totalCalls))
+        : 0;
+    const createdAt =
+      existingData && isFirestoreTimestamp(existingData.createdAt)
+        ? existingData.createdAt
+        : serverTimestamp();
+
     await setDoc(demoTenantRef, {
       tenantId: DEMO_TENANT_ID,
-      ownerUid: params.actorUid,
-      ownerEmail: params.actorEmail,
-      todayCalls: 0,
-      totalCalls: 0,
+      ownerUid,
+      ownerEmail,
+      todayCalls,
+      totalCalls,
       ...demoTenantEditableFields,
-      createdAt: serverTimestamp(),
+      createdAt,
     });
-  } else {
-    await setDoc(demoTenantRef, demoTenantEditableFields, { merge: true });
+  } catch (err) {
+    await rollbackHalfEnabledLaunch();
+    throw new Error(translateDemoSeedErrorBn('ডেমো ব্যবসা প্রোফাইল (Xona Demo)', err));
   }
 
-  const batch = writeBatch(db);
-
-  // 2. Sync Public Widget doc (strict public metadata only)
-  const publicWidgetRef = doc(db, 'publicWidgets', DEMO_WIDGET_KEY);
-  batch.set(
-    publicWidgetRef,
-    {
+  // Step 2: Public Widget doc (strict public metadata only, clean overwrite)
+  try {
+    const publicWidgetRef = doc(db, 'publicWidgets', DEMO_WIDGET_KEY);
+    await setDoc(publicWidgetRef, {
       widgetKey: DEMO_WIDGET_KEY,
       tenantId: DEMO_TENANT_ID,
       businessName: 'Xona Demo',
@@ -227,11 +408,13 @@ export async function seedAndEnablePublicDemoTx(
       maxCallDurationMinutes: demoCapMinutes,
       widgetRateLimitPerMinute: 3,
       updatedAt: serverTimestamp(),
-    },
-    { merge: true },
-  );
+    });
+  } catch (err) {
+    await rollbackHalfEnabledLaunch();
+    throw new Error(translateDemoSeedErrorBn('পাবলিক ডেমো উইজেট', err));
+  }
 
-  // 3. Curated Bangla Knowledge Base for Public Demo (6 deterministic items — idempotent)
+  // Step 3: Curated Bangla Knowledge Base for Public Demo (6 deterministic items — clean full docs)
   const demoKnowledge: {
     id: string;
     type: 'faq' | 'block';
@@ -290,17 +473,20 @@ export async function seedAndEnablePublicDemoTx(
     },
   ];
 
-  const kbSnaps = await Promise.all(
-    demoKnowledge.map((item) =>
-      getDoc(doc(db, 'tenants', DEMO_TENANT_ID, 'knowledgeItems', item.id)),
-    ),
-  );
-
-  for (let i = 0; i < demoKnowledge.length; i++) {
-    const item = demoKnowledge[i];
-    const kbRef = doc(db, 'tenants', DEMO_TENANT_ID, 'knowledgeItems', item.id);
-    if (!kbSnaps[i].exists()) {
-      batch.set(kbRef, {
+  try {
+    const kbSnaps = await Promise.all(
+      demoKnowledge.map((item) =>
+        getDoc(doc(db, 'tenants', DEMO_TENANT_ID, 'knowledgeItems', item.id)),
+      ),
+    );
+    const kbBatch = writeBatch(db);
+    for (let i = 0; i < demoKnowledge.length; i++) {
+      const item = demoKnowledge[i];
+      const kbRef = doc(db, 'tenants', DEMO_TENANT_ID, 'knowledgeItems', item.id);
+      const prevData = kbSnaps[i].exists() ? (kbSnaps[i].data() as Record<string, unknown>) : null;
+      const createdAt =
+        prevData && isFirestoreTimestamp(prevData.createdAt) ? prevData.createdAt : serverTimestamp();
+      kbBatch.set(kbRef, {
         tenantId: DEMO_TENANT_ID,
         type: item.type,
         category: item.category,
@@ -308,67 +494,85 @@ export async function seedAndEnablePublicDemoTx(
         body: item.body,
         active: true,
         sortOrder: item.sortOrder,
-        createdAt: serverTimestamp(),
+        createdAt,
         updatedAt: serverTimestamp(),
       });
-    } else {
-      batch.set(
-        kbRef,
-        {
-          type: item.type,
-          category: item.category,
-          title: item.title,
-          body: item.body,
-          active: true,
-          sortOrder: item.sortOrder,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true },
-      );
     }
+    await kbBatch.commit();
+  } catch (err) {
+    await rollbackHalfEnabledLaunch();
+    throw new Error(translateDemoSeedErrorBn('ডেমো বাংলা জ্ঞানভাণ্ডার', err));
   }
 
-  // 4. Update settings/launch with demo ON + dedicated demo tenant & widget key + budget/caps
-  batch.set(
-    doc(db, 'settings', 'launch'),
-    {
-      demoEnabled: true,
-      demoTenantId: DEMO_TENANT_ID,
-      demoWidgetKey: DEMO_WIDGET_KEY,
-      demoCapMinutes,
-      demoBudgetMinutes,
-      demoDailyCapMinutes,
-      demoMaxCallsPerVisitorPerDay,
-      demoAllowedOrigins: safeOrigins,
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true },
-  );
+  // Step 4: Ensure clean settings/demoUsage counter doc exists
+  try {
+    const demoUsageRef = doc(db, 'settings', 'demoUsage');
+    const existingUsageSnap = await getDoc(demoUsageRef);
+    const prev = existingUsageSnap.exists()
+      ? (existingUsageSnap.data() as Record<string, unknown>)
+      : null;
+    const totalCalls =
+      prev && typeof prev.totalCalls === 'number' && Number.isFinite(prev.totalCalls) && prev.totalCalls >= 0
+        ? Math.min(10000000, prev.totalCalls)
+        : 0;
+    const totalMinutesUsed =
+      prev &&
+      typeof prev.totalMinutesUsed === 'number' &&
+      Number.isFinite(prev.totalMinutesUsed) &&
+      prev.totalMinutesUsed >= 0
+        ? Math.min(10000000, prev.totalMinutesUsed)
+        : 0;
+    const todayCalls =
+      prev && typeof prev.todayCalls === 'number' && Number.isFinite(prev.todayCalls) && prev.todayCalls >= 0
+        ? Math.min(100000, prev.todayCalls)
+        : 0;
+    const todayMinutesUsed =
+      prev &&
+      typeof prev.todayMinutesUsed === 'number' &&
+      Number.isFinite(prev.todayMinutesUsed) &&
+      prev.todayMinutesUsed >= 0
+        ? Math.min(100000, prev.todayMinutesUsed)
+        : 0;
+    const todayDateKey =
+      prev &&
+      typeof prev.todayDateKey === 'string' &&
+      prev.todayDateKey.length >= 8 &&
+      prev.todayDateKey.length <= 16
+        ? prev.todayDateKey
+        : getDhakaDateKey();
 
-  // 5. Ensure settings/demoUsage counter doc exists (non-destructive merge)
-  const demoUsageRef = doc(db, 'settings', 'demoUsage');
-  const existingUsageSnap = await getDoc(demoUsageRef);
-  if (!existingUsageSnap.exists()) {
-    batch.set(demoUsageRef, {
-      totalCalls: 0,
-      totalMinutesUsed: 0,
-      todayCalls: 0,
-      todayMinutesUsed: 0,
-      todayDateKey: getDhakaDateKey(),
+    await setDoc(demoUsageRef, {
+      totalCalls,
+      totalMinutesUsed,
+      todayCalls,
+      todayMinutesUsed,
+      todayDateKey,
       updatedAt: serverTimestamp(),
     });
-  } else {
-    batch.set(
-      demoUsageRef,
-      {
-        todayDateKey: existingUsageSnap.data().todayDateKey || getDhakaDateKey(),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
+  } catch (err) {
+    await rollbackHalfEnabledLaunch();
+    throw new Error(translateDemoSeedErrorBn('ডেমো ব্যবহার কাউন্টার', err));
   }
 
-  await batch.commit();
+  // Step 5 (LAST): Enable settings/launch ONLY AFTER all demo prerequisites have succeeded
+  try {
+    await setDoc(
+      launchRef,
+      buildCleanLaunchSettingsDoc(baseLaunch, {
+        demoEnabled: true,
+        demoTenantId: DEMO_TENANT_ID,
+        demoWidgetKey: DEMO_WIDGET_KEY,
+        demoCapMinutes,
+        demoBudgetMinutes,
+        demoDailyCapMinutes,
+        demoMaxCallsPerVisitorPerDay,
+        demoAllowedOrigins: safeOrigins,
+      }),
+    );
+  } catch (err) {
+    await rollbackHalfEnabledLaunch();
+    throw new Error(translateDemoSeedErrorBn('পাবলিক ডেমো চালু সেটিংস', err));
+  }
 
   await Promise.all([
     logAdminAudit(db, {
@@ -558,18 +762,16 @@ export async function seedTestEnvironmentDemoTenants(
 
   // 2. Seed dedicated TEST sandbox merchant tenant (xona_test_shop) — never touches real merchants
   const testShopRef = doc(db, 'tenants', TEST_SHOP_TENANT_ID);
-  const existingShopSnap = await getDoc(testShopRef);
-
   const testShopEditable = {
     businessName: 'Xona Test Shop',
     businessType: 'ই-কমার্স / এফ-কমার্স',
     ownerName: 'Xona Test Owner',
     phone: '01700000000',
     address: 'ঢাকা (TEST স্যান্ডবক্স)',
-    websiteUrl: ACTIVE_APP_ORIGIN,
-    plan: 'starter',
+    websiteUrl: ACTIVE_APP_ORIGIN.slice(0, 200),
+    plan: 'starter' as const,
     minutesBalance: 50,
-    status: 'active',
+    status: 'active' as const,
     setup: {
       websiteConnected: true,
       knowledgeAdded: true,
@@ -610,37 +812,42 @@ export async function seedTestEnvironmentDemoTenants(
     updatedAt: serverTimestamp(),
   };
 
-  if (!existingShopSnap.exists()) {
+  try {
+    const existingShopSnap = await getDoc(testShopRef);
+    const prevShop = existingShopSnap.exists()
+      ? (existingShopSnap.data() as Record<string, unknown>)
+      : null;
+    const ownerUid =
+      prevShop && typeof prevShop.ownerUid === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(prevShop.ownerUid)
+        ? prevShop.ownerUid
+        : params.actorUid;
+    const ownerEmail =
+      prevShop && typeof prevShop.ownerEmail === 'string' && prevShop.ownerEmail.trim().length >= 3
+        ? prevShop.ownerEmail.trim().slice(0, 254)
+        : params.actorEmail.trim().toLowerCase().slice(0, 254);
+    const todayCalls =
+      prevShop && typeof prevShop.todayCalls === 'number' && Number.isFinite(prevShop.todayCalls) && prevShop.todayCalls >= 0
+        ? Math.min(10000000, Math.round(prevShop.todayCalls))
+        : 0;
+    const totalCalls =
+      prevShop && typeof prevShop.totalCalls === 'number' && Number.isFinite(prevShop.totalCalls) && prevShop.totalCalls >= 0
+        ? Math.min(100000000, Math.round(prevShop.totalCalls))
+        : 0;
+    const createdAt =
+      prevShop && isFirestoreTimestamp(prevShop.createdAt) ? prevShop.createdAt : serverTimestamp();
+
     await setDoc(testShopRef, {
       tenantId: TEST_SHOP_TENANT_ID,
-      ownerUid: params.actorUid,
-      ownerEmail: params.actorEmail,
-      todayCalls: 0,
-      totalCalls: 0,
+      ownerUid,
+      ownerEmail,
+      todayCalls,
+      totalCalls,
       ...testShopEditable,
-      createdAt: serverTimestamp(),
+      createdAt,
     });
-  } else {
-    await setDoc(testShopRef, testShopEditable, { merge: true });
+  } catch (err) {
+    throw new Error(translateDemoSeedErrorBn('টেস্ট শপ প্রোফাইল (Xona Test Shop)', err));
   }
-
-  const batch = writeBatch(db);
-  batch.set(
-    doc(db, 'publicWidgets', TEST_SHOP_WIDGET_KEY),
-    {
-      widgetKey: TEST_SHOP_WIDGET_KEY,
-      tenantId: TEST_SHOP_TENANT_ID,
-      businessName: 'Xona Test Shop',
-      botName: 'জোনা টেস্ট',
-      color: 'teal',
-      position: 'bottom-right',
-      welcomeText: 'Xona Test Shop-এর TEST AI অ্যাসিস্ট্যান্টের সাথে কথা বলুন।',
-      maxCallDurationMinutes: 5,
-      widgetRateLimitPerMinute: 6,
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true },
-  );
 
   const shopKnowledge: {
     id: string;
@@ -676,16 +883,33 @@ export async function seedTestEnvironmentDemoTenants(
     },
   ];
 
-  const kbSnaps = await Promise.all(
-    shopKnowledge.map((item) =>
-      getDoc(doc(db, 'tenants', TEST_SHOP_TENANT_ID, 'knowledgeItems', item.id)),
-    ),
-  );
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'publicWidgets', TEST_SHOP_WIDGET_KEY), {
+      widgetKey: TEST_SHOP_WIDGET_KEY,
+      tenantId: TEST_SHOP_TENANT_ID,
+      businessName: 'Xona Test Shop',
+      botName: 'জোনা টেস্ট',
+      color: 'teal',
+      position: 'bottom-right',
+      welcomeText: 'Xona Test Shop-এর TEST AI অ্যাসিস্ট্যান্টের সাথে কথা বলুন।',
+      maxCallDurationMinutes: 5,
+      widgetRateLimitPerMinute: 6,
+      updatedAt: serverTimestamp(),
+    });
 
-  for (let i = 0; i < shopKnowledge.length; i++) {
-    const item = shopKnowledge[i];
-    const kbRef = doc(db, 'tenants', TEST_SHOP_TENANT_ID, 'knowledgeItems', item.id);
-    if (!kbSnaps[i].exists()) {
+    const kbSnaps = await Promise.all(
+      shopKnowledge.map((item) =>
+        getDoc(doc(db, 'tenants', TEST_SHOP_TENANT_ID, 'knowledgeItems', item.id)),
+      ),
+    );
+
+    for (let i = 0; i < shopKnowledge.length; i++) {
+      const item = shopKnowledge[i];
+      const kbRef = doc(db, 'tenants', TEST_SHOP_TENANT_ID, 'knowledgeItems', item.id);
+      const prevData = kbSnaps[i].exists() ? (kbSnaps[i].data() as Record<string, unknown>) : null;
+      const createdAt =
+        prevData && isFirestoreTimestamp(prevData.createdAt) ? prevData.createdAt : serverTimestamp();
       batch.set(kbRef, {
         tenantId: TEST_SHOP_TENANT_ID,
         type: item.type,
@@ -694,27 +918,15 @@ export async function seedTestEnvironmentDemoTenants(
         body: item.body,
         active: true,
         sortOrder: item.sortOrder,
-        createdAt: serverTimestamp(),
+        createdAt,
         updatedAt: serverTimestamp(),
       });
-    } else {
-      batch.set(
-        kbRef,
-        {
-          type: item.type,
-          category: item.category,
-          title: item.title,
-          body: item.body,
-          active: true,
-          sortOrder: item.sortOrder,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true },
-      );
     }
-  }
 
-  await batch.commit();
+    await batch.commit();
+  } catch (err) {
+    throw new Error(translateDemoSeedErrorBn('টেস্ট শপ উইজেট ও জ্ঞানভাণ্ডার', err));
+  }
 
   void logAdminAudit(db, {
     action: 'seed_test_environment_demo_tenants',

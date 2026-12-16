@@ -514,50 +514,79 @@ export async function seedAndEnablePublicDemoTx(
     'ডেমো ব্যবসা (Xona Demo)',
     `tenants/${DEMO_TENANT_ID}`,
     async () => {
-      const existingTenantSnap = await getDoc(demoTenantRef);
-      const existingData = existingTenantSnap.exists()
-        ? (existingTenantSnap.data() as Record<string, unknown>)
-        : null;
-      const ownerUid =
-        existingData &&
-        typeof existingData.ownerUid === 'string' &&
-        /^[a-zA-Z0-9_-]{1,128}$/.test(existingData.ownerUid)
-          ? existingData.ownerUid
-          : params.actorUid;
-      const ownerEmail =
-        existingData &&
-        typeof existingData.ownerEmail === 'string' &&
-        existingData.ownerEmail.trim().length >= 3
-          ? existingData.ownerEmail.trim().slice(0, 254)
-          : params.actorEmail.trim().toLowerCase().slice(0, 254);
-      const todayCalls =
-        existingData &&
-        typeof existingData.todayCalls === 'number' &&
-        Number.isFinite(existingData.todayCalls) &&
-        existingData.todayCalls >= 0
-          ? Math.min(10000000, Math.round(existingData.todayCalls))
-          : 0;
-      const totalCalls =
-        existingData &&
-        typeof existingData.totalCalls === 'number' &&
-        Number.isFinite(existingData.totalCalls) &&
-        existingData.totalCalls >= 0
-          ? Math.min(100000000, Math.round(existingData.totalCalls))
-          : 0;
-      const createdAt =
-        existingData && isFirestoreTimestamp(existingData.createdAt)
-          ? existingData.createdAt
-          : serverTimestamp();
+      let subOp: 'get' | 'create' | 'update' = 'get';
+      try {
+        console.info(`[DemoSeed] Step1:getDoc path=tenants/${DEMO_TENANT_ID}`);
+        const existingTenantSnap = await getDoc(demoTenantRef);
+        const existingData = existingTenantSnap.exists()
+          ? (existingTenantSnap.data() as Record<string, unknown>)
+          : null;
+        subOp = existingData ? 'update' : 'create';
+        const ownerUid =
+          existingData &&
+          typeof existingData.ownerUid === 'string' &&
+          /^[a-zA-Z0-9_-]{1,128}$/.test(existingData.ownerUid)
+            ? existingData.ownerUid
+            : params.actorUid;
+        const ownerEmail =
+          existingData &&
+          typeof existingData.ownerEmail === 'string' &&
+          existingData.ownerEmail.trim().length >= 3
+            ? existingData.ownerEmail.trim().slice(0, 254)
+            : params.actorEmail.trim().toLowerCase().slice(0, 254);
+        const todayCalls =
+          existingData &&
+          typeof existingData.todayCalls === 'number' &&
+          Number.isFinite(existingData.todayCalls) &&
+          existingData.todayCalls >= 0
+            ? Math.min(10000000, Math.round(existingData.todayCalls))
+            : 0;
+        const totalCalls =
+          existingData &&
+          typeof existingData.totalCalls === 'number' &&
+          Number.isFinite(existingData.totalCalls) &&
+          existingData.totalCalls >= 0
+            ? Math.min(100000000, Math.round(existingData.totalCalls))
+            : 0;
+        const createdAt =
+          existingData && isFirestoreTimestamp(existingData.createdAt)
+            ? existingData.createdAt
+            : serverTimestamp();
 
-      await setDoc(demoTenantRef, {
-        tenantId: DEMO_TENANT_ID,
-        ownerUid,
-        ownerEmail,
-        todayCalls,
-        totalCalls,
-        ...demoTenantEditableFields,
-        createdAt,
-      });
+        console.info(
+          `[DemoSeed] Step1:setDoc op=${subOp} path=tenants/${DEMO_TENANT_ID} ownerUid=${ownerUid}`,
+        );
+        await setDoc(demoTenantRef, {
+          tenantId: DEMO_TENANT_ID,
+          ownerUid,
+          ownerEmail,
+          todayCalls,
+          totalCalls,
+          ...demoTenantEditableFields,
+          createdAt,
+        });
+      } catch (err) {
+        const code = extractFirebaseErrorCode(err);
+        let superAdminDiag = 'unchecked';
+        if (code === 'permission-denied') {
+          try {
+            const adminSnap = await getDoc(doc(db, 'settings', 'superAdmins'));
+            const emails = adminSnap.exists() ? adminSnap.data()?.emails : null;
+            const list = Array.isArray(emails) ? emails : [];
+            const actorLower = params.actorEmail.trim().toLowerCase();
+            superAdminDiag = adminSnap.exists()
+              ? `exists count=${list.length} exact=${list.includes(params.actorEmail)} lower=${list.includes(actorLower)}`
+              : 'missing';
+          } catch (diagErr) {
+            superAdminDiag = `read-failed:${extractFirebaseErrorCode(diagErr)}`;
+          }
+        }
+        console.error(
+          `[DemoSeed] Step1 FAIL subOp=${subOp} path=tenants/${DEMO_TENANT_ID} code=${code} superAdmins=[${superAdminDiag}]`,
+          err,
+        );
+        throw err;
+      }
     },
   );
 

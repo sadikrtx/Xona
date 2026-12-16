@@ -56,13 +56,27 @@ service cloud.firestore {
       return !(k in d) || strList(d[k], maxItems, minLen, maxLen);
     }
 
+    function exactKeys(d, ks) {
+      return d.keys().hasAll(ks) && d.keys().hasOnly(ks);
+    }
+    function keepTenantAndCreateTs(res, inc, ex) {
+      return (res == null && inc.createdAt == request.time) ||
+        (res != null && inc.tenantId == ex.tenantId && inc.createdAt == ex.createdAt);
+    }
+    function keepOwnerTenantAndCreateTs(res, inc, ex) {
+      return (res == null && inc.createdByUid == request.auth.uid && inc.createdAt == request.time) ||
+        (res != null && inc.tenantId == ex.tenantId && inc.createdByUid == ex.createdByUid && inc.createdAt == ex.createdAt);
+    }
+
     function isAdminData(d) {
-      return d.emails is list &&
-        (request.auth.token.email.lower() in d.emails || request.auth.token.email in d.emails);
+      return 'emails' in d && d.emails is list &&
+        (request.auth.token.email in d.emails || request.auth.token.email.lower() in d.emails);
     }
     function isSuperAdmin() {
       let p = /databases/$(database)/documents/settings/superAdmins;
-      return isSignedIn() && request.auth.token.email != null && exists(p) && isAdminData(get(p).data);
+      return isSignedIn() && 'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        exists(p) && isAdminData(get(p).data);
     }
 
     function isOwnerData(d) {
@@ -111,6 +125,9 @@ service cloud.firestore {
     }
     function isDemoOrSupportAdmin(tid) {
       return (isDemoTenant(tid) || isSupportTenant(tid)) && isSuperAdmin();
+    }
+    function isDemoOrTestShopAdmin(tid) {
+      return (isDemoTenant(tid) || tid == 'xona_test_shop') && isSuperAdmin();
     }
 
     function canStaffExportCrm(d) {
@@ -202,8 +219,7 @@ service cloud.firestore {
     }
 
     function isValidKnowledgeVersion(d, tid) {
-      return d.keys().hasAll(['tenantId', 'itemId', 'action', 'type', 'category', 'title', 'body', 'actorName', 'createdAt']) &&
-        d.keys().hasOnly(['tenantId', 'itemId', 'action', 'type', 'category', 'title', 'body', 'actorName', 'createdAt']) &&
+      return exactKeys(d, ['tenantId', 'itemId', 'action', 'type', 'category', 'title', 'body', 'actorName', 'createdAt']) &&
         d.tenantId == tid && reqStr(d, 'itemId', 1, 128) &&
         d.action in ['updated', 'deleted', 'restored'] && d.type in ['faq', 'block'] &&
         d.category in ['business', 'products', 'delivery', 'returns', 'payment', 'order_process', 'other'] &&
@@ -249,8 +265,7 @@ service cloud.firestore {
       return v in ['Aoede', 'Kore', 'Leda', 'Zephyr', 'Charon', 'Puck', 'Fenrir', 'Orus', 'female', 'male'];
     }
     function isValidAiAgentProfile(d, tid) {
-      return d.keys().hasAll(['tenantId', 'name', 'roleTitle', 'voice', 'tone', 'greeting', 'instructions', 'channelScope', 'active', 'isDefault', 'createdAt', 'updatedAt']) &&
-        d.keys().hasOnly(['tenantId', 'name', 'roleTitle', 'voice', 'tone', 'greeting', 'instructions', 'channelScope', 'active', 'isDefault', 'createdAt', 'updatedAt']) &&
+      return exactKeys(d, ['tenantId', 'name', 'roleTitle', 'voice', 'tone', 'greeting', 'instructions', 'channelScope', 'active', 'isDefault', 'createdAt', 'updatedAt']) &&
         d.tenantId == tid && reqStr(d, 'name', 1, 80) && reqStr(d, 'roleTitle', 1, 100) &&
         isValidAiVoice(d.voice) && d.tone in ['friendly', 'formal', 'sales'] &&
         d.greeting is string && d.greeting.size() <= 500 &&
@@ -271,7 +286,7 @@ service cloud.firestore {
     }
 
     function isValidSuperAdminSettings(d) {
-      return d.keys().hasAll(['emails']) && d.keys().hasOnly(['emails']) && strList(d.emails, 50, 3, 254);
+      return exactKeys(d, ['emails']) && strList(d.emails, 50, 3, 254);
     }
 
     function isValidLaunchSettings(d) {
@@ -318,8 +333,7 @@ service cloud.firestore {
     }
 
     function isValidAdminAuditLog(d) {
-      return d.keys().hasAll(['action', 'category', 'targetType', 'targetId', 'targetLabel', 'details', 'actorUid', 'actorEmail', 'createdAt']) &&
-        d.keys().hasOnly(['action', 'category', 'targetType', 'targetId', 'targetLabel', 'details', 'actorUid', 'actorEmail', 'createdAt']) &&
+      return exactKeys(d, ['action', 'category', 'targetType', 'targetId', 'targetLabel', 'details', 'actorUid', 'actorEmail', 'createdAt']) &&
         reqStr(d, 'action', 1, 80) &&
         d.category in ['tenant', 'impersonation', 'billing', 'plans', 'launch', 'demo', 'security', 'incident', 'ticket', 'settings'] &&
         reqStr(d, 'targetType', 1, 40) && reqStr(d, 'targetId', 1, 128) &&
@@ -328,8 +342,7 @@ service cloud.firestore {
     }
 
     function isValidLaunchHistory(d) {
-      return d.keys().hasAll(['section', 'sectionLabel', 'summary', 'actorUid', 'actorEmail', 'createdAt']) &&
-        d.keys().hasOnly(['section', 'sectionLabel', 'summary', 'actorUid', 'actorEmail', 'createdAt']) &&
+      return exactKeys(d, ['section', 'sectionLabel', 'summary', 'actorUid', 'actorEmail', 'createdAt']) &&
         d.section in ['demo_hero', 'announcement_maintenance', 'faqs', 'contact', 'policies'] &&
         reqStr(d, 'sectionLabel', 1, 100) && reqStr(d, 'summary', 1, 400) &&
         reqStr(d, 'actorUid', 1, 128) && reqStr(d, 'actorEmail', 3, 254) && d.createdAt is timestamp;
@@ -378,8 +391,7 @@ service cloud.firestore {
     }
 
     function isValidSupportPublicStatus(d) {
-      return d.keys().hasAll(['chatEnabled', 'voiceEnabled', 'supportTenantId', 'supportWidgetKey', 'callCapMinutes', 'updatedAt']) &&
-        d.keys().hasOnly(['chatEnabled', 'voiceEnabled', 'supportTenantId', 'supportWidgetKey', 'callCapMinutes', 'updatedAt']) &&
+      return exactKeys(d, ['chatEnabled', 'voiceEnabled', 'supportTenantId', 'supportWidgetKey', 'callCapMinutes', 'updatedAt']) &&
         d.chatEnabled is bool && d.voiceEnabled is bool && reqStr(d, 'supportTenantId', 1, 128) &&
         d.supportWidgetKey is string && d.supportWidgetKey.size() <= 128 &&
         reqNum(d, 'callCapMinutes', 1, 15) && d.updatedAt is timestamp;
@@ -565,13 +577,14 @@ service cloud.firestore {
 
     function canUpdateTenant(tid, inc, ex) {
       let ak = inc.diff(ex).affectedKeys();
-      let adm = isSuperAdmin();
-      let sandbox = adm && (isDemoTenant(tid) || tid == 'xona_test_shop');
+      let sandbox = isDemoOrTestShopAdmin(tid);
+      let adm = sandbox || isSuperAdmin();
       let checkKeys = sandbox ? inc.keys() : ak;
       let ownerActive = isOwnerData(ex) && (!('status' in ex) || ex.status != 'suspended');
       let isTrialClaim = !sandbox && ownerActive &&
         (!('trialGranted' in ex) || ex.trialGranted != true) &&
         (!('minutesBalance' in ex) || ex.minutesBalance == 0) &&
+        'trialGranted' in inc && 'trialGrantedAt' in inc && 'trialMinutesCredited' in inc &&
         inc.trialGranted == true && inc.trialGrantedAt == request.time &&
         isExpectedTrialMinutes(inc.minutesBalance) &&
         inc.trialMinutesCredited == inc.minutesBalance &&
@@ -610,9 +623,29 @@ service cloud.firestore {
       );
     }
 
+    function canCreateTenant(tid, inc) {
+      return isSignedIn() && isValidId(tid) && (
+        isDemoTenant(tid) ? isSuperAdmin() : (
+          isValidTenant(inc, tid) && inc.createdAt == request.time && (
+            isSuperAdmin() || (
+              inc.ownerUid == request.auth.uid && inc.plan == 'trial' &&
+              (inc.minutesBalance == 0 || isExpectedTrialMinutes(inc.minutesBalance)) &&
+              inc.status == 'active' && inc.todayCalls == 0 && inc.totalCalls == 0
+            )
+          )
+        )
+      );
+    }
+
+    function canWriteTenantUpdate(tid, inc, ex) {
+      return isSignedIn() && isValidId(tid) && (
+        isDemoTenant(tid) ? isSuperAdmin() : canUpdateTenant(tid, inc, ex)
+      );
+    }
+
     function canWriteKnowledgeItem(tid, inc, ex, res) {
-      let adm = isSuperAdmin();
-      let sandbox = adm && (isDemoTenant(tid) || tid == 'xona_test_shop');
+      let sandbox = isDemoOrTestShopAdmin(tid);
+      let adm = sandbox || isSuperAdmin();
       let own = isTenantOwner(tid);
       return sandbox || (
         res == null ? (inc.createdAt == request.time && own) : (
@@ -784,8 +817,7 @@ service cloud.firestore {
     }
 
     function isValidKnowledgeItem(d, tid) {
-      return d.keys().hasAll(['tenantId', 'type', 'category', 'title', 'body', 'active', 'sortOrder', 'createdAt', 'updatedAt']) &&
-        d.keys().hasOnly(['tenantId', 'type', 'category', 'title', 'body', 'active', 'sortOrder', 'createdAt', 'updatedAt']) &&
+      return exactKeys(d, ['tenantId', 'type', 'category', 'title', 'body', 'active', 'sortOrder', 'createdAt', 'updatedAt']) &&
         d.tenantId == tid && d.type in ['faq', 'block'] &&
         d.category in ['business', 'products', 'delivery', 'returns', 'payment', 'order_process', 'other'] &&
         reqStr(d, 'title', 1, 220) && reqStr(d, 'body', 1, 4000) && d.active is bool &&
@@ -793,8 +825,7 @@ service cloud.firestore {
     }
 
     function isValidUser(d, uid) {
-      return d.keys().hasAll(['uid', 'name', 'email', 'tenantId', 'role', 'createdAt']) &&
-        d.keys().hasOnly(['uid', 'name', 'email', 'tenantId', 'role', 'createdAt']) &&
+      return exactKeys(d, ['uid', 'name', 'email', 'tenantId', 'role', 'createdAt']) &&
         d.uid == uid && reqStr(d, 'name', 1, 100) && reqStr(d, 'email', 3, 254) &&
         isValidId(d.tenantId) && d.role in ['owner', 'staff'] && d.createdAt is timestamp;
     }
@@ -1177,8 +1208,7 @@ service cloud.firestore {
 
     function isValidPlanSnapshot(s) {
       return s is map &&
-        s.keys().hasAll(['name', 'minutes', 'bonusMinutes', 'priceBdt', 'validityDays', 'totalMinutes']) &&
-        s.keys().hasOnly(['name', 'minutes', 'bonusMinutes', 'priceBdt', 'validityDays', 'totalMinutes']) &&
+        exactKeys(s, ['name', 'minutes', 'bonusMinutes', 'priceBdt', 'validityDays', 'totalMinutes']) &&
         reqStr(s, 'name', 1, 100) && reqNum(s, 'minutes', 1, 10000000) &&
         reqNum(s, 'bonusMinutes', 0, 10000000) && reqNum(s, 'priceBdt', 1, 100000000) &&
         reqNum(s, 'validityDays', 0, 3650) && s.totalMinutes is number &&
@@ -1282,18 +1312,30 @@ service cloud.firestore {
     }
 
     function isValidCustomerNote(d, tid, cid) {
-      return d.keys().hasAll(['customerId', 'tenantId', 'text', 'authorUid', 'authorName', 'createdAt']) &&
-        d.keys().hasOnly(['customerId', 'tenantId', 'text', 'authorUid', 'authorName', 'createdAt']) &&
+      return exactKeys(d, ['customerId', 'tenantId', 'text', 'authorUid', 'authorName', 'createdAt']) &&
         d.customerId == cid && d.tenantId == tid && reqStr(d, 'text', 1, 1000) &&
         isValidId(d.authorUid) && reqStr(d, 'authorName', 1, 100) && d.createdAt is timestamp;
     }
 
     function isValidCrmExportLog(d, tid) {
-      return d.keys().hasAll(['tenantId', 'actorUid', 'actorName', 'actorRole', 'exportedCount', 'filterSummary', 'createdAt']) &&
-        d.keys().hasOnly(['tenantId', 'actorUid', 'actorName', 'actorRole', 'exportedCount', 'filterSummary', 'createdAt']) &&
+      return exactKeys(d, ['tenantId', 'actorUid', 'actorName', 'actorRole', 'exportedCount', 'filterSummary', 'createdAt']) &&
         d.tenantId == tid && isValidId(d.actorUid) && reqStr(d, 'actorName', 1, 100) &&
         d.actorRole in ['owner', 'staff'] && reqNum(d, 'exportedCount', 0, 1000000) &&
         d.filterSummary is string && d.filterSummary.size() <= 240 && d.createdAt is timestamp;
+    }
+
+    function isTenantStaffSub(sub) {
+      return sub in ['incomingCalls', 'supervisorLogs', 'callbackTickets', 'customers', 'integrations', 'apiKeys', 'webhookLogs', 'knowledgeVersions', 'orders', 'inboxTasks', 'aiAgents', 'automations'];
+    }
+    function isTenantGetSub(sub, docId) {
+      return sub in ['staffInvites', 'alerts', 'campaigns', 'billingOrders', 'crmExportLogs'] ||
+        isTenantStaffSub(sub) || (sub in ['knowledgeItems', 'calls', 'outboundLocks', 'callbacks'] && isValidId(docId));
+    }
+    function isTenantListSub(sub) {
+      return isTenantGetSub(sub, 'x') || sub == 'staff';
+    }
+    function isTenantDelSub(sub) {
+      return sub in ['knowledgeItems', 'staff', 'staffInvites', 'incomingCalls', 'callbacks', 'callbackTickets', 'campaigns', 'crmExportLogs', 'apiKeys', 'webhookLogs', 'knowledgeVersions', 'orders', 'aiAgents', 'automations', 'customers', 'inboxTasks'];
     }
 
     match /settings/{docId} {
@@ -1507,32 +1549,26 @@ service cloud.firestore {
         isSuperAdmin() || (resource != null && (isOwnerData(existing()) || isActiveTenantStaff(tenantId)))
       );
       allow list: if isSignedIn() && (existing().ownerUid == request.auth.uid || isSuperAdmin());
-      allow create: if isSignedIn() && isValidId(tenantId) && isValidTenant(incoming(), tenantId) &&
-        incoming().createdAt == request.time && (
-          isSuperAdmin() || (
-            incoming().ownerUid == request.auth.uid && incoming().plan == 'trial' &&
-            (incoming().minutesBalance == 0 || isExpectedTrialMinutes(incoming().minutesBalance)) &&
-            incoming().status == 'active' && incoming().todayCalls == 0 && incoming().totalCalls == 0
-          )
-        );
-      allow update: if isSignedIn() && isValidId(tenantId) && canUpdateTenant(tenantId, incoming(), existing());
+      allow create: if canCreateTenant(tenantId, incoming());
+      allow update: if canWriteTenantUpdate(tenantId, incoming(), existing());
       allow delete: if isSignedIn() && isValidId(tenantId) && (isSuperAdmin() || existing().ownerUid == request.auth.uid);
 
+      match /{allSub=**} {
+        allow get, list, create, update, delete: if isValidId(tenantId) && isDemoTenant(tenantId) && isSuperAdmin();
+      }
+
       match /{sub}/{docId} {
-        allow get: if isValidId(tenantId) && (
+        allow get: if isValidId(tenantId) && isTenantGetSub(sub, docId) && (
           isOwnerOrAdmin(tenantId) ||
-          ((sub in ['incomingCalls', 'supervisorLogs', 'callbackTickets', 'customers', 'integrations', 'apiKeys', 'webhookLogs', 'knowledgeVersions', 'orders', 'inboxTasks', 'aiAgents', 'automations'] || (sub in ['knowledgeItems', 'calls', 'outboundLocks', 'callbacks'] && isValidId(docId))) && isActiveTenantStaff(tenantId))
-        ) && (
-          sub in ['incomingCalls', 'supervisorLogs', 'callbackTickets', 'customers', 'integrations', 'apiKeys', 'webhookLogs', 'knowledgeVersions', 'orders', 'inboxTasks', 'aiAgents', 'automations', 'staffInvites', 'alerts', 'campaigns', 'billingOrders', 'crmExportLogs'] ||
-          (sub in ['knowledgeItems', 'calls', 'outboundLocks', 'callbacks'] && isValidId(docId))
+          ((isTenantStaffSub(sub) || (sub in ['knowledgeItems', 'calls', 'outboundLocks', 'callbacks'] && isValidId(docId))) && isActiveTenantStaff(tenantId))
         );
-        allow list: if isValidId(tenantId) && (
+        allow list: if isValidId(tenantId) && isTenantListSub(sub) && (
           isOwnerOrAdmin(tenantId) ||
-          (sub in ['knowledgeItems', 'calls', 'staff', 'incomingCalls', 'supervisorLogs', 'outboundLocks', 'callbacks', 'callbackTickets', 'customers', 'integrations', 'apiKeys', 'webhookLogs', 'knowledgeVersions', 'orders', 'inboxTasks', 'aiAgents', 'automations'] && isActiveTenantStaff(tenantId))
-        ) && sub in ['knowledgeItems', 'calls', 'staff', 'incomingCalls', 'supervisorLogs', 'outboundLocks', 'callbacks', 'callbackTickets', 'customers', 'integrations', 'apiKeys', 'webhookLogs', 'knowledgeVersions', 'orders', 'inboxTasks', 'aiAgents', 'automations', 'staffInvites', 'alerts', 'campaigns', 'billingOrders', 'crmExportLogs'];
-        allow delete: if isValidId(tenantId) && isValidId(docId) && (
+          ((isTenantStaffSub(sub) || sub in ['knowledgeItems', 'calls', 'staff', 'outboundLocks', 'callbacks']) && isActiveTenantStaff(tenantId))
+        );
+        allow delete: if isValidId(tenantId) && isValidId(docId) && isTenantDelSub(sub) && (
           isOwnerOrAdmin(tenantId) || (sub in ['customers', 'inboxTasks'] && isActiveTenantStaff(tenantId))
-        ) && sub in ['knowledgeItems', 'staff', 'staffInvites', 'incomingCalls', 'callbacks', 'callbackTickets', 'campaigns', 'crmExportLogs', 'apiKeys', 'webhookLogs', 'knowledgeVersions', 'orders', 'aiAgents', 'automations', 'customers', 'inboxTasks'];
+        );
       }
 
       match /knowledgeItems/{itemId} {
@@ -1702,10 +1738,8 @@ service cloud.firestore {
 
       match /campaigns/{campaignId} {
         allow create, update: if isValidId(tenantId) && isValidId(campaignId) && isTenantOwner(tenantId) &&
-          isValidCampaign(incoming(), tenantId) && incoming().updatedAt == request.time && (
-            (resource == null && incoming().createdAt == request.time) ||
-            (resource != null && incoming().tenantId == existing().tenantId && incoming().createdAt == existing().createdAt)
-          );
+          isValidCampaign(incoming(), tenantId) && incoming().updatedAt == request.time &&
+          keepTenantAndCreateTs(resource, incoming(), existing());
 
         match /queue/{itemId} {
           allow read: if isValidId(tenantId) && isValidId(campaignId) && isOwnerOrAdmin(tenantId);
@@ -1799,35 +1833,27 @@ service cloud.firestore {
 
       match /orders/{orderId} {
         allow create, update: if isValidId(tenantId) && isValidId(orderId) && isActiveTenantMember(tenantId) &&
-          isValidTenantOrder(incoming(), tenantId) && incoming().updatedAt == request.time && (
-            (resource == null && incoming().createdByUid == request.auth.uid && incoming().createdAt == request.time) ||
-            (resource != null && incoming().tenantId == existing().tenantId && incoming().createdByUid == existing().createdByUid && incoming().createdAt == existing().createdAt)
-          );
+          isValidTenantOrder(incoming(), tenantId) && incoming().updatedAt == request.time &&
+          keepOwnerTenantAndCreateTs(resource, incoming(), existing());
       }
 
       match /inboxTasks/{taskId} {
         allow create, update: if isValidId(tenantId) && isValidId(taskId) && isActiveTenantMember(tenantId) &&
-          isValidInboxTask(incoming(), tenantId) && incoming().updatedAt == request.time && (
-            (resource == null && incoming().createdByUid == request.auth.uid && incoming().createdAt == request.time) ||
-            (resource != null && incoming().tenantId == existing().tenantId && incoming().createdByUid == existing().createdByUid && incoming().createdAt == existing().createdAt)
-          );
+          isValidInboxTask(incoming(), tenantId) && incoming().updatedAt == request.time &&
+          keepOwnerTenantAndCreateTs(resource, incoming(), existing());
       }
 
       match /aiAgents/{agentId} {
         allow create, update: if isValidId(tenantId) && isValidId(agentId) &&
-          (isTenantOwner(tenantId) || ((isDemoTenant(tenantId) || tenantId == 'xona_test_shop') && isSuperAdmin())) &&
-          isValidAiAgentProfile(incoming(), tenantId) && incoming().updatedAt == request.time && (
-            (resource == null && incoming().createdAt == request.time) ||
-            (resource != null && incoming().tenantId == existing().tenantId && incoming().createdAt == existing().createdAt)
-          );
+          (isTenantOwner(tenantId) || isDemoOrTestShopAdmin(tenantId)) &&
+          isValidAiAgentProfile(incoming(), tenantId) && incoming().updatedAt == request.time &&
+          keepTenantAndCreateTs(resource, incoming(), existing());
       }
 
       match /automations/{ruleId} {
         allow create, update: if isValidId(tenantId) && isValidId(ruleId) && isTenantOwner(tenantId) &&
-          isValidAutomationRule(incoming(), tenantId) && incoming().updatedAt == request.time && (
-            (resource == null && incoming().createdAt == request.time) ||
-            (resource != null && incoming().tenantId == existing().tenantId && incoming().createdAt == existing().createdAt)
-          );
+          isValidAutomationRule(incoming(), tenantId) && incoming().updatedAt == request.time &&
+          keepTenantAndCreateTs(resource, incoming(), existing());
       }
     }
 

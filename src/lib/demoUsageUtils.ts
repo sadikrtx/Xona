@@ -4,6 +4,7 @@ import { getDhakaDateKey } from './launchDefaults';
 const VISITOR_ID_STORAGE_KEY = 'xona_demo_visitor_id';
 const VISITOR_DAILY_CALLS_KEY = 'xona_demo_daily_calls_v1';
 export const DEMO_LAST_SESSION_STORAGE_KEY = 'xona_demo_last_session_id';
+export const DEMO_VISITOR_QUOTA_EVENT = 'xona-demo-visitor-quota-updated';
 
 export function getOrCreateDemoVisitorId(): string {
   try {
@@ -41,6 +42,11 @@ export function incrementVisitorDailyDemoCallCount(todayKey: string): number {
     window.localStorage.setItem(
       VISITOR_DAILY_CALLS_KEY,
       JSON.stringify({ dateKey: todayKey, count: next }),
+    );
+    window.dispatchEvent(
+      new CustomEvent(DEMO_VISITOR_QUOTA_EVENT, {
+        detail: { dateKey: todayKey, count: next },
+      }),
     );
   } catch {
     // Ignore storage restriction

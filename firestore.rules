@@ -112,9 +112,6 @@ service cloud.firestore {
     function isDemoOrSupportAdmin(tid) {
       return (isDemoTenant(tid) || isSupportTenant(tid)) && isSuperAdmin();
     }
-    function canHandleIncomingCall(tid) {
-      return isActiveTenantMember(tid) || isDemoOrSupportAdmin(tid);
-    }
 
     function canStaffExportCrm(d) {
       return d.active == true && 'permissions' in d && d.permissions is map &&
@@ -506,7 +503,7 @@ service cloud.firestore {
         optTsNN(d, 'updatedAt');
     }
 
-    function isValidTenantEditableChanges(d, ak) {
+    function isValidTenantOptionalAndEditable(d, ak) {
       return (!ak.hasAny(['businessName']) || reqStr(d, 'businessName', 1, 120)) &&
         (!ak.hasAny(['businessType']) || nullOrStr(d.businessType, 80)) &&
         (!ak.hasAny(['ownerName']) || reqStr(d, 'ownerName', 1, 100)) &&
@@ -528,46 +525,7 @@ service cloud.firestore {
         (!ak.hasAny(['abuseSettings']) || isValidTenantAbuseSettings(d.abuseSettings)) &&
         (!ak.hasAny(['billingPreferences']) || isValidBillingPreferences(d.billingPreferences)) &&
         (!ak.hasAny(['language']) || d.language in ['bn', 'bn-en']) &&
-        (!ak.hasAny(['timezone']) || reqStr(d, 'timezone', 2, 60)) &&
-        (!ak.hasAny(['updatedAt']) || d.updatedAt == request.time);
-    }
-
-    function isValidTenant(d, tid) {
-      return d.keys().hasAll(['tenantId', 'businessName', 'ownerUid', 'ownerName', 'ownerEmail', 'plan', 'minutesBalance', 'status', 'todayCalls', 'totalCalls', 'createdAt']) &&
-        d.keys().hasOnly([
-          'tenantId', 'businessName', 'businessType', 'ownerUid', 'ownerName', 'ownerEmail',
-          'phone', 'address', 'websiteUrl', 'setup', 'aiSettings', 'officeHours',
-          'aiRules', 'liveData', 'widgetKey', 'allowedOrigins', 'widgetSettings',
-          'alertSettings', 'recordingConsentEnabled', 'crmSettings',
-          'securitySettings', 'abuseSettings', 'billingPreferences', 'language', 'timezone',
-          'trialGranted', 'trialGrantedAt', 'trialMinutesCredited',
-          'plan', 'minutesBalance', 'status', 'statusReason', 'todayCalls', 'totalCalls',
-          'createdAt', 'updatedAt', 'lastCallAt'
-        ]) &&
-        d.tenantId == tid && reqStr(d, 'businessName', 1, 120) && optStr(d, 'businessType', 80) &&
-        isValidId(d.ownerUid) && reqStr(d, 'ownerName', 1, 100) && reqStr(d, 'ownerEmail', 3, 254) &&
-        optStr(d, 'phone', 30) && optStr(d, 'address', 250) && optStr(d, 'websiteUrl', 200) &&
-        (!('setup' in d) || isValidTenantSetup(d.setup)) &&
-        (!('aiSettings' in d) || isValidAiSettings(d.aiSettings)) &&
-        (!('officeHours' in d) || isValidOfficeHours(d.officeHours)) &&
-        (!('aiRules' in d) || isValidAiRules(d.aiRules)) &&
-        (!('liveData' in d) || isValidLiveData(d.liveData)) &&
-        (!('widgetKey' in d) || d.widgetKey == null || (isValidId(d.widgetKey) && d.widgetKey.size() >= 5)) &&
-        optStrList(d, 'allowedOrigins', 30, 8, 200) &&
-        (!('widgetSettings' in d) || isValidWidgetSettings(d.widgetSettings)) &&
-        (!('alertSettings' in d) || isValidAlertSettings(d.alertSettings)) &&
-        optBoolNN(d, 'recordingConsentEnabled') &&
-        (!('crmSettings' in d) || isValidCrmSettings(d.crmSettings)) &&
-        (!('securitySettings' in d) || isValidTenantSecuritySettings(d.securitySettings)) &&
-        (!('abuseSettings' in d) || isValidTenantAbuseSettings(d.abuseSettings)) &&
-        (!('billingPreferences' in d) || isValidBillingPreferences(d.billingPreferences)) &&
-        (!('language' in d) || d.language in ['bn', 'bn-en']) &&
-        (!('timezone' in d) || reqStr(d, 'timezone', 2, 60)) &&
-        optBoolNN(d, 'trialGranted') && optTs(d, 'trialGrantedAt') && optNumNN(d, 'trialMinutesCredited', 0, 60) &&
-        d.plan in ['trial', 'starter', 'growth', 'business'] && reqNum(d, 'minutesBalance', 0, 10000000) &&
-        d.status in ['active', 'paused', 'suspended'] && optStr(d, 'statusReason', 300) &&
-        reqNum(d, 'todayCalls', 0, 10000000) && reqNum(d, 'totalCalls', 0, 100000000) &&
-        d.createdAt is timestamp && optTs(d, 'updatedAt') && optTs(d, 'lastCallAt');
+        (!ak.hasAny(['timezone']) || reqStr(d, 'timezone', 2, 60));
     }
 
     function isValidTenantAdminFields(d, ak) {
@@ -580,6 +538,236 @@ service cloud.firestore {
         (!ak.hasAny(['trialGranted']) || d.trialGranted is bool) &&
         (!ak.hasAny(['trialGrantedAt']) || d.trialGrantedAt == null || d.trialGrantedAt is timestamp) &&
         (!ak.hasAny(['trialMinutesCredited']) || reqNum(d, 'trialMinutesCredited', 0, 60));
+    }
+
+    function isValidTenantBase(d, tid) {
+      return d.keys().hasAll(['tenantId', 'businessName', 'ownerUid', 'ownerName', 'ownerEmail', 'plan', 'minutesBalance', 'status', 'todayCalls', 'totalCalls', 'createdAt']) &&
+        d.keys().hasOnly([
+          'tenantId', 'businessName', 'businessType', 'ownerUid', 'ownerName', 'ownerEmail',
+          'phone', 'address', 'websiteUrl', 'setup', 'aiSettings', 'officeHours',
+          'aiRules', 'liveData', 'widgetKey', 'allowedOrigins', 'widgetSettings',
+          'alertSettings', 'recordingConsentEnabled', 'crmSettings',
+          'securitySettings', 'abuseSettings', 'billingPreferences', 'language', 'timezone',
+          'trialGranted', 'trialGrantedAt', 'trialMinutesCredited',
+          'plan', 'minutesBalance', 'status', 'statusReason', 'todayCalls', 'totalCalls',
+          'createdAt', 'updatedAt', 'lastCallAt'
+        ]) &&
+        d.tenantId == tid && isValidId(d.ownerUid) && reqStr(d, 'ownerEmail', 3, 254) &&
+        d.createdAt is timestamp && optTs(d, 'lastCallAt');
+    }
+
+    function isValidTenant(d, tid) {
+      let keys = d.keys();
+      return isValidTenantBase(d, tid) && optTs(d, 'updatedAt') &&
+        isValidTenantAdminFields(d, keys) &&
+        isValidTenantOptionalAndEditable(d, keys);
+    }
+
+    function canUpdateTenant(tid, inc, ex) {
+      let ak = inc.diff(ex).affectedKeys();
+      let adm = isSuperAdmin();
+      let sandbox = adm && (isDemoTenant(tid) || tid == 'xona_test_shop');
+      let checkKeys = sandbox ? inc.keys() : ak;
+      let ownerActive = isOwnerData(ex) && (!('status' in ex) || ex.status != 'suspended');
+      let isTrialClaim = !sandbox && ownerActive &&
+        (!('trialGranted' in ex) || ex.trialGranted != true) &&
+        (!('minutesBalance' in ex) || ex.minutesBalance == 0) &&
+        inc.trialGranted == true && inc.trialGrantedAt == request.time &&
+        isExpectedTrialMinutes(inc.minutesBalance) &&
+        inc.trialMinutesCredited == inc.minutesBalance &&
+        ak.hasOnly(['minutesBalance', 'trialGranted', 'trialGrantedAt', 'trialMinutesCredited', 'plan']);
+      return isTrialClaim || (
+        (
+          sandbox ? (
+            isValidTenantBase(inc, tid) && (!('updatedAt' in inc) || inc.updatedAt == request.time)
+          ) : (
+            !ak.hasAny(['tenantId', 'ownerUid', 'ownerEmail', 'createdAt']) &&
+            (!ak.hasAny(['updatedAt']) || inc.updatedAt == request.time) && (
+              (
+                adm && ak.hasOnly([
+                  'businessName', 'businessType', 'ownerName', 'phone', 'address', 'websiteUrl',
+                  'setup', 'aiSettings', 'officeHours', 'aiRules', 'liveData',
+                  'widgetKey', 'allowedOrigins', 'widgetSettings', 'alertSettings',
+                  'recordingConsentEnabled', 'crmSettings', 'securitySettings', 'abuseSettings',
+                  'billingPreferences', 'language', 'timezone',
+                  'trialGranted', 'trialGrantedAt', 'trialMinutesCredited',
+                  'plan', 'minutesBalance', 'status', 'statusReason', 'todayCalls', 'totalCalls', 'updatedAt'
+                ])
+              ) || (
+                ownerActive && ak.hasOnly([
+                  'businessName', 'businessType', 'ownerName', 'phone', 'address', 'websiteUrl',
+                  'setup', 'aiSettings', 'officeHours', 'aiRules', 'liveData',
+                  'widgetKey', 'allowedOrigins', 'widgetSettings', 'alertSettings',
+                  'recordingConsentEnabled', 'crmSettings', 'securitySettings', 'abuseSettings',
+                  'billingPreferences', 'language', 'timezone', 'updatedAt'
+                ])
+              )
+            )
+          )
+        ) &&
+        isValidTenantAdminFields(inc, checkKeys) &&
+        isValidTenantOptionalAndEditable(inc, checkKeys)
+      );
+    }
+
+    function canWriteKnowledgeItem(tid, inc, ex, res) {
+      let adm = isSuperAdmin();
+      let sandbox = adm && (isDemoTenant(tid) || tid == 'xona_test_shop');
+      let own = isTenantOwner(tid);
+      return sandbox || (
+        res == null ? (inc.createdAt == request.time && own) : (
+          (own || adm) && inc.tenantId == ex.tenantId && inc.createdAt == ex.createdAt &&
+          inc.diff(ex).affectedKeys().hasOnly(['type', 'category', 'title', 'body', 'active', 'sortOrder', 'updatedAt'])
+        )
+      );
+    }
+
+    function canWritePublicWidget(wkey, inc, ex, res) {
+      let adm = isSuperAdmin();
+      let isReserved = wkey in ['xona_demo_live_key', 'xona_test_shop_key'];
+      let tid = res == null ? inc.tenantId : ex.tenantId;
+      return (adm && isReserved) || (
+        !isReserved && (adm || isTenantOwner(tid)) && (
+          res == null || (
+            inc.widgetKey == ex.widgetKey && inc.tenantId == ex.tenantId &&
+            inc.diff(ex).affectedKeys().hasOnly([
+              'businessName', 'botName', 'color', 'position', 'welcomeText',
+              'maxCallDurationMinutes', 'widgetRateLimitPerMinute', 'updatedAt'
+            ])
+          )
+        )
+      );
+    }
+
+    function canWriteStaffInvite(tid, inc, ex, res) {
+      let ooa = isOwnerOrAdmin(tid);
+      return (res == null && inc.status == 'pending' && inc.createdAt == request.time && ooa) || (
+        res != null &&
+        inc.email == ex.email && inc.name == ex.name &&
+        inc.extension == ex.extension && inc.token == ex.token &&
+        inc.expiresAt == ex.expiresAt && inc.createdAt == ex.createdAt && (
+          (ooa && inc.diff(ex).affectedKeys().hasOnly(['status']) && inc.status in ['pending', 'revoked']) ||
+          (
+            request.auth.token.email != null &&
+            ex.email.lower() == request.auth.token.email.lower() &&
+            ex.status == 'pending' && ex.expiresAt > request.time &&
+            inc.status == 'accepted' && inc.acceptedByUid == request.auth.uid &&
+            inc.acceptedAt == request.time &&
+            inc.diff(ex).affectedKeys().hasOnly(['status', 'acceptedByUid', 'acceptedAt']) &&
+            existsAfter(/databases/$(database)/documents/tenants/$(tid)/staff/$(request.auth.uid))
+          )
+        )
+      );
+    }
+
+    function canWriteBillingOrder(tid, orderId, inc, ex, res) {
+      let own = isTenantOwner(tid);
+      return (
+        res == null && orderId.matches('^XN-[0-9]{6}$') &&
+        inc.createdByUid == request.auth.uid && inc.status == 'pending' &&
+        inc.creditedMinutes == 0 && (!('paidAt' in inc) || inc.paidAt == null) &&
+        (!('expiresAt' in inc) || inc.expiresAt == null) &&
+        inc.createdAt == request.time && matchesActivePlan(inc, true) && own
+      ) || (
+        res != null &&
+        inc.orderId == ex.orderId && inc.tenantId == ex.tenantId &&
+        inc.createdByUid == ex.createdByUid && inc.planId == ex.planId &&
+        inc.planSnapshot == ex.planSnapshot && inc.amountBdt == ex.amountBdt &&
+        inc.createdAt == ex.createdAt && (
+          (
+            ex.status == 'pending' && own &&
+            inc.creditedMinutes == 0 && inc.status in ['pending', 'expired'] &&
+            inc.diff(ex).affectedKeys().hasOnly([
+              'status', 'tenantTrxNote', 'paymentSessionId', 'paymentWallet', 'paymentMethod', 'paymentSessionExpiresAt'
+            ])
+          ) || (
+            isSuperAdmin() && inc.isManual == true &&
+            inc.reviewedByUid == request.auth.uid && inc.reviewedAt == request.time &&
+            inc.manualNote is string && inc.manualNote.size() >= 3 && (
+              (
+                ex.status == 'pending' && inc.status == 'manual-approved' &&
+                inc.creditedMinutes == ex.planSnapshot.totalMinutes && inc.paidAt == request.time &&
+                inc.diff(ex).affectedKeys().hasOnly([
+                  'status', 'creditedMinutes', 'paidAt', 'expiresAt', 'manualNote',
+                  'reviewedByUid', 'reviewedByEmail', 'reviewedAt', 'isManual'
+                ])
+              ) || (
+                ex.status == 'pending' && inc.status == 'rejected' && inc.creditedMinutes == 0 &&
+                inc.diff(ex).affectedKeys().hasOnly([
+                  'status', 'creditedMinutes', 'manualNote', 'reviewedByUid', 'reviewedByEmail', 'reviewedAt', 'isManual'
+                ])
+              ) || (
+                ex.status in ['paid', 'manual-approved'] && inc.status == 'refunded' && inc.refundedAt == request.time &&
+                inc.diff(ex).affectedKeys().hasOnly([
+                  'status', 'refundedAt', 'refundedMinutes', 'manualNote',
+                  'reviewedByUid', 'reviewedByEmail', 'reviewedAt', 'isManual'
+                ])
+              )
+            )
+          )
+        )
+      );
+    }
+
+    function canWritePublicInvite(token, inc, ex, res) {
+      let tid = res == null ? inc.tenantId : ex.tenantId;
+      let ooa = isOwnerOrAdmin(tid);
+      return (res == null && token.size() >= 16 && inc.status == 'pending' && inc.createdAt == request.time && ooa) || (
+        res != null && isSignedIn() &&
+        inc.token == ex.token && inc.tenantId == ex.tenantId &&
+        inc.inviteId == ex.inviteId && inc.businessName == ex.businessName &&
+        inc.inviteeName == ex.inviteeName && inc.inviteeEmail == ex.inviteeEmail &&
+        inc.extension == ex.extension && inc.expiresAt == ex.expiresAt &&
+        inc.createdAt == ex.createdAt && inc.diff(ex).affectedKeys().hasOnly(['status']) && (
+          (ooa && inc.status in ['pending', 'revoked']) || (
+            request.auth.token.email != null &&
+            ex.inviteeEmail.lower() == request.auth.token.email.lower() &&
+            ex.status == 'pending' && ex.expiresAt > request.time &&
+            inc.status == 'accepted' &&
+            existsAfter(/databases/$(database)/documents/tenants/$(ex.tenantId)/staff/$(request.auth.uid))
+          )
+        )
+      );
+    }
+
+    function canWriteSimPairingCode(inc, ex, res) {
+      let tid = res == null ? inc.tenantId : ex.tenantId;
+      let ooa = isOwnerOrAdmin(tid);
+      return (res == null && inc.status == 'pending' && inc.createdAt == request.time && inc.expiresAt > request.time && ooa) || (
+        res != null &&
+        inc.code == ex.code && inc.tenantId == ex.tenantId &&
+        inc.businessName == ex.businessName && inc.expiresAt == ex.expiresAt &&
+        inc.createdAt == ex.createdAt && (
+          (ooa && inc.status == 'revoked' && inc.diff(ex).affectedKeys().hasOnly(['status'])) ||
+          (ex.status == 'pending' && ex.expiresAt > request.time && inc.status == 'claimed' && inc.claimedAt == request.time && inc.diff(ex).affectedKeys().hasOnly(['status', 'claimedAt', 'claimedDeviceId', 'claimedDeviceModel']))
+        )
+      );
+    }
+
+    function canWriteSimGatewayLink(inc, ex, res) {
+      let tid = ex.tenantId;
+      let ooa = isOwnerOrAdmin(tid);
+      return (res == null && inc.status == 'active' && inc.pairedAt == request.time && inc.lastSeenAt == request.time && claimsValidSimPairingCode(inc, inc.tenantId)) || (
+        res != null &&
+        inc.gatewayKey == ex.gatewayKey && inc.tenantId == tid &&
+        inc.businessName == ex.businessName && inc.deviceId == ex.deviceId &&
+        inc.pairedAt == ex.pairedAt && (
+          (
+            (ooa || isActiveTenantStaff(tid)) && (
+              (ex.status == 'active' && inc.status == 'active' && inc.diff(ex).affectedKeys().hasOnly(['activeCommand', 'updatedAt'])) ||
+              (ooa && inc.status == 'unpaired' && inc.diff(ex).affectedKeys().hasOnly(['status', 'activeCommand', 'updatedAt']))
+            )
+          ) || (
+            ex.status == 'active' &&
+            inc.diff(ex).affectedKeys().hasOnly([
+              'deviceModel', 'simNumber', 'operatorName', 'batteryLevel', 'signalLevel',
+              'activeSimSlot', 'paused', 'callState', 'todayOutgoing', 'todayIncoming', 'todayMissed',
+              'dailyDialCount', 'dailyDialLimit', 'dailyDialDateKey',
+              'activeCommand', 'liveIncomingCall', 'lastMissedCall', 'lastSeenAt', 'updatedAt', 'status'
+            ])
+          )
+        )
+      );
     }
 
     function matchesTrialDoc(d, mins) {
@@ -709,45 +897,52 @@ service cloud.firestore {
     }
 
     function canHandlerUpdateIncomingCall(tid, inc, ex, ak) {
-      return (
-        ex.status == 'ringing' && inc.status == 'answered' && inc.answeredBy == request.auth.uid &&
-        reqStr(inc, 'answeredByName', 1, 100) && inc.answeredAt == request.time &&
-        ak.hasOnly(['status', 'answeredBy', 'answeredByName', 'answeredAt'])
-      ) || (
-        ex.status == 'ringing' && inc.status == 'ringing' && isValidDeclineList(inc, ex) && ak.hasOnly(['declinedBy'])
-      ) || (
-        ex.status == 'ringing' && inc.status == 'missed' && inc.endedAt == request.time && (
-          (isValidDeclineList(inc, ex) && ak.hasOnly(['status', 'declinedBy', 'endedAt'])) ||
-          ((!('createdAt' in ex) || !(ex.createdAt is timestamp) || request.time >= ex.createdAt + duration.value(40, 's')) && ak.hasOnly(['status', 'endedAt']))
+      let own = isTenantOwner(tid);
+      let staff = isActiveTenantStaff(tid);
+      let sandboxAdm = isDemoOrSupportAdmin(tid);
+      let handlerOk = own || staff || sandboxAdm;
+      let canForceEnd = own || sandboxAdm;
+      return handlerOk && (
+        (
+          ex.status == 'ringing' && inc.status == 'answered' && inc.answeredBy == request.auth.uid &&
+          reqStr(inc, 'answeredByName', 1, 100) && inc.answeredAt == request.time &&
+          ak.hasOnly(['status', 'answeredBy', 'answeredByName', 'answeredAt'])
+        ) || (
+          ex.status == 'ringing' && inc.status == 'ringing' && isValidDeclineList(inc, ex) && ak.hasOnly(['declinedBy'])
+        ) || (
+          ex.status == 'ringing' && inc.status == 'missed' && inc.endedAt == request.time && (
+            (isValidDeclineList(inc, ex) && ak.hasOnly(['status', 'declinedBy', 'endedAt'])) ||
+            ((!('createdAt' in ex) || !(ex.createdAt is timestamp) || request.time >= ex.createdAt + duration.value(40, 's')) && ak.hasOnly(['status', 'endedAt']))
+          )
+        ) || (
+          ex.status == 'answered' && ex.answeredBy == request.auth.uid && inc.status == 'answered' &&
+          inc.answeredBy == ex.answeredBy && optStr(inc, 'staffAnswer', 20000) &&
+          (!('staffIce' in inc) || (inc.staffIce is list && inc.staffIce.size() <= 80)) &&
+          ak.hasOnly(['staffAnswer', 'staffIce'])
+        ) || (
+          ex.status == 'answered' && ex.answeredBy == request.auth.uid && isValidDeclineList(inc, ex) &&
+          (!('answeredBy' in inc) || inc.answeredBy == null) &&
+          (!('answeredByName' in inc) || inc.answeredByName == null) &&
+          (!('answeredAt' in inc) || inc.answeredAt == null) &&
+          (!('staffAnswer' in inc) || inc.staffAnswer == null) && (
+            (inc.status == 'ringing' && ak.hasOnly(['status', 'answeredBy', 'answeredByName', 'answeredAt', 'staffAnswer', 'declinedBy'])) ||
+            (inc.status == 'missed' && inc.endedAt == request.time && ak.hasOnly(['status', 'answeredBy', 'answeredByName', 'answeredAt', 'staffAnswer', 'declinedBy', 'endedAt']))
+          )
+        ) || (
+          ((ex.status == 'answered' && (ex.answeredBy == request.auth.uid || canForceEnd)) ||
+           (ex.status == 'ringing' && canForceEnd)) &&
+          inc.status == 'ended' && inc.endedAt == request.time && optNum(inc, 'durationSeconds', 0, 86400) &&
+          ak.hasOnly(['status', 'endedAt', 'durationSeconds'])
+        ) || (
+          ex.status == 'answered' && own && inc.status == 'answered' &&
+          inc.supervisorWhisperAt == request.time && optStr(inc, 'supervisorWhisper', 500) &&
+          optStr(inc, 'supervisorWhisperBy', 100) &&
+          ak.hasOnly(['supervisorWhisper', 'supervisorWhisperAt', 'supervisorWhisperBy'])
+        ) || (
+          ex.status == 'answered' && own && inc.status == 'answered' &&
+          inc.answeredBy == request.auth.uid && reqStr(inc, 'answeredByName', 1, 100) &&
+          inc.answeredAt == request.time && ak.hasOnly(['answeredBy', 'answeredByName', 'answeredAt'])
         )
-      ) || (
-        ex.status == 'answered' && ex.answeredBy == request.auth.uid && inc.status == 'answered' &&
-        inc.answeredBy == ex.answeredBy && optStr(inc, 'staffAnswer', 20000) &&
-        (!('staffIce' in inc) || (inc.staffIce is list && inc.staffIce.size() <= 80)) &&
-        ak.hasOnly(['staffAnswer', 'staffIce'])
-      ) || (
-        ex.status == 'answered' && ex.answeredBy == request.auth.uid && isValidDeclineList(inc, ex) &&
-        (!('answeredBy' in inc) || inc.answeredBy == null) &&
-        (!('answeredByName' in inc) || inc.answeredByName == null) &&
-        (!('answeredAt' in inc) || inc.answeredAt == null) &&
-        (!('staffAnswer' in inc) || inc.staffAnswer == null) && (
-          (inc.status == 'ringing' && ak.hasOnly(['status', 'answeredBy', 'answeredByName', 'answeredAt', 'staffAnswer', 'declinedBy'])) ||
-          (inc.status == 'missed' && inc.endedAt == request.time && ak.hasOnly(['status', 'answeredBy', 'answeredByName', 'answeredAt', 'staffAnswer', 'declinedBy', 'endedAt']))
-        )
-      ) || (
-        ((ex.status == 'answered' && (ex.answeredBy == request.auth.uid || isTenantOwner(tid) || isDemoOrSupportAdmin(tid))) ||
-         (ex.status == 'ringing' && (isTenantOwner(tid) || isDemoOrSupportAdmin(tid)))) &&
-        inc.status == 'ended' && inc.endedAt == request.time && optNum(inc, 'durationSeconds', 0, 86400) &&
-        ak.hasOnly(['status', 'endedAt', 'durationSeconds'])
-      ) || (
-        ex.status == 'answered' && isTenantOwner(tid) && inc.status == 'answered' &&
-        inc.supervisorWhisperAt == request.time && optStr(inc, 'supervisorWhisper', 500) &&
-        optStr(inc, 'supervisorWhisperBy', 100) &&
-        ak.hasOnly(['supervisorWhisper', 'supervisorWhisperAt', 'supervisorWhisperBy'])
-      ) || (
-        ex.status == 'answered' && isTenantOwner(tid) && inc.status == 'answered' &&
-        inc.answeredBy == request.auth.uid && reqStr(inc, 'answeredByName', 1, 100) &&
-        inc.answeredAt == request.time && ak.hasOnly(['answeredBy', 'answeredByName', 'answeredAt'])
       );
     }
 
@@ -1320,76 +1515,30 @@ service cloud.firestore {
             incoming().status == 'active' && incoming().todayCalls == 0 && incoming().totalCalls == 0
           )
         );
-      allow update: if isSignedIn() && isValidId(tenantId) && (
-        (
-          isSuperAdmin() && (isDemoTenant(tenantId) || tenantId == 'xona_test_shop') &&
-          isValidTenant(incoming(), tenantId) &&
-          (!('updatedAt' in incoming()) || incoming().updatedAt == request.time)
-        ) || (
-          !incoming().diff(existing()).affectedKeys().hasAny(['tenantId', 'ownerUid', 'ownerEmail', 'createdAt']) && (
-            (
-              isValidTenantEditableChanges(incoming(), incoming().diff(existing()).affectedKeys()) && (
-                (
-                  isSuperAdmin() &&
-                  incoming().diff(existing()).affectedKeys().hasOnly([
-                    'businessName', 'businessType', 'ownerName', 'phone', 'address', 'websiteUrl',
-                    'setup', 'aiSettings', 'officeHours', 'aiRules', 'liveData',
-                    'widgetKey', 'allowedOrigins', 'widgetSettings', 'alertSettings',
-                    'recordingConsentEnabled', 'crmSettings', 'securitySettings', 'abuseSettings',
-                    'billingPreferences', 'language', 'timezone',
-                    'trialGranted', 'trialGrantedAt', 'trialMinutesCredited',
-                    'plan', 'minutesBalance', 'status', 'statusReason', 'todayCalls', 'totalCalls', 'updatedAt'
-                  ]) &&
-                  isValidTenantAdminFields(incoming(), incoming().diff(existing()).affectedKeys())
-                ) || (
-                  isOwnerData(existing()) && (!('status' in existing()) || existing().status != 'suspended') &&
-                  incoming().diff(existing()).affectedKeys().hasOnly([
-                    'businessName', 'businessType', 'ownerName', 'phone', 'address', 'websiteUrl',
-                    'setup', 'aiSettings', 'officeHours', 'aiRules', 'liveData',
-                    'widgetKey', 'allowedOrigins', 'widgetSettings', 'alertSettings',
-                    'recordingConsentEnabled', 'crmSettings', 'securitySettings', 'abuseSettings',
-                    'billingPreferences', 'language', 'timezone', 'updatedAt'
-                  ])
-                )
-              )
-            ) || (
-              isOwnerData(existing()) && (!('status' in existing()) || existing().status != 'suspended') &&
-              (!('trialGranted' in existing()) || existing().trialGranted != true) &&
-              (!('minutesBalance' in existing()) || existing().minutesBalance == 0) &&
-              incoming().trialGranted == true && incoming().trialGrantedAt == request.time &&
-              isExpectedTrialMinutes(incoming().minutesBalance) &&
-              incoming().trialMinutesCredited == incoming().minutesBalance &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'minutesBalance', 'trialGranted', 'trialGrantedAt', 'trialMinutesCredited', 'plan'
-              ])
-            )
-          )
-        )
-      );
+      allow update: if isSignedIn() && isValidId(tenantId) && canUpdateTenant(tenantId, incoming(), existing());
       allow delete: if isSignedIn() && isValidId(tenantId) && (isSuperAdmin() || existing().ownerUid == request.auth.uid);
 
       match /{sub}/{docId} {
         allow get: if isValidId(tenantId) && (
-          ((sub in ['incomingCalls', 'supervisorLogs', 'callbackTickets', 'customers', 'integrations', 'apiKeys', 'webhookLogs', 'knowledgeVersions', 'orders', 'inboxTasks', 'aiAgents', 'automations'] || (sub in ['knowledgeItems', 'calls', 'outboundLocks', 'callbacks'] && isValidId(docId))) && isMemberOrAdmin(tenantId)) ||
-          (sub in ['staffInvites', 'alerts', 'campaigns', 'billingOrders', 'crmExportLogs'] && isOwnerOrAdmin(tenantId))
+          isOwnerOrAdmin(tenantId) ||
+          ((sub in ['incomingCalls', 'supervisorLogs', 'callbackTickets', 'customers', 'integrations', 'apiKeys', 'webhookLogs', 'knowledgeVersions', 'orders', 'inboxTasks', 'aiAgents', 'automations'] || (sub in ['knowledgeItems', 'calls', 'outboundLocks', 'callbacks'] && isValidId(docId))) && isActiveTenantStaff(tenantId))
+        ) && (
+          sub in ['incomingCalls', 'supervisorLogs', 'callbackTickets', 'customers', 'integrations', 'apiKeys', 'webhookLogs', 'knowledgeVersions', 'orders', 'inboxTasks', 'aiAgents', 'automations', 'staffInvites', 'alerts', 'campaigns', 'billingOrders', 'crmExportLogs'] ||
+          (sub in ['knowledgeItems', 'calls', 'outboundLocks', 'callbacks'] && isValidId(docId))
         );
         allow list: if isValidId(tenantId) && (
-          (sub in ['knowledgeItems', 'calls', 'staff', 'incomingCalls', 'supervisorLogs', 'outboundLocks', 'callbacks', 'callbackTickets', 'customers', 'integrations', 'apiKeys', 'webhookLogs', 'knowledgeVersions', 'orders', 'inboxTasks', 'aiAgents', 'automations'] && isMemberOrAdmin(tenantId)) ||
-          (sub in ['staffInvites', 'alerts', 'campaigns', 'billingOrders', 'crmExportLogs'] && isOwnerOrAdmin(tenantId))
-        );
+          isOwnerOrAdmin(tenantId) ||
+          (sub in ['knowledgeItems', 'calls', 'staff', 'incomingCalls', 'supervisorLogs', 'outboundLocks', 'callbacks', 'callbackTickets', 'customers', 'integrations', 'apiKeys', 'webhookLogs', 'knowledgeVersions', 'orders', 'inboxTasks', 'aiAgents', 'automations'] && isActiveTenantStaff(tenantId))
+        ) && sub in ['knowledgeItems', 'calls', 'staff', 'incomingCalls', 'supervisorLogs', 'outboundLocks', 'callbacks', 'callbackTickets', 'customers', 'integrations', 'apiKeys', 'webhookLogs', 'knowledgeVersions', 'orders', 'inboxTasks', 'aiAgents', 'automations', 'staffInvites', 'alerts', 'campaigns', 'billingOrders', 'crmExportLogs'];
         allow delete: if isValidId(tenantId) && isValidId(docId) && (
-          (sub in ['knowledgeItems', 'staff', 'staffInvites', 'incomingCalls', 'callbacks', 'callbackTickets', 'campaigns', 'crmExportLogs', 'apiKeys', 'webhookLogs', 'knowledgeVersions', 'orders', 'aiAgents', 'automations'] && isOwnerOrAdmin(tenantId)) ||
-          (sub in ['customers', 'inboxTasks'] && isMemberOrAdmin(tenantId))
-        );
+          isOwnerOrAdmin(tenantId) || (sub in ['customers', 'inboxTasks'] && isActiveTenantStaff(tenantId))
+        ) && sub in ['knowledgeItems', 'staff', 'staffInvites', 'incomingCalls', 'callbacks', 'callbackTickets', 'campaigns', 'crmExportLogs', 'apiKeys', 'webhookLogs', 'knowledgeVersions', 'orders', 'aiAgents', 'automations', 'customers', 'inboxTasks'];
       }
 
       match /knowledgeItems/{itemId} {
         allow create, update: if isValidId(tenantId) && isValidId(itemId) &&
-          isValidKnowledgeItem(incoming(), tenantId) && incoming().updatedAt == request.time && (
-            (isSuperAdmin() && (isDemoTenant(tenantId) || tenantId == 'xona_test_shop')) ||
-            (resource == null && incoming().createdAt == request.time && isTenantOwner(tenantId)) ||
-            (resource != null && incoming().tenantId == existing().tenantId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['type', 'category', 'title', 'body', 'active', 'sortOrder', 'updatedAt']) && isOwnerOrAdmin(tenantId))
-          );
+          isValidKnowledgeItem(incoming(), tenantId) && incoming().updatedAt == request.time &&
+          canWriteKnowledgeItem(tenantId, incoming(), existing(), resource);
       }
 
       match /calls/{sessionId} {
@@ -1441,26 +1590,7 @@ service cloud.firestore {
 
       match /staffInvites/{inviteId} {
         allow create, update: if isSignedIn() && isValidId(tenantId) && isValidId(inviteId) &&
-          isValidStaffInvite(incoming()) && (
-            (resource == null && incoming().status == 'pending' && incoming().createdAt == request.time && isOwnerOrAdmin(tenantId)) ||
-            (
-              resource != null &&
-              incoming().email == existing().email && incoming().name == existing().name &&
-              incoming().extension == existing().extension && incoming().token == existing().token &&
-              incoming().expiresAt == existing().expiresAt && incoming().createdAt == existing().createdAt && (
-                (isOwnerOrAdmin(tenantId) && incoming().diff(existing()).affectedKeys().hasOnly(['status']) && incoming().status in ['pending', 'revoked']) ||
-                (
-                  request.auth.token.email != null &&
-                  existing().email.lower() == request.auth.token.email.lower() &&
-                  existing().status == 'pending' && existing().expiresAt > request.time &&
-                  incoming().status == 'accepted' && incoming().acceptedByUid == request.auth.uid &&
-                  incoming().acceptedAt == request.time &&
-                  incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedByUid', 'acceptedAt']) &&
-                  existsAfter(/databases/$(database)/documents/tenants/$(tenantId)/staff/$(request.auth.uid))
-                )
-              )
-            )
-          );
+          isValidStaffInvite(incoming()) && canWriteStaffInvite(tenantId, incoming(), existing(), resource);
       }
 
       match /incomingCalls/{callId} {
@@ -1479,7 +1609,7 @@ service cloud.firestore {
             )
           );
         allow update: if isSignedIn() && isValidId(tenantId) && isValidId(callId) && (
-          (canHandleIncomingCall(tenantId) && canHandlerUpdateIncomingCall(tenantId, incoming(), existing(), incoming().diff(existing()).affectedKeys())) ||
+          canHandlerUpdateIncomingCall(tenantId, incoming(), existing(), incoming().diff(existing()).affectedKeys()) ||
           canSupportMerchantEnrichCall(tenantId, incoming(), existing(), incoming().diff(existing()).affectedKeys())
         );
       }
@@ -1520,7 +1650,7 @@ service cloud.firestore {
             )
           );
         allow delete: if isValidId(tenantId) && isValidId(phone) && (
-          isOwnerOrAdmin(tenantId) || (isActiveTenantMember(tenantId) && existing().staffId == request.auth.uid)
+          isSuperAdmin() || isTenantOwner(tenantId) || (isActiveTenantStaff(tenantId) && existing().staffId == request.auth.uid)
         );
       }
 
@@ -1590,57 +1720,8 @@ service cloud.firestore {
 
       match /billingOrders/{orderId} {
         allow create, update: if isSignedIn() && isValidId(tenantId) && isValidId(orderId) &&
-          isValidBillingOrder(incoming(), tenantId, orderId) && (
-            (
-              resource == null && orderId.matches('^XN-[0-9]{6}$') &&
-              incoming().createdByUid == request.auth.uid && incoming().status == 'pending' &&
-              incoming().creditedMinutes == 0 && (!('paidAt' in incoming()) || incoming().paidAt == null) &&
-              (!('expiresAt' in incoming()) || incoming().expiresAt == null) &&
-              incoming().createdAt == request.time && matchesActivePlan(incoming(), true) &&
-              isTenantOwner(tenantId)
-            ) || (
-              resource != null &&
-              incoming().orderId == existing().orderId && incoming().tenantId == existing().tenantId &&
-              incoming().createdByUid == existing().createdByUid && incoming().planId == existing().planId &&
-              incoming().planSnapshot == existing().planSnapshot && incoming().amountBdt == existing().amountBdt &&
-              incoming().createdAt == existing().createdAt && (
-                (
-                  existing().status == 'pending' && isTenantOwner(tenantId) &&
-                  incoming().creditedMinutes == 0 && incoming().status in ['pending', 'expired'] &&
-                  incoming().diff(existing()).affectedKeys().hasOnly([
-                    'status', 'tenantTrxNote', 'paymentSessionId', 'paymentWallet', 'paymentMethod', 'paymentSessionExpiresAt'
-                  ])
-                ) || (
-                  isSuperAdmin() && incoming().isManual == true &&
-                  incoming().reviewedByUid == request.auth.uid && incoming().reviewedAt == request.time &&
-                  incoming().manualNote is string && incoming().manualNote.size() >= 3 && (
-                    (
-                      existing().status == 'pending' && incoming().status == 'manual-approved' &&
-                      incoming().creditedMinutes == existing().planSnapshot.totalMinutes &&
-                      incoming().paidAt == request.time &&
-                      incoming().diff(existing()).affectedKeys().hasOnly([
-                        'status', 'creditedMinutes', 'paidAt', 'expiresAt', 'manualNote',
-                        'reviewedByUid', 'reviewedByEmail', 'reviewedAt', 'isManual'
-                      ])
-                    ) || (
-                      existing().status == 'pending' && incoming().status == 'rejected' &&
-                      incoming().creditedMinutes == 0 &&
-                      incoming().diff(existing()).affectedKeys().hasOnly([
-                        'status', 'creditedMinutes', 'manualNote', 'reviewedByUid', 'reviewedByEmail', 'reviewedAt', 'isManual'
-                      ])
-                    ) || (
-                      existing().status in ['paid', 'manual-approved'] && incoming().status == 'refunded' &&
-                      incoming().refundedAt == request.time &&
-                      incoming().diff(existing()).affectedKeys().hasOnly([
-                        'status', 'refundedAt', 'refundedMinutes', 'manualNote',
-                        'reviewedByUid', 'reviewedByEmail', 'reviewedAt', 'isManual'
-                      ])
-                    )
-                  )
-                )
-              )
-            )
-          );
+          isValidBillingOrder(incoming(), tenantId, orderId) &&
+          canWriteBillingOrder(tenantId, orderId, incoming(), existing(), resource);
       }
 
       match /simGateway/{docId} {
@@ -1734,7 +1815,7 @@ service cloud.firestore {
 
       match /aiAgents/{agentId} {
         allow create, update: if isValidId(tenantId) && isValidId(agentId) &&
-          (isTenantOwner(tenantId) || (isDemoTenant(tenantId) && isSuperAdmin())) &&
+          (isTenantOwner(tenantId) || ((isDemoTenant(tenantId) || tenantId == 'xona_test_shop') && isSuperAdmin())) &&
           isValidAiAgentProfile(incoming(), tenantId) && incoming().updatedAt == request.time && (
             (resource == null && incoming().createdAt == request.time) ||
             (resource != null && incoming().tenantId == existing().tenantId && incoming().createdAt == existing().createdAt)
@@ -1752,48 +1833,16 @@ service cloud.firestore {
 
     match /simPairingCodes/{code} {
       allow get: if code.matches('^[A-Z0-9]{8}$');
-      allow create, update: if code.matches('^[A-Z0-9]{8}$') && isValidSimPairingCode(incoming(), code) && (
-        (resource == null && incoming().status == 'pending' && incoming().createdAt == request.time && incoming().expiresAt > request.time && isOwnerOrAdmin(incoming().tenantId)) ||
-        (
-          resource != null &&
-          incoming().code == existing().code && incoming().tenantId == existing().tenantId &&
-          incoming().businessName == existing().businessName && incoming().expiresAt == existing().expiresAt &&
-          incoming().createdAt == existing().createdAt && (
-            (isOwnerOrAdmin(existing().tenantId) && incoming().status == 'revoked' && incoming().diff(existing()).affectedKeys().hasOnly(['status'])) ||
-            (existing().status == 'pending' && existing().expiresAt > request.time && incoming().status == 'claimed' && incoming().claimedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedAt', 'claimedDeviceId', 'claimedDeviceModel']))
-          )
-        )
-      );
+      allow create, update: if code.matches('^[A-Z0-9]{8}$') && isValidSimPairingCode(incoming(), code) &&
+        canWriteSimPairingCode(incoming(), existing(), resource);
       allow delete: if code.matches('^[A-Z0-9]{8}$') && isOwnerOrAdmin(existing().tenantId);
     }
 
     match /simGatewayLinks/{gatewayKey} {
       allow get: if isValidId(gatewayKey) && gatewayKey.size() >= 32;
       allow create, update: if isValidId(gatewayKey) && gatewayKey.size() >= 32 &&
-        isValidSimGatewayLink(incoming(), gatewayKey) && (
-          (resource == null && incoming().status == 'active' && incoming().pairedAt == request.time && incoming().lastSeenAt == request.time && claimsValidSimPairingCode(incoming(), incoming().tenantId)) ||
-          (
-            resource != null &&
-            incoming().gatewayKey == existing().gatewayKey && incoming().tenantId == existing().tenantId &&
-            incoming().businessName == existing().businessName && incoming().deviceId == existing().deviceId &&
-            incoming().pairedAt == existing().pairedAt && (
-              (
-                isMemberOrAdmin(existing().tenantId) && (
-                  (existing().status == 'active' && incoming().status == 'active' && incoming().diff(existing()).affectedKeys().hasOnly(['activeCommand', 'updatedAt'])) ||
-                  (isOwnerOrAdmin(existing().tenantId) && incoming().status == 'unpaired' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'activeCommand', 'updatedAt']))
-                )
-              ) || (
-                existing().status == 'active' &&
-                incoming().diff(existing()).affectedKeys().hasOnly([
-                  'deviceModel', 'simNumber', 'operatorName', 'batteryLevel', 'signalLevel',
-                  'activeSimSlot', 'paused', 'callState', 'todayOutgoing', 'todayIncoming', 'todayMissed',
-                  'dailyDialCount', 'dailyDialLimit', 'dailyDialDateKey',
-                  'activeCommand', 'liveIncomingCall', 'lastMissedCall', 'lastSeenAt', 'updatedAt', 'status'
-                ])
-              )
-            )
-          )
-        );
+        isValidSimGatewayLink(incoming(), gatewayKey) &&
+        canWriteSimGatewayLink(incoming(), existing(), resource);
       allow delete: if isValidId(gatewayKey) && isOwnerOrAdmin(existing().tenantId);
     }
 
@@ -1804,43 +1853,15 @@ service cloud.firestore {
     match /publicWidgets/{widgetKey} {
       allow get: if isValidId(widgetKey);
       allow create, update: if isValidId(widgetKey) && isValidPublicWidget(incoming(), widgetKey) &&
-        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time) && (
-          (isSuperAdmin() && widgetKey in ['xona_demo_live_key', 'xona_test_shop_key']) ||
-          (resource == null && isOwnerOrAdmin(incoming().tenantId)) ||
-          (
-            resource != null && incoming().widgetKey == existing().widgetKey && incoming().tenantId == existing().tenantId &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'businessName', 'botName', 'color', 'position', 'welcomeText',
-              'maxCallDurationMinutes', 'widgetRateLimitPerMinute', 'updatedAt'
-            ]) &&
-            isOwnerOrAdmin(existing().tenantId)
-          )
-        );
+        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time) &&
+        canWritePublicWidget(widgetKey, incoming(), existing(), resource);
       allow delete: if isValidId(widgetKey) && isOwnerOrAdmin(existing().tenantId);
     }
 
     match /publicInvites/{token} {
       allow get: if isValidId(token) && token.size() >= 16;
-      allow create, update: if isValidId(token) && isValidPublicInvite(incoming(), token) && (
-        (resource == null && token.size() >= 16 && incoming().status == 'pending' && incoming().createdAt == request.time && isOwnerOrAdmin(incoming().tenantId)) ||
-        (
-          resource != null && isSignedIn() &&
-          incoming().token == existing().token && incoming().tenantId == existing().tenantId &&
-          incoming().inviteId == existing().inviteId && incoming().businessName == existing().businessName &&
-          incoming().inviteeName == existing().inviteeName && incoming().inviteeEmail == existing().inviteeEmail &&
-          incoming().extension == existing().extension && incoming().expiresAt == existing().expiresAt &&
-          incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['status']) && (
-            (isOwnerOrAdmin(existing().tenantId) && incoming().status in ['pending', 'revoked']) ||
-            (
-              request.auth.token.email != null &&
-              existing().inviteeEmail.lower() == request.auth.token.email.lower() &&
-              existing().status == 'pending' && existing().expiresAt > request.time &&
-              incoming().status == 'accepted' &&
-              existsAfter(/databases/$(database)/documents/tenants/$(existing().tenantId)/staff/$(request.auth.uid))
-            )
-          )
-        )
-      );
+      allow create, update: if isValidId(token) && isValidPublicInvite(incoming(), token) &&
+        canWritePublicInvite(token, incoming(), existing(), resource);
       allow delete: if isValidId(token) && isOwnerOrAdmin(existing().tenantId);
     }
 
@@ -1885,19 +1906,11 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(callId) &&
         (isSuperAdmin() || (resource != null && isLinkedTenantMember(existing().tenantId)));
       allow list: if isSignedIn() && (isSuperAdmin() || isLinkedTenantMember(existing().tenantId));
-      allow create, update: if isSignedIn() && isValidId(callId) && isValidCall(incoming(), callId) && (
-        (
-          resource == null && incoming().createdAt == request.time &&
-          exists(/databases/$(database)/documents/tenants/$(incoming().tenantId)) &&
-          (isSuperAdmin() || isLinkedTenantOwner(incoming().tenantId))
-        ) || (
-          resource != null &&
-          incoming().callId == existing().callId && incoming().tenantId == existing().tenantId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'durationSeconds', 'summary', 'callerName']) &&
-          (isSuperAdmin() || isLinkedTenantOwner(existing().tenantId))
-        )
-      );
+      allow create, update: if isSignedIn() && isValidId(callId) && isValidCall(incoming(), callId) &&
+        (isSuperAdmin() || isLinkedTenantOwner(resource == null ? incoming().tenantId : existing().tenantId)) && (
+          (resource == null && incoming().createdAt == request.time && exists(/databases/$(database)/documents/tenants/$(incoming().tenantId))) ||
+          (resource != null && incoming().callId == existing().callId && incoming().tenantId == existing().tenantId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'durationSeconds', 'summary', 'callerName']))
+        );
     }
   }
 }

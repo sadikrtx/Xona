@@ -21,6 +21,7 @@ import {
 } from '../lib/demoSalesUtils';
 import {
   DEMO_LAST_SESSION_STORAGE_KEY,
+  DEMO_VISITOR_QUOTA_EVENT,
   readVisitorDailyDemoCallCount,
   recordDemoSessionConnected,
   recordDemoSessionEnded,
@@ -84,6 +85,19 @@ export function DemoCallModal({ open, onClose }: DemoCallModalProps) {
 
   const activeDemoSessionIdRef = useRef<string | null>(null);
   const usageRecordedForSessionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const syncVisitorQuota = () => {
+      setVisitorCallsToday(readVisitorDailyDemoCallCount(todayKey));
+    };
+    syncVisitorQuota();
+    window.addEventListener(DEMO_VISITOR_QUOTA_EVENT, syncVisitorQuota);
+    window.addEventListener('storage', syncVisitorQuota);
+    return () => {
+      window.removeEventListener(DEMO_VISITOR_QUOTA_EVENT, syncVisitorQuota);
+      window.removeEventListener('storage', syncVisitorQuota);
+    };
+  }, [todayKey]);
 
   useEffect(() => {
     if (!open) {

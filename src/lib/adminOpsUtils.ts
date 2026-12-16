@@ -218,12 +218,42 @@ export async function seedAndEnablePublicDemoTx(
     demoDailyCapMinutes?: number;
     demoMaxCallsPerVisitorPerDay?: number;
     demoAllowedOrigins?: string[];
+    refreshAuthToken?: () => Promise<void>;
   },
 ): Promise<{
   demoTenantId: string;
   demoWidgetKey: string;
   knowledgeCount: number;
 }> {
+  const runWithTokenRetry = async <T>(fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn();
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: string }).code).toLowerCase()
+          : '';
+      const msg = err instanceof Error ? err.message.toLowerCase() : String(err ?? '').toLowerCase();
+      if (
+        params.refreshAuthToken &&
+        (code === 'permission-denied' ||
+          msg.includes('missing or insufficient permissions') ||
+          msg.includes('permission-denied'))
+      ) {
+        await params.refreshAuthToken();
+        return await fn();
+      }
+      throw err;
+    }
+  };
+
+  if (params.refreshAuthToken) {
+    try {
+      await params.refreshAuthToken();
+    } catch {
+      // Non-fatal pre-refresh; proceed and let Firestore report real errors if any
+    }
+  }
   const demoCapMinutes = Math.max(
     1,
     Math.min(15, Math.round(params.demoCapMinutes ?? params.existingLaunch.demoCapMinutes ?? 2)),
@@ -345,49 +375,51 @@ export async function seedAndEnablePublicDemoTx(
   };
 
   try {
-    const existingTenantSnap = await getDoc(demoTenantRef);
-    const existingData = existingTenantSnap.exists()
-      ? (existingTenantSnap.data() as Record<string, unknown>)
-      : null;
-    const ownerUid =
-      existingData &&
-      typeof existingData.ownerUid === 'string' &&
-      /^[a-zA-Z0-9_-]{1,128}$/.test(existingData.ownerUid)
-        ? existingData.ownerUid
-        : params.actorUid;
-    const ownerEmail =
-      existingData &&
-      typeof existingData.ownerEmail === 'string' &&
-      existingData.ownerEmail.trim().length >= 3
-        ? existingData.ownerEmail.trim().slice(0, 254)
-        : params.actorEmail.trim().toLowerCase().slice(0, 254);
-    const todayCalls =
-      existingData &&
-      typeof existingData.todayCalls === 'number' &&
-      Number.isFinite(existingData.todayCalls) &&
-      existingData.todayCalls >= 0
-        ? Math.min(10000000, Math.round(existingData.todayCalls))
-        : 0;
-    const totalCalls =
-      existingData &&
-      typeof existingData.totalCalls === 'number' &&
-      Number.isFinite(existingData.totalCalls) &&
-      existingData.totalCalls >= 0
-        ? Math.min(100000000, Math.round(existingData.totalCalls))
-        : 0;
-    const createdAt =
-      existingData && isFirestoreTimestamp(existingData.createdAt)
-        ? existingData.createdAt
-        : serverTimestamp();
+    await runWithTokenRetry(async () => {
+      const existingTenantSnap = await getDoc(demoTenantRef);
+      const existingData = existingTenantSnap.exists()
+        ? (existingTenantSnap.data() as Record<string, unknown>)
+        : null;
+      const ownerUid =
+        existingData &&
+        typeof existingData.ownerUid === 'string' &&
+        /^[a-zA-Z0-9_-]{1,128}$/.test(existingData.ownerUid)
+          ? existingData.ownerUid
+          : params.actorUid;
+      const ownerEmail =
+        existingData &&
+        typeof existingData.ownerEmail === 'string' &&
+        existingData.ownerEmail.trim().length >= 3
+          ? existingData.ownerEmail.trim().slice(0, 254)
+          : params.actorEmail.trim().toLowerCase().slice(0, 254);
+      const todayCalls =
+        existingData &&
+        typeof existingData.todayCalls === 'number' &&
+        Number.isFinite(existingData.todayCalls) &&
+        existingData.todayCalls >= 0
+          ? Math.min(10000000, Math.round(existingData.todayCalls))
+          : 0;
+      const totalCalls =
+        existingData &&
+        typeof existingData.totalCalls === 'number' &&
+        Number.isFinite(existingData.totalCalls) &&
+        existingData.totalCalls >= 0
+          ? Math.min(100000000, Math.round(existingData.totalCalls))
+          : 0;
+      const createdAt =
+        existingData && isFirestoreTimestamp(existingData.createdAt)
+          ? existingData.createdAt
+          : serverTimestamp();
 
-    await setDoc(demoTenantRef, {
-      tenantId: DEMO_TENANT_ID,
-      ownerUid,
-      ownerEmail,
-      todayCalls,
-      totalCalls,
-      ...demoTenantEditableFields,
-      createdAt,
+      await setDoc(demoTenantRef, {
+        tenantId: DEMO_TENANT_ID,
+        ownerUid,
+        ownerEmail,
+        todayCalls,
+        totalCalls,
+        ...demoTenantEditableFields,
+        createdAt,
+      });
     });
   } catch (err) {
     await rollbackHalfEnabledLaunch();
@@ -397,17 +429,19 @@ export async function seedAndEnablePublicDemoTx(
   // Step 2: Public Widget doc (strict public metadata only, clean overwrite)
   try {
     const publicWidgetRef = doc(db, 'publicWidgets', DEMO_WIDGET_KEY);
-    await setDoc(publicWidgetRef, {
-      widgetKey: DEMO_WIDGET_KEY,
-      tenantId: DEMO_TENANT_ID,
-      businessName: 'Xona Demo',
-      botName: 'জোনা',
-      color: 'teal',
-      position: 'bottom-right',
-      welcomeText: 'Xona AI-এর সাথে ২ মিনিট ফ্রি বাংলা ভয়েস ডেমো কথা বলুন।',
-      maxCallDurationMinutes: demoCapMinutes,
-      widgetRateLimitPerMinute: 3,
-      updatedAt: serverTimestamp(),
+    await runWithTokenRetry(async () => {
+      await setDoc(publicWidgetRef, {
+        widgetKey: DEMO_WIDGET_KEY,
+        tenantId: DEMO_TENANT_ID,
+        businessName: 'Xona Demo',
+        botName: 'জোনা',
+        color: 'teal',
+        position: 'bottom-right',
+        welcomeText: 'Xona AI-এর সাথে ২ মিনিট ফ্রি বাংলা ভয়েস ডেমো কথা বলুন।',
+        maxCallDurationMinutes: demoCapMinutes,
+        widgetRateLimitPerMinute: 3,
+        updatedAt: serverTimestamp(),
+      });
     });
   } catch (err) {
     await rollbackHalfEnabledLaunch();
@@ -474,31 +508,33 @@ export async function seedAndEnablePublicDemoTx(
   ];
 
   try {
-    const kbSnaps = await Promise.all(
-      demoKnowledge.map((item) =>
-        getDoc(doc(db, 'tenants', DEMO_TENANT_ID, 'knowledgeItems', item.id)),
-      ),
-    );
-    const kbBatch = writeBatch(db);
-    for (let i = 0; i < demoKnowledge.length; i++) {
-      const item = demoKnowledge[i];
-      const kbRef = doc(db, 'tenants', DEMO_TENANT_ID, 'knowledgeItems', item.id);
-      const prevData = kbSnaps[i].exists() ? (kbSnaps[i].data() as Record<string, unknown>) : null;
-      const createdAt =
-        prevData && isFirestoreTimestamp(prevData.createdAt) ? prevData.createdAt : serverTimestamp();
-      kbBatch.set(kbRef, {
-        tenantId: DEMO_TENANT_ID,
-        type: item.type,
-        category: item.category,
-        title: item.title,
-        body: item.body,
-        active: true,
-        sortOrder: item.sortOrder,
-        createdAt,
-        updatedAt: serverTimestamp(),
-      });
-    }
-    await kbBatch.commit();
+    await runWithTokenRetry(async () => {
+      const kbSnaps = await Promise.all(
+        demoKnowledge.map((item) =>
+          getDoc(doc(db, 'tenants', DEMO_TENANT_ID, 'knowledgeItems', item.id)),
+        ),
+      );
+      const kbBatch = writeBatch(db);
+      for (let i = 0; i < demoKnowledge.length; i++) {
+        const item = demoKnowledge[i];
+        const kbRef = doc(db, 'tenants', DEMO_TENANT_ID, 'knowledgeItems', item.id);
+        const prevData = kbSnaps[i].exists() ? (kbSnaps[i].data() as Record<string, unknown>) : null;
+        const createdAt =
+          prevData && isFirestoreTimestamp(prevData.createdAt) ? prevData.createdAt : serverTimestamp();
+        kbBatch.set(kbRef, {
+          tenantId: DEMO_TENANT_ID,
+          type: item.type,
+          category: item.category,
+          title: item.title.slice(0, 210),
+          body: item.body.slice(0, 3900),
+          active: true,
+          sortOrder: item.sortOrder,
+          createdAt,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await kbBatch.commit();
+    });
   } catch (err) {
     await rollbackHalfEnabledLaunch();
     throw new Error(translateDemoSeedErrorBn('ডেমো বাংলা জ্ঞানভাণ্ডার', err));
@@ -507,47 +543,49 @@ export async function seedAndEnablePublicDemoTx(
   // Step 4: Ensure clean settings/demoUsage counter doc exists
   try {
     const demoUsageRef = doc(db, 'settings', 'demoUsage');
-    const existingUsageSnap = await getDoc(demoUsageRef);
-    const prev = existingUsageSnap.exists()
-      ? (existingUsageSnap.data() as Record<string, unknown>)
-      : null;
-    const totalCalls =
-      prev && typeof prev.totalCalls === 'number' && Number.isFinite(prev.totalCalls) && prev.totalCalls >= 0
-        ? Math.min(10000000, prev.totalCalls)
-        : 0;
-    const totalMinutesUsed =
-      prev &&
-      typeof prev.totalMinutesUsed === 'number' &&
-      Number.isFinite(prev.totalMinutesUsed) &&
-      prev.totalMinutesUsed >= 0
-        ? Math.min(10000000, prev.totalMinutesUsed)
-        : 0;
-    const todayCalls =
-      prev && typeof prev.todayCalls === 'number' && Number.isFinite(prev.todayCalls) && prev.todayCalls >= 0
-        ? Math.min(100000, prev.todayCalls)
-        : 0;
-    const todayMinutesUsed =
-      prev &&
-      typeof prev.todayMinutesUsed === 'number' &&
-      Number.isFinite(prev.todayMinutesUsed) &&
-      prev.todayMinutesUsed >= 0
-        ? Math.min(100000, prev.todayMinutesUsed)
-        : 0;
-    const todayDateKey =
-      prev &&
-      typeof prev.todayDateKey === 'string' &&
-      prev.todayDateKey.length >= 8 &&
-      prev.todayDateKey.length <= 16
-        ? prev.todayDateKey
-        : getDhakaDateKey();
+    await runWithTokenRetry(async () => {
+      const existingUsageSnap = await getDoc(demoUsageRef);
+      const prev = existingUsageSnap.exists()
+        ? (existingUsageSnap.data() as Record<string, unknown>)
+        : null;
+      const totalCalls =
+        prev && typeof prev.totalCalls === 'number' && Number.isFinite(prev.totalCalls) && prev.totalCalls >= 0
+          ? Math.min(10000000, prev.totalCalls)
+          : 0;
+      const totalMinutesUsed =
+        prev &&
+        typeof prev.totalMinutesUsed === 'number' &&
+        Number.isFinite(prev.totalMinutesUsed) &&
+        prev.totalMinutesUsed >= 0
+          ? Math.min(10000000, prev.totalMinutesUsed)
+          : 0;
+      const todayCalls =
+        prev && typeof prev.todayCalls === 'number' && Number.isFinite(prev.todayCalls) && prev.todayCalls >= 0
+          ? Math.min(100000, prev.todayCalls)
+          : 0;
+      const todayMinutesUsed =
+        prev &&
+        typeof prev.todayMinutesUsed === 'number' &&
+        Number.isFinite(prev.todayMinutesUsed) &&
+        prev.todayMinutesUsed >= 0
+          ? Math.min(100000, prev.todayMinutesUsed)
+          : 0;
+      const todayDateKey =
+        prev &&
+        typeof prev.todayDateKey === 'string' &&
+        prev.todayDateKey.length >= 8 &&
+        prev.todayDateKey.length <= 16
+          ? prev.todayDateKey
+          : getDhakaDateKey();
 
-    await setDoc(demoUsageRef, {
-      totalCalls,
-      totalMinutesUsed,
-      todayCalls,
-      todayMinutesUsed,
-      todayDateKey,
-      updatedAt: serverTimestamp(),
+      await setDoc(demoUsageRef, {
+        totalCalls,
+        totalMinutesUsed,
+        todayCalls,
+        todayMinutesUsed,
+        todayDateKey,
+        updatedAt: serverTimestamp(),
+      });
     });
   } catch (err) {
     await rollbackHalfEnabledLaunch();
@@ -556,19 +594,21 @@ export async function seedAndEnablePublicDemoTx(
 
   // Step 5 (LAST): Enable settings/launch ONLY AFTER all demo prerequisites have succeeded
   try {
-    await setDoc(
-      launchRef,
-      buildCleanLaunchSettingsDoc(baseLaunch, {
-        demoEnabled: true,
-        demoTenantId: DEMO_TENANT_ID,
-        demoWidgetKey: DEMO_WIDGET_KEY,
-        demoCapMinutes,
-        demoBudgetMinutes,
-        demoDailyCapMinutes,
-        demoMaxCallsPerVisitorPerDay,
-        demoAllowedOrigins: safeOrigins,
-      }),
-    );
+    await runWithTokenRetry(async () => {
+      await setDoc(
+        launchRef,
+        buildCleanLaunchSettingsDoc(baseLaunch, {
+          demoEnabled: true,
+          demoTenantId: DEMO_TENANT_ID,
+          demoWidgetKey: DEMO_WIDGET_KEY,
+          demoCapMinutes,
+          demoBudgetMinutes,
+          demoDailyCapMinutes,
+          demoMaxCallsPerVisitorPerDay,
+          demoAllowedOrigins: safeOrigins,
+        }),
+      );
+    });
   } catch (err) {
     await rollbackHalfEnabledLaunch();
     throw new Error(translateDemoSeedErrorBn('পাবলিক ডেমো চালু সেটিংস', err));

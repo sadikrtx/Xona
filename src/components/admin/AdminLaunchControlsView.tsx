@@ -42,7 +42,7 @@ import {
   translateDemoSeedErrorBn,
 } from '../../lib/adminOpsUtils';
 import { formatBnNumber } from '../../lib/billingUtils';
-import { adminDb as db } from '../../lib/firebase';
+import { adminAuth, adminDb as db } from '../../lib/firebase';
 import {
   DEFAULT_DEMO_ALLOWED_ORIGINS,
   DEFAULT_LAUNCH_SETTINGS,
@@ -192,6 +192,9 @@ export function AdminLaunchControlsView({
         demoDailyCapMinutes: draft.demoDailyCapMinutes,
         demoMaxCallsPerVisitorPerDay: draft.demoMaxCallsPerVisitorPerDay,
         demoAllowedOrigins: allowedOrigins,
+        refreshAuthToken: async () => {
+          await adminAuth.currentUser?.getIdToken(true);
+        },
       });
       setDraft((prev) => ({
         ...prev,
@@ -220,6 +223,7 @@ export function AdminLaunchControlsView({
     setSavingSection('demo_hero');
     setSectionFeedback(null);
     try {
+      await adminAuth.currentUser?.getIdToken(true).catch(() => undefined);
       const allowedOrigins = parseOrigins();
       await updateLaunchSection(
         'demo_hero',
@@ -268,6 +272,7 @@ export function AdminLaunchControlsView({
     setResettingTodayCap(true);
     setSectionFeedback(null);
     try {
+      await adminAuth.currentUser?.getIdToken(true).catch(() => undefined);
       await setDoc(doc(db, 'settings', 'demoUsage'), {
         totalCalls: Math.max(0, Number(demoUsage?.totalCalls || 0)),
         totalMinutesUsed: Math.max(0, Number(demoUsage?.totalMinutesUsed || 0)),

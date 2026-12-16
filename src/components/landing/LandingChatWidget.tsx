@@ -42,6 +42,7 @@ import {
   type DemoPaymentWalletOption,
 } from '../../lib/demoSalesUtils';
 import {
+  DEMO_VISITOR_QUOTA_EVENT,
   readVisitorDailyDemoCallCount,
   recordDemoSessionConnected,
   recordDemoSessionEnded,
@@ -272,9 +273,17 @@ export function LandingChatWidget() {
   );
 
   useEffect(() => {
-    if (!open) return;
-    setVisitorCallsToday(readVisitorDailyDemoCallCount(todayKey));
-  }, [open, todayKey]);
+    const syncVisitorQuota = () => {
+      setVisitorCallsToday(readVisitorDailyDemoCallCount(todayKey));
+    };
+    syncVisitorQuota();
+    window.addEventListener(DEMO_VISITOR_QUOTA_EVENT, syncVisitorQuota);
+    window.addEventListener('storage', syncVisitorQuota);
+    return () => {
+      window.removeEventListener(DEMO_VISITOR_QUOTA_EVENT, syncVisitorQuota);
+      window.removeEventListener('storage', syncVisitorQuota);
+    };
+  }, [todayKey, open]);
 
   const handleOpenVoiceCall = useCallback(() => {
     const freshCount = readVisitorDailyDemoCallCount(todayKey);
@@ -1245,7 +1254,7 @@ export function LandingChatWidget() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setViewMode('call')}
+                        onClick={handleOpenVoiceCall}
                         className="rounded-xl border border-[#0E6B5C]/35 dark:border-[#FAF6F0]/25 px-3.5 py-2 text-xs font-bold cursor-pointer"
                       >
                         AI-এর সাথে ডেমো কল
@@ -1318,7 +1327,7 @@ export function LandingChatWidget() {
                 <div className="pt-2 border-t border-[#06231E]/10 dark:border-[#FAF6F0]/10 text-center">
                   <button
                     type="button"
-                    onClick={() => setViewMode('call')}
+                    onClick={handleOpenVoiceCall}
                     className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
                   >
                     <Phone className="h-3.5 w-3.5" />

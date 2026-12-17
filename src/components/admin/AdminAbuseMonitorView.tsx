@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpRight,
   Ban,
   CheckCircle2,
   Eye,
   Loader2,
+  Settings,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  X,
 } from 'lucide-react';
 import {
   collection,
@@ -20,10 +23,12 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { useAuth } from '../../contexts/AuthContext';
+import { useSiteSettings } from '../../contexts/SiteSettingsContext';
 import { detectCallAbuseFlags } from '../../lib/adminAuditUtils';
 import { DEMO_TENANT_ID, logAdminAudit } from '../../lib/adminOpsUtils';
 import { formatBnNumber } from '../../lib/billingUtils';
 import { adminDb as db } from '../../lib/firebase';
+import { DEFAULT_ABUSE_SETTINGS } from '../../lib/securityUtils';
 import {
   formatBanglaDateTime,
   type DemoSessionRecord,
@@ -35,16 +40,20 @@ interface AdminAbuseMonitorViewProps {
   tenants: TenantRecord[];
   recentCalls: TenantCallRecord[];
   onInspectTenant?: (tenant: TenantRecord) => void;
+  onNavigateToLimits?: () => void;
 }
 
 export function AdminAbuseMonitorView({
   tenants,
   recentCalls,
   onInspectTenant,
+  onNavigateToLimits,
 }: AdminAbuseMonitorViewProps) {
   const { adminUser } = useAuth();
+  const { siteSettingsDoc } = useSiteSettings();
   const [demoSessions, setDemoSessions] = useState<DemoSessionRecord[]>([]);
   const [busyTenantId, setBusyTenantId] = useState<string | null>(null);
+  const [pendingSuspendTenant, setPendingSuspendTenant] = useState<TenantRecord | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   useEffect(() => {
@@ -77,11 +86,11 @@ export function AdminAbuseMonitorView({
 
   const flaggedCalls = useMemo(() => {
     return recentCalls
-      .filter((c) => (callAbuseFlagsMap.get(c.id)?.length || 0) > 0)
+      .filter((c) => (callAbuseFlagsMap.get(`${c.tenantId}_${c.id}`)?.length || 0) > 0)
       .map((c) => ({
         call: c,
         tenant: tenantMap.get(c.tenantId) ?? null,
-        flags: callAbuseFlagsMap.get(c.id) || [],
+        flags: callAbuseFlagsMap.get(`${c.tenantId}_${c.id}`) || [],
       }));
   }, [recentCalls, callAbuseFlagsMap, tenantMap]);
 
@@ -119,8 +128,16 @@ export function AdminAbuseMonitorView({
     };
   }, [tenants, demoSessions]);
 
-  const handleToggleSuspend = async (tenant: TenantRecord) => {
-    if (!adminUser?.email || tenant.tenantId === DEMO_TENANT_ID) return;
+  const platformRateLimit =
+    siteSettingsDoc?.defaultWidgetRateLimitPerMinute ?? DEFAULT_ABUSE_SETTINGS.widgetRateLimitPerMinute;
+  const platformMaxCall =
+    siteSettingsDoc?.defaultMaxCallDurationMinutes ?? DEFAULT_ABUSE_SETTINGS.maxCallDurationMinutes;
+  const platformDailyCap =
+    siteSettingsDoc?.defaultDailyMinuteCap ?? DEFAULT_ABUSE_SETTINGS.dailyMinuteCap;
+
+  const confirmToggleSuspend = async () => {
+    const tenant = pendingSuspendTenant;
+    if (!tenant || !adminUser?.email) return;
     setBusyTenantId(tenant.tenantId);
     setFeedback(null);
     const nextStatus = tenant.status === 'suspended' ? 'active' : 'suspended';
@@ -142,13 +159,14 @@ export function AdminAbuseMonitorView({
         details:
           nextStatus === 'suspended'
             ? 'অপব্যবহার মনিটর থেকে টেন্যান্ট স্থগিত করা হয়েছে।'
-            : 'টেন্যান্ট পুনরায় সক্রিয় করা হয়েছে।',
+            : 'টেন্যান্ট পুনরায় সচল করা হয়েছে।',
         actorUid: adminUser.uid,
         actorEmail: adminUser.email,
       });
       setFeedback(
-        `${tenant.businessName} — ${nextStatus === 'suspended' ? 'স্থগিত করা হয়েছে' : 'সক্রিয় করা হয়েছে'}।`,
+        `${tenant.businessName} — ${nextStatus === 'suspended' ? 'স্থগিত করা হয়েছে' : 'সচল করা হয়েছে'}।`,
       );
+      setPendingSuspendTenant(null);
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'অ্যাকশন সম্পন্ন করা যায়নি।');
     } finally {
@@ -211,13 +229,36 @@ export function AdminAbuseMonitorView({
         <div className="xona-glass p-4">
           <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] inline-flex items-center gap-1.5">
             <Sparkles className="h-3.5 w-3.5 text-[#E9A426]" />
-            <span>ডেমো ২-মি. ক্যাপ / ভারী ভিজিটর</span>
+            <span>ডেমো ২-মিনিট ক্যাপ / ভারী ভিজিটর</span>
           </p>
           <p className="mt-1 font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
             {formatBnNumber(tenantRiskSummary.demoCapHits)} / {formatBnNumber(tenantRiskSummary.heavyDemoVisitors.length)}
           </p>
         </div>
       </div>
+
+      {/* Platform Default Abuse Limits Strip (single source of truth in Settings) */}
+      <section className="xona-glass p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="space-y-1">
+          <p className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+            <Settings className="h-3.5 w-3.5" />
+            <span>প্ল্যাটফর্ম ডিফল্ট অপব্যবহার সীমা</span>
+          </p>
+          <p className="text-xs text-[#355952] dark:text-[#B9CFC9] xona-digits tabular-nums">
+            উইজেট রেট: প্রতি মিনিটে {formatBnNumber(platformRateLimit)} কল · সর্বোচ্চ কল: {formatBnNumber(platformMaxCall)} মিনিট · দৈনিক সীমা: {formatBnNumber(platformDailyCap)} মিনিট
+          </p>
+        </div>
+        {onNavigateToLimits && (
+          <button
+            type="button"
+            onClick={onNavigateToLimits}
+            className="xona-btn-secondary px-3.5 py-2 text-xs font-semibold shrink-0 cursor-pointer self-start md:self-center"
+          >
+            <span>সেটিংসে সীমা পরিবর্তন করুন</span>
+            <ArrowUpRight className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </section>
 
       {/* Flagged Calls Table */}
       <section className="xona-glass overflow-hidden">
@@ -292,22 +333,24 @@ export function AdminAbuseMonitorView({
                               <span>প্রিভিউ</span>
                             </button>
                           )}
-                          {tenant.tenantId !== DEMO_TENANT_ID && (
-                            <button
-                              type="button"
-                              disabled={busyTenantId === tenant.tenantId}
-                              onClick={() => void handleToggleSuspend(tenant)}
-                              className="rounded-lg border border-[#E4572E]/40 bg-[#E4572E]/10 px-2.5 py-1 text-[11px] font-semibold text-[#B53714] dark:text-[#FFB09A] cursor-pointer"
-                            >
-                              {busyTenantId === tenant.tenantId ? (
-                                <Loader2 className="h-3 w-3 animate-spin" />
-                              ) : tenant.status === 'suspended' ? (
-                                'সক্রিয় করুন'
-                              ) : (
-                                'স্থগিত করুন'
-                              )}
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            disabled={busyTenantId === tenant.tenantId}
+                            onClick={() => setPendingSuspendTenant(tenant)}
+                            className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                              tenant.status === 'suspended'
+                                ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
+                                : 'border border-[#E4572E]/40 bg-[#E4572E]/10 text-[#B53714] dark:text-[#FFB09A]'
+                            }`}
+                          >
+                            {busyTenantId === tenant.tenantId ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : tenant.status === 'suspended' ? (
+                              'সচল করুন'
+                            ) : (
+                              'স্থগিত করুন'
+                            )}
+                          </button>
                         </div>
                       )}
                     </td>
@@ -333,29 +376,99 @@ export function AdminAbuseMonitorView({
               <div className="min-w-0">
                 <p className="font-bold text-[#06231E] dark:text-[#FAF6F0] truncate">
                   {t.businessName}
+                  {t.tenantId === DEMO_TENANT_ID ? ' (ডেমো)' : ''}
                 </p>
                 <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-                  রেট: {formatBnNumber(t.abuseSettings?.widgetRateLimitPerMinute ?? 3)}/মি. · সর্বোচ্চ কল: {formatBnNumber(t.abuseSettings?.maxCallDurationMinutes ?? 15)} মি. · ব্লক: {formatBnNumber(t.abuseSettings?.blockedPhones?.length ?? 0)}
+                  রেট: {formatBnNumber(t.abuseSettings?.widgetRateLimitPerMinute ?? platformRateLimit)} কল/মিনিট · দৈনিক সীমা: {formatBnNumber(t.abuseSettings?.dailyMinuteCap ?? platformDailyCap)} মিনিট · সর্বোচ্চ কল: {formatBnNumber(t.abuseSettings?.maxCallDurationMinutes ?? platformMaxCall)} মিনিট · ব্লক নাম্বার: {formatBnNumber(t.abuseSettings?.blockedPhones?.length ?? 0)}টি
                 </p>
               </div>
-              {t.tenantId !== DEMO_TENANT_ID && (
-                <button
-                  type="button"
-                  disabled={busyTenantId === t.tenantId}
-                  onClick={() => void handleToggleSuspend(t)}
-                  className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
-                    t.status === 'suspended'
-                      ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
-                      : 'border border-[#E4572E]/35 text-[#B53714] dark:text-[#FFB09A]'
-                  }`}
-                >
-                  {t.status === 'suspended' ? 'আনব্লক' : 'ব্লক'}
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={busyTenantId === t.tenantId}
+                onClick={() => setPendingSuspendTenant(t)}
+                className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                  t.status === 'suspended'
+                    ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
+                    : 'border border-[#E4572E]/35 text-[#B53714] dark:text-[#FFB09A]'
+                }`}
+              >
+                {t.status === 'suspended' ? 'সচল করুন' : 'স্থগিত করুন'}
+              </button>
             </div>
           ))}
         </div>
       </section>
+
+      {/* Suspend / Reactivate Confirmation Modal */}
+      {pendingSuspendTenant && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#06231E]/78 backdrop-blur-sm p-4"
+          onClick={() => setPendingSuspendTenant(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-[24px] border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 bg-[#FAF6F0] dark:bg-[#0A2E27] p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                {pendingSuspendTenant.status === 'suspended'
+                  ? 'টেন্যান্ট পুনরায় সচল করুন'
+                  : 'টেন্যান্ট স্থগিত নিশ্চিত করুন'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPendingSuspendTenant(null)}
+                className="h-8 w-8 inline-flex items-center justify-center rounded-full border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/16 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="text-xs sm:text-sm text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
+              ব্যবসা: <strong>{pendingSuspendTenant.businessName}</strong>
+              {pendingSuspendTenant.status === 'suspended'
+                ? ' — এটি পুনরায় সচল করলে মার্চেন্ট প্যানেল ও উইজেট কল আবার চালু হবে।'
+                : ' — স্থগিত করলে মার্চেন্ট প্যানেল ও উইজেট কল তাৎক্ষণিকভাবে বন্ধ হয়ে যাবে।'}
+            </p>
+
+            {pendingSuspendTenant.tenantId === DEMO_TENANT_ID &&
+              pendingSuspendTenant.status !== 'suspended' && (
+                <p className="rounded-xl border border-[#E9A426]/45 bg-[#E9A426]/12 px-3 py-2 text-xs font-semibold text-[#8F5F09] dark:text-[#F6CB73]">
+                  সতর্কতা: এটি পাবলিক ডেমো অ্যাকাউন্ট — স্থগিত করলে ল্যান্ডিং পেজের ডেমো কলও বন্ধ হবে।
+                </p>
+              )}
+
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingSuspendTenant(null)}
+                className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="button"
+                disabled={busyTenantId === pendingSuspendTenant.tenantId}
+                onClick={() => void confirmToggleSuspend()}
+                className={`px-4 py-2 rounded-full text-xs font-bold cursor-pointer disabled:opacity-55 inline-flex items-center gap-1.5 ${
+                  pendingSuspendTenant.status === 'suspended'
+                    ? 'bg-[#2FBF71] text-[#06231E]'
+                    : 'bg-[#E4572E] text-[#FAF6F0]'
+                }`}
+              >
+                {busyTenantId === pendingSuspendTenant.tenantId && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                <span>
+                  {pendingSuspendTenant.status === 'suspended'
+                    ? 'সচল নিশ্চিত করুন'
+                    : 'স্থগিত নিশ্চিত করুন'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

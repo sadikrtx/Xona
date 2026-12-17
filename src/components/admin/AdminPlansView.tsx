@@ -47,6 +47,8 @@ import {
   syncPublicPlansCatalogSnapshot,
   translateFirestoreBillingError,
 } from '../../lib/billingUtils';
+import { useAuth } from '../../contexts/AuthContext';
+import { logAdminAudit } from '../../lib/adminOpsUtils';
 import { adminDb as db } from '../../lib/firebase';
 import type { BillingPlanRecord, BillingPlanType } from '../../types/xona';
 import { PlanPricingCard } from '../billing/PlanPricingCard';
@@ -86,6 +88,7 @@ function createEmptyDraft(nextSortOrder: number): PlanDraft {
 }
 
 export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewProps = {}) {
+  const { adminUser } = useAuth();
   const [plans, setPlans] = useState<BillingPlanRecord[]>([]);
   const [loadingPlans, setLoadingPlans] = useState(true);
   const [plansLoadError, setPlansLoadError] = useState<string | null>(null);
@@ -206,6 +209,7 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
 
   const handleSavePlan = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loadingPlans || plansLoadError || syncingCanonical) return;
     setPlanError(null);
     setPlanSuccess(null);
 
@@ -256,6 +260,7 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
     setSavingPlan(true);
     try {
       if (draft.editingPlanId) {
+        const previous = plans.find((p) => p.id === draft.editingPlanId);
         const ref = doc(db, 'plans', draft.editingPlanId);
         await updateDoc(ref, {
           name: cleanName,
@@ -270,6 +275,20 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
           badgeText: finalBadge,
           updatedAt: serverTimestamp(),
         });
+        if (adminUser?.uid && adminUser.email) {
+          void logAdminAudit(db, {
+            action: 'plan_update',
+            category: 'plans',
+            targetType: 'plan',
+            targetId: draft.editingPlanId,
+            targetLabel: cleanName,
+            details: previous
+              ? `প্যাকেজ হালনাগাদ: ${previous.name} (${formatBnBdt(previous.priceBdt)}, ${formatBnNumber(previous.minutes)} মিনিট) → ${cleanName} (${formatBnBdt(priceBdt)}, ${formatBnNumber(minutes)} মিনিট)`
+              : `প্যাকেজ হালনাগাদ: ${cleanName} (${formatBnBdt(priceBdt)}, ${formatBnNumber(minutes)} মিনিট)`,
+            actorUid: adminUser.uid,
+            actorEmail: adminUser.email,
+          });
+        }
         setPlanSuccess(`"${cleanName}" প্যাকেজ সফলভাবে আপডেট করা হয়েছে।`);
         setDraft(createEmptyDraft(nextDefaultSortOrder));
       } else {
@@ -290,6 +309,18 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        if (adminUser?.uid && adminUser.email) {
+          void logAdminAudit(db, {
+            action: 'plan_create',
+            category: 'plans',
+            targetType: 'plan',
+            targetId: planId,
+            targetLabel: cleanName,
+            details: `নতুন প্যাকেজ তৈরি: ${cleanName} · ${formatBnBdt(priceBdt)} · ${formatBnNumber(minutes)} মিনিট`,
+            actorUid: adminUser.uid,
+            actorEmail: adminUser.email,
+          });
+        }
         setPlanSuccess(`নতুন প্যাকেজ "${cleanName}" যোগ করা হয়েছে।`);
         setDraft(createEmptyDraft(sortOrder + 1));
       }
@@ -304,16 +335,30 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
   };
 
   const handleToggleActive = async (plan: BillingPlanRecord) => {
+    if (loadingPlans || plansLoadError || syncingCanonical) return;
     setTogglingId(plan.id);
     setPlanError(null);
     setPlanSuccess(null);
     try {
+      const nextActive = !plan.isActive;
       await updateDoc(doc(db, 'plans', plan.id), {
-        isActive: !plan.isActive,
+        isActive: nextActive,
         updatedAt: serverTimestamp(),
       });
+      if (adminUser?.uid && adminUser.email) {
+        void logAdminAudit(db, {
+          action: 'plan_toggle',
+          category: 'plans',
+          targetType: 'plan',
+          targetId: plan.id,
+          targetLabel: plan.name,
+          details: `প্যাকেজ স্ট্যাটাস পরিবর্তন: ${plan.isActive ? 'সক্রিয়' : 'নিষ্ক্রিয়'} → ${nextActive ? 'সক্রিয়' : 'নিষ্ক্রিয়'}`,
+          actorUid: adminUser.uid,
+          actorEmail: adminUser.email,
+        });
+      }
       setPlanSuccess(
-        `"${plan.name}" প্যাকেজ ${!plan.isActive ? 'সক্রিয়' : 'নিষ্ক্রিয়'} করা হয়েছে।`,
+        `"${plan.name}" প্যাকেজ ${nextActive ? 'সক্রিয়' : 'নিষ্ক্রিয়'} করা হয়েছে।`,
       );
     } catch (err) {
       console.error('Failed to toggle plan status:', err);
@@ -324,13 +369,25 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
   };
 
   const handleDeletePlan = async () => {
-    if (!confirmDeletePlan) return;
+    if (!confirmDeletePlan || loadingPlans || plansLoadError) return;
     const target = confirmDeletePlan;
     setDeletingId(target.id);
     setPlanError(null);
     setPlanSuccess(null);
     try {
       await deleteDoc(doc(db, 'plans', target.id));
+      if (adminUser?.uid && adminUser.email) {
+        void logAdminAudit(db, {
+          action: 'plan_delete',
+          category: 'plans',
+          targetType: 'plan',
+          targetId: target.id,
+          targetLabel: target.name,
+          details: `প্যাকেজ মুছে ফেলা হয়েছে: ${target.name} (${formatBnBdt(target.priceBdt)}, ${formatBnNumber(target.minutes)} মিনিট)`,
+          actorUid: adminUser.uid,
+          actorEmail: adminUser.email,
+        });
+      }
       if (draft.editingPlanId === target.id) {
         resetForm();
       }
@@ -346,7 +403,7 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
   };
 
   const handleRunCanonicalDedupe = async () => {
-    if (syncingCanonical) return;
+    if (syncingCanonical || loadingPlans || plansLoadError) return;
     setSyncingCanonical(true);
     setPlanError(null);
     setDedupeNotice(null);
@@ -361,6 +418,21 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
       }
       if (res.createdCount > 0) {
         parts.push(`${formatBnNumber(res.createdCount)}টি মূল প্যাকেজ তৈরি হয়েছে`);
+      }
+      if (adminUser?.uid && adminUser.email) {
+        void logAdminAudit(db, {
+          action: 'plan_canonical_sync',
+          category: 'plans',
+          targetType: 'plans_collection',
+          targetId: 'canonical',
+          targetLabel: 'প্যাকেজ ক্যাটালগ',
+          details:
+            parts.length > 0
+              ? `ক্যানোনিকাল প্যাকেজ সিঙ্ক: ${parts.join(' · ')}`
+              : 'ক্যানোনিকাল প্যাকেজ সিঙ্ক চালানো হয়েছে (সব পরিষ্কার)',
+          actorUid: adminUser.uid,
+          actorEmail: adminUser.email,
+        });
       }
       setDedupeNotice(
         parts.length > 0
@@ -389,7 +461,12 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] xona-digits tabular-nums">
-            সুপার অ্যাডমিন স্টুডিও · {formatBnNumber(activeCount)}/{formatBnNumber(plans.length)}টি সক্রিয় প্যাকেজ · একক উৎস (plans) মার্চেন্ট বিলিং ও ল্যান্ডিংয়ে সরাসরি সিঙ্কড
+            সুপার অ্যাডমিন স্টুডিও ·{' '}
+            {loadingPlans
+              ? 'প্যাকেজ তালিকা লোড হচ্ছে...'
+              : plansLoadError
+                ? 'প্যাকেজ লোড ত্রুটি'
+                : `${formatBnNumber(activeCount)}/${formatBnNumber(plans.length)}টি সক্রিয় প্যাকেজ · একক উৎস (plans) মার্চেন্ট বিলিং ও ল্যান্ডিংয়ে সরাসরি সিঙ্কড`}
           </p>
           <h1 className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
             মিনিট প্যাকেজ এডিটর
@@ -770,8 +847,8 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
               <div className="flex flex-wrap items-center gap-2.5 pt-1">
                 <button
                   type="submit"
-                  disabled={savingPlan}
-                  className="xona-btn-primary px-6 py-2.5 text-sm cursor-pointer"
+                  disabled={savingPlan || loadingPlans || Boolean(plansLoadError) || syncingCanonical}
+                  className="xona-btn-primary px-6 py-2.5 text-sm cursor-pointer disabled:opacity-55"
                 >
                   {savingPlan ? (
                     <>
@@ -832,7 +909,9 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
                 বর্তমান মিনিট প্যাকেজসমূহ
               </h2>
               <span className="text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9] xona-digits tabular-nums">
-                ({formatBnNumber(visibleCatalogPlans.length)}/{formatBnNumber(plans.length)})
+                {loadingPlans
+                  ? '(লোড হচ্ছে...)'
+                  : `(${formatBnNumber(visibleCatalogPlans.length)}/${formatBnNumber(plans.length)})`}
               </span>
             </div>
 
@@ -977,9 +1056,9 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          disabled={togglingId === plan.id}
+                          disabled={loadingPlans || Boolean(plansLoadError) || togglingId === plan.id}
                           onClick={() => void handleToggleActive(plan)}
-                          className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] hover:bg-[#0E6B5C]/10 dark:hover:bg-[#FAF6F0]/8 transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] hover:bg-[#0E6B5C]/10 dark:hover:bg-[#FAF6F0]/8 transition-colors cursor-pointer disabled:opacity-50"
                         >
                           {togglingId === plan.id ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
@@ -993,9 +1072,10 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
 
                         <button
                           type="button"
+                          disabled={loadingPlans || Boolean(plansLoadError)}
                           onClick={() => setConfirmDeletePlan(plan)}
                           aria-label={`${plan.name} মুছুন`}
-                          className="inline-flex items-center justify-center rounded-xl p-2 text-[#4C7169] hover:text-[#E4572E] hover:bg-[#E4572E]/10 dark:text-[#B9CFC9] transition-colors cursor-pointer"
+                          className="inline-flex items-center justify-center rounded-xl p-2 text-[#4C7169] hover:text-[#E4572E] hover:bg-[#E4572E]/10 dark:text-[#B9CFC9] transition-colors cursor-pointer disabled:opacity-50"
                         >
                           <Trash2 className="h-3.5 w-3.5" strokeWidth={1.8} />
                         </button>

@@ -523,6 +523,7 @@ export function LandingChatWidget() {
         orderId: createdOrder.orderId,
         source: 'landing-chat',
         amountBdt: createdOrder.amountBdt,
+        minutes: createdOrder.planSnapshot.totalMinutes,
         customerName: createdOrder.customerName,
         customerPhone: createdOrder.customerPhone,
         planId: createdOrder.planId,

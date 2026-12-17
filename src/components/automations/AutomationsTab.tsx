@@ -110,6 +110,7 @@ export function AutomationsTab({ tenant, onSavedToast }: AutomationsTabProps) {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // Builder Modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -251,6 +252,7 @@ export function AutomationsTab({ tenant, onSavedToast }: AutomationsTabProps) {
     setBusyId(rule.id);
     try {
       await deleteDoc(doc(db, 'tenants', tenantId, 'automations', rule.id));
+      setConfirmDeleteId((prev) => (prev === rule.id ? null : prev));
       onSavedToast('অটোমেশন মুছে ফেলা হয়েছে');
     } catch {
       setErrorMsg('অটোমেশন মুছে ফেলা যায়নি।');
@@ -411,16 +413,36 @@ export function AutomationsTab({ tenant, onSavedToast }: AutomationsTabProps) {
                   <span>টেস্ট সিমুলেশন</span>
                 </button>
 
-                <button
-                  type="button"
-                  disabled={busyId === rule.id}
-                  onClick={() => void handleDeleteRule(rule)}
-                  aria-label="মুছে ফেলুন"
-                  className="inline-flex items-center gap-1 text-xs text-[#E4572E] hover:underline cursor-pointer"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>মুছুন</span>
-                </button>
+                {confirmDeleteId === rule.id ? (
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={busyId === rule.id}
+                      onClick={() => void handleDeleteRule(rule)}
+                      className="rounded-lg bg-[#E4572E] px-2.5 py-1 text-[11px] font-bold text-white hover:brightness-110 cursor-pointer disabled:opacity-50"
+                    >
+                      নিশ্চিত?
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="rounded-lg border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/16 px-2 py-1 text-[11px] font-semibold text-[#355952] dark:text-[#B9CFC9] cursor-pointer"
+                    >
+                      না
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busyId === rule.id}
+                    onClick={() => setConfirmDeleteId(rule.id)}
+                    aria-label="মুছে ফেলুন"
+                    className="inline-flex items-center gap-1 text-xs text-[#E4572E] hover:underline cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>মুছুন</span>
+                  </button>
+                )}
               </div>
             </article>
           ))}

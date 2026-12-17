@@ -1175,3 +1175,61 @@ export async function seedTestEnvironmentDemoTenants(
   };
 }
 
+export type PayVerifyStatusState = 'off' | 'configured' | 'active';
+
+export interface PayVerifyStatusMeta {
+  state: PayVerifyStatusState;
+  labelBn: 'বন্ধ' | 'কনফিগার করা' | 'চালু';
+  configured: boolean;
+}
+
+/**
+ * Unified PayVerify status model across Super Admin Dashboard, Settings, Billing, Launch, and Health.
+ * States: 'বন্ধ' | 'কনফিগার করা' | 'চালু'
+ */
+export function resolvePayVerifyStatusMeta(params: {
+  enabled?: boolean;
+  apiBaseUrl?: string | null;
+  webUrl?: string | null;
+  storeId?: string | null;
+  storeKey?: string | null;
+  webhookSecret?: string | null;
+  hasStoreKey?: boolean;
+  hasWebhookSecret?: boolean;
+}): PayVerifyStatusMeta {
+  const hasUrls =
+    Boolean(params.apiBaseUrl?.trim().startsWith('https://')) &&
+    Boolean(params.webUrl?.trim().startsWith('https://'));
+  const hasStore = Boolean(params.storeId?.trim());
+  const hasKey = Boolean(params.hasStoreKey || params.storeKey?.trim());
+  const hasHook = Boolean(params.hasWebhookSecret || params.webhookSecret?.trim());
+  const configured = hasUrls && hasStore && hasKey && hasHook;
+
+  if (params.enabled === true) {
+    return { state: 'active', labelBn: 'চালু', configured };
+  }
+  if (configured) {
+    return { state: 'configured', labelBn: 'কনফিগার করা', configured: true };
+  }
+  return { state: 'off', labelBn: 'বন্ধ', configured: false };
+}
+
+export interface DemoStatusMeta {
+  state: 'active' | 'off';
+  labelBn: 'চালু' | 'বন্ধ';
+}
+
+export function resolveDemoStatusMeta(available: boolean): DemoStatusMeta {
+  return available ? { state: 'active', labelBn: 'চালু' } : { state: 'off', labelBn: 'বন্ধ' };
+}
+
+export const SYSTEM_HEALTH_SCOPE_LABELS = [
+  'Brain Worker',
+  'Firestore',
+  'PayVerify ওয়েবহুক',
+  'উইজেট (Widget)',
+  'প্ল্যাটফর্ম ব্যাকআপ',
+  'সুপার অ্যাডমিন 2FA',
+] as const;
+
+

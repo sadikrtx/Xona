@@ -30,6 +30,7 @@ import {
 import {
   collection,
   collectionGroup,
+  doc,
   getDocs,
   limit,
   onSnapshot,
@@ -39,7 +40,11 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { useSiteSettings } from '../../contexts/SiteSettingsContext';
 import { computeAdminRevenueSummary } from '../../lib/adminAuditUtils';
-import { downloadCsvFile, logAdminAudit } from '../../lib/adminOpsUtils';
+import {
+  downloadCsvFile,
+  logAdminAudit,
+  resolvePayVerifyStatusMeta,
+} from '../../lib/adminOpsUtils';
 import {
   formatBnBdt,
   formatBnDateTime,
@@ -171,6 +176,7 @@ export function AdminBillingOrdersView({
     mode: 'approve' | 'reject';
   } | null>(null);
   const [reviewNote, setReviewNote] = useState('');
+  const [approveConfirmed, setApproveConfirmed] = useState(false);
   const [submittingReview, setSubmittingReview] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
 
@@ -181,7 +187,7 @@ export function AdminBillingOrdersView({
   const [submittingRefund, setSubmittingRefund] = useState(false);
   const [refundError, setRefundError] = useState<string | null>(null);
 
-  // Manual Tenant Balance Adjustment Studio
+  // Manual Tenant Balance Adjustment Studio (NEVER auto-select Xona Demo or tenants[0])
   const [adjustTenantId, setAdjustTenantId] = useState<string>('');
   const [adjustMode, setAdjustMode] = useState<'grant' | 'deduct'>('grant');
   const [adjustMinutes, setAdjustMinutes] = useState('');
@@ -189,7 +195,16 @@ export function AdminBillingOrdersView({
   const [adjustingBalance, setAdjustingBalance] = useState(false);
   const [adjustError, setAdjustError] = useState<string | null>(null);
   const [adjustSuccess, setAdjustSuccess] = useState<string | null>(null);
+  const [pendingAdjustConfirm, setPendingAdjustConfirm] = useState<{
+    tenant: TenantRecord;
+    mode: 'grant' | 'deduct';
+    minutes: number;
+    reason: string;
+    balanceBefore: number;
+    balanceAfter: number;
+  } | null>(null);
 
+  const [privatePayverify, setPrivatePayverify] = useState<Record<string, unknown> | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
 
   // Landing Demo Call Package Orders stream (demoOrders/{orderId})
@@ -372,12 +387,33 @@ export function AdminBillingOrdersView({
     [tenants],
   );
 
-  // Default selected tenant in Manual Adjustment Studio
+  // Subscribe to PayVerify private configuration for One Status Model wording
   useEffect(() => {
-    if (!adjustTenantId && tenants.length > 0) {
-      setAdjustTenantId(tenants[0].tenantId);
-    }
-  }, [adjustTenantId, tenants]);
+    const unsub = onSnapshot(
+      doc(db, 'settings', 'privatePayverify'),
+      (snap) => {
+        setPrivatePayverify(snap.exists() ? (snap.data() as Record<string, unknown>) : null);
+      },
+      () => setPrivatePayverify(null),
+    );
+    return () => unsub();
+  }, []);
+
+  const payVerifyStatusMeta = useMemo(
+    () =>
+      resolvePayVerifyStatusMeta({
+        enabled: privatePayverify?.enabled === true,
+        storeId:
+          typeof privatePayverify?.storeId === 'string' ? privatePayverify.storeId : '',
+        storeKey:
+          typeof privatePayverify?.storeKey === 'string' ? privatePayverify.storeKey : '',
+        webhookSecret:
+          typeof privatePayverify?.webhookSecret === 'string'
+            ? privatePayverify.webhookSecret
+            : '',
+      }),
+    [privatePayverify],
+  );
 
   // Subscribe to all billingOrders via collectionGroup (with per-tenant fallback)
   useEffect(() => {
@@ -486,6 +522,20 @@ export function AdminBillingOrdersView({
 
   const revenueSummary = useMemo(() => computeAdminRevenueSummary(orders), [orders]);
 
+  const duplicatePendingStats = useMemo(() => {
+    const groupCounts = new Map<string, number>();
+    for (const o of orders) {
+      if (o.status !== 'pending') continue;
+      const key = `${o.tenantId}|${o.planId}|${o.amountBdt}`;
+      groupCounts.set(key, (groupCounts.get(key) || 0) + 1);
+    }
+    const duplicateKeys = new Set<string>();
+    for (const [k, count] of groupCounts.entries()) {
+      if (count > 1) duplicateKeys.add(k);
+    }
+    return { groupCounts, duplicateKeys };
+  }, [orders]);
+
   const reconciliation = useMemo(() => {
     let creditedExpectedMinutes = 0;
     let creditedActualMinutes = 0;
@@ -593,20 +643,26 @@ export function AdminBillingOrdersView({
       : currentTenantBalance - parsedAdjustMinutes;
 
   const openReviewModal = (order: BillingOrderRecord, mode: 'approve' | 'reject') => {
+    if (loadingOrders) return;
     setReviewAction({ order, mode });
     setReviewNote(
       mode === 'approve' && order.tenantTrxNote
         ? `ম্যানুয়াল ভেরিফাই (${order.tenantTrxNote})`
         : '',
     );
+    setApproveConfirmed(false);
     setReviewError(null);
   };
 
   const handleConfirmReview = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!reviewAction || !user?.uid || !user?.email) return;
+    if (!reviewAction || !user?.uid || !user?.email || loadingOrders) return;
 
     setReviewError(null);
+    if (reviewAction.mode === 'approve' && !approveConfirmed) {
+      setReviewError('পেমেন্ট ও TrxID যাচাই করে চেকবক্সে টিক দিন।');
+      return;
+    }
     const cleanNote = reviewNote.trim();
     if (cleanNote.length < 3) {
       setReviewError('কমপক্ষে ৩ অক্ষরের নোট বা কারণ লিখুন।');
@@ -665,6 +721,7 @@ export function AdminBillingOrdersView({
   };
 
   const openRefundModal = (order: BillingOrderRecord) => {
+    if (loadingOrders) return;
     setRefundOrder(order);
     setRefundReason('');
     setRefundDeductMinutes(true);
@@ -673,7 +730,7 @@ export function AdminBillingOrdersView({
 
   const handleConfirmRefund = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!refundOrder || !user?.uid || !user?.email) return;
+    if (!refundOrder || !user?.uid || !user?.email || loadingOrders) return;
 
     setRefundError(null);
     const cleanReason = refundReason.trim();
@@ -714,13 +771,17 @@ export function AdminBillingOrdersView({
     }
   };
 
-  const handleManualBalanceAdjust = async (e: React.FormEvent) => {
+  const handleManualBalanceAdjust = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedAdjustTenant || !user?.uid || !user?.email) return;
+    if (!user?.uid || !user?.email) return;
 
     setAdjustError(null);
     setAdjustSuccess(null);
 
+    if (!selectedAdjustTenant) {
+      setAdjustError('প্রথমে তালিকা থেকে নির্দিষ্ট ব্যবসা নির্বাচন করুন।');
+      return;
+    }
     if (parsedAdjustMinutes <= 0) {
       setAdjustError('সঠিক মিনিটের সংখ্যা (১ বা তার বেশি) লিখুন।');
       return;
@@ -736,25 +797,50 @@ export function AdminBillingOrdersView({
       return;
     }
 
+    setPendingAdjustConfirm({
+      tenant: selectedAdjustTenant,
+      mode: adjustMode,
+      minutes: parsedAdjustMinutes,
+      reason: adjustReason.trim(),
+      balanceBefore: currentTenantBalance,
+      balanceAfter: previewAfterBalance,
+    });
+  };
+
+  const executeConfirmedBalanceAdjust = async () => {
+    if (!pendingAdjustConfirm || !user?.uid || !user?.email) return;
     setAdjustingBalance(true);
+    setAdjustError(null);
     try {
       const res = await manualAdjustTenantMinutesTx(db, {
-        tenantId: selectedAdjustTenant.tenantId,
-        mode: adjustMode,
-        minutes: parsedAdjustMinutes,
-        reason: adjustReason,
+        tenantId: pendingAdjustConfirm.tenant.tenantId,
+        mode: pendingAdjustConfirm.mode,
+        minutes: pendingAdjustConfirm.minutes,
+        reason: pendingAdjustConfirm.reason,
+        actorUid: user.uid,
+        actorEmail: user.email,
+      });
+      void logAdminAudit(db, {
+        action: 'manual_minute_adjust',
+        category: 'billing',
+        targetType: 'tenant',
+        targetId: pendingAdjustConfirm.tenant.tenantId,
+        targetLabel: pendingAdjustConfirm.tenant.businessName,
+        details: `${pendingAdjustConfirm.mode === 'grant' ? 'মিনিট যোগ' : 'মিনিট কর্তন'}: ${formatBnNumber(pendingAdjustConfirm.minutes)} মিনিট (${formatBnNumber(res.balanceBefore)} → ${formatBnNumber(res.balanceAfter)} মিনিট) · কারণ: ${pendingAdjustConfirm.reason}`,
         actorUid: user.uid,
         actorEmail: user.email,
       });
       setAdjustMinutes('');
       setAdjustReason('');
+      setPendingAdjustConfirm(null);
       setAdjustSuccess(
-        `ম্যানুয়াল আপডেট সম্পন্ন: ${selectedAdjustTenant.businessName} (${formatBnNumber(res.balanceBefore)} → ${formatBnNumber(res.balanceAfter)} মিনিট)`,
+        `ম্যানুয়াল আপডেট সম্পন্ন: ${pendingAdjustConfirm.tenant.businessName} (${formatBnNumber(res.balanceBefore)} → ${formatBnNumber(res.balanceAfter)} মিনিট)`,
       );
     } catch (err) {
       setAdjustError(
         err instanceof Error ? err.message : 'ব্যালান্স পরিবর্তন করা যায়নি।',
       );
+      setPendingAdjustConfirm(null);
     } finally {
       setAdjustingBalance(false);
     }
@@ -789,7 +875,7 @@ export function AdminBillingOrdersView({
           </div>
           <button
             type="button"
-            disabled={filteredOrders.length === 0}
+            disabled={loadingOrders || filteredOrders.length === 0}
             onClick={handleExportBillingCsv}
             className="xona-btn-secondary px-4 py-2.5 text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer"
           >
@@ -799,31 +885,64 @@ export function AdminBillingOrdersView({
         </div>
       </div>
 
-      {/* Payment Reconciliation Strip */}
+      {/* Payment Reconciliation Strip (honest pending & mismatch reporting) */}
       <div className="xona-glass p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
-          {reconciliation.mismatchedCount === 0 && reconciliation.stalePendingCount === 0 ? (
+          {loadingOrders ? (
+            <Loader2 className="h-4 w-4 animate-spin text-[#0E6B5C] dark:text-[#E9A426] shrink-0" />
+          ) : reconciliation.mismatchedCount === 0 &&
+            revenueSummary.pendingOrdersCount === 0 &&
+            reconciliation.stalePendingCount === 0 ? (
             <CheckCircle2 className="h-4 w-4 text-[#2FBF71] shrink-0" />
           ) : (
-            <ShieldAlert className="h-4 w-4 text-[#E9A426] shrink-0" />
+            <ShieldAlert
+              className={`h-4 w-4 shrink-0 ${
+                reconciliation.mismatchedCount > 0 ? 'text-[#E4572E]' : 'text-[#E9A426]'
+              }`}
+            />
           )}
           <div>
-            <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              পেমেন্ট রিকনসিলিয়েশন স্ট্যাটাস
-            </p>
-            <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-              প্রত্যাশিত ক্রেডিট: {formatBnNumber(reconciliation.creditedExpectedMinutes)} মি. · প্রকৃত ক্রেডিট: {formatBnNumber(reconciliation.creditedActualMinutes)} মি. · অমিল: {formatBnNumber(reconciliation.mismatchedCount)}টি · ১ ঘণ্টার বেশি অপেক্ষমাণ: {formatBnNumber(reconciliation.stalePendingCount)}টি
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                পেমেন্ট রিকনসিলিয়েশন স্ট্যাটাস
+              </p>
+              <span
+                className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${
+                  payVerifyStatusMeta.state === 'active'
+                    ? 'border-[#2FBF71]/35 bg-[#2FBF71]/10 text-[#177442] dark:text-[#7CE8AB]'
+                    : payVerifyStatusMeta.state === 'configured'
+                      ? 'border-[#E9A426]/40 bg-[#E9A426]/12 text-[#9B6306] dark:text-[#F6CB73]'
+                      : 'border-[#0E6B5C]/20 bg-[#0E6B5C]/5 text-[#4C7169] dark:text-[#B9CFC9]'
+                }`}
+              >
+                PayVerify: {payVerifyStatusMeta.labelBn}
+              </span>
+            </div>
+            <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits mt-0.5">
+              {loadingOrders
+                ? 'অর্ডার ও ক্রেডিট হিসাব লোড হচ্ছে...'
+                : `প্রত্যাশিত ক্রেডিট: ${formatBnNumber(reconciliation.creditedExpectedMinutes)} মিনিট · প্রকৃত ক্রেডিট: ${formatBnNumber(reconciliation.creditedActualMinutes)} মিনিট · অমিল: ${formatBnNumber(reconciliation.mismatchedCount)}টি · অপেক্ষমাণ: ${formatBnNumber(revenueSummary.pendingOrdersCount)}টি (১ ঘণ্টার বেশি: ${formatBnNumber(reconciliation.stalePendingCount)}টি)`}
             </p>
           </div>
         </div>
         <span
-          className={`text-xs font-semibold ${
-            reconciliation.mismatchedCount === 0 ? 'text-[#2FBF71]' : 'text-[#E4572E]'
+          className={`text-xs font-semibold xona-digits ${
+            loadingOrders
+              ? 'text-[#4C7169] dark:text-[#B9CFC9]'
+              : reconciliation.mismatchedCount > 0
+                ? 'text-[#E4572E]'
+                : revenueSummary.pendingOrdersCount > 0
+                  ? 'text-[#B87B0E] dark:text-[#E9A426]'
+                  : 'text-[#2FBF71]'
           }`}
         >
-          {reconciliation.mismatchedCount === 0
-            ? 'সব অনুমোদিত অর্ডার মিল আছে'
-            : `${formatBnNumber(reconciliation.mismatchedCount)}টি অর্ডার যাচাই প্রয়োজন`}
+          {loadingOrders
+            ? 'যাচাই হচ্ছে...'
+            : reconciliation.mismatchedCount > 0
+              ? `${formatBnNumber(reconciliation.mismatchedCount)}টি অর্ডার অমিল — যাচাই প্রয়োজন`
+              : revenueSummary.pendingOrdersCount > 0
+                ? `${formatBnNumber(revenueSummary.pendingOrdersCount)}টি অপেক্ষমাণ অর্ডার যাচাই বাকি`
+                : 'সব অর্ডার মিল ও নিষ্পন্ন'}
         </span>
       </div>
 
@@ -848,7 +967,7 @@ export function AdminBillingOrdersView({
             <span>বিক্রিত মিনিট</span>
           </p>
           <p className="mt-1 font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits tabular-nums">
-            {formatBnNumber(revenueSummary.minutesSoldTotal)} মি.
+            {formatBnNumber(revenueSummary.minutesSoldTotal)} মিনিট
           </p>
           <p className="mt-0.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
             অটো: {formatBnNumber(revenueSummary.paidOrdersCount)} · ম্যানুয়াল: {formatBnNumber(revenueSummary.manualApprovedCount)}
@@ -877,7 +996,7 @@ export function AdminBillingOrdersView({
             {formatBnBdt(revenueSummary.refundedRevenueBdt)}
           </p>
           <p className="mt-0.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-            {formatBnNumber(revenueSummary.refundedOrdersCount)}টি · কর্তিত {formatBnNumber(revenueSummary.minutesRefundedTotal)} মি.
+            {formatBnNumber(revenueSummary.refundedOrdersCount)}টি · কর্তিত {formatBnNumber(revenueSummary.minutesRefundedTotal)} মিনিট
           </p>
         </div>
       </div>
@@ -1184,6 +1303,23 @@ export function AdminBillingOrdersView({
             </div>
           )}
 
+          {duplicatePendingStats.duplicateKeys.size > 0 && (
+            <div
+              role="alert"
+              className="rounded-2xl border border-[#E9A426]/45 bg-[#E9A426]/12 px-4 py-3 flex items-start gap-2.5 text-xs text-[#7D4F07] dark:text-[#F6D383]"
+            >
+              <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5 text-[#E9A426]" />
+              <div>
+                <p className="font-bold">
+                  সতর্কতা: একই ব্যবসা, প্যাকেজ ও অঙ্কের একাধিক অপেক্ষমাণ (pending) অর্ডার শনাক্ত হয়েছে
+                </p>
+                <p className="mt-0.5 opacity-90">
+                  ভুলবশত ডাবল মিনিট ক্রেডিট এড়াতে ম্যানুয়াল অনুমোদনের আগে TrxID, প্রেরকের নাম্বার ও মাধ্যম মিলিয়ে অতিরিক্ত ডুপ্লিকেট অর্ডার প্রত্যাখ্যান করুন।
+                </p>
+              </div>
+            </div>
+          )}
+
           {loadingOrders ? (
             <div className="xona-glass p-10 flex items-center justify-center gap-2.5 text-sm text-[#4C7169] dark:text-[#B9CFC9]">
               <Loader2 className="h-5 w-5 animate-spin text-[#0E6B5C] dark:text-[#E9A426]" />
@@ -1211,6 +1347,10 @@ export function AdminBillingOrdersView({
                 const businessName = ord.tenantName || tenant?.businessName || 'ব্যবসা';
                 const ownerEmail = ord.createdByEmail || tenant?.ownerEmail || '';
                 const meta = getOrderStatusMeta(ord.status);
+                const dupKey = `${ord.tenantId}|${ord.planId}|${ord.amountBdt}`;
+                const duplicateCount =
+                  ord.status === 'pending' ? duplicatePendingStats.groupCounts.get(dupKey) || 0 : 0;
+                const isDuplicatePending = duplicateCount > 1;
                 const statusDotClass =
                   meta.tone === 'emerald'
                     ? 'bg-[#2FBF71]'
@@ -1231,7 +1371,9 @@ export function AdminBillingOrdersView({
                 return (
                   <article
                     key={`${ord.tenantId}_${ord.orderId}`}
-                    className="xona-glass p-5 space-y-3.5"
+                    className={`xona-glass p-5 space-y-3.5 ${
+                      isDuplicatePending ? 'ring-1 ring-[#E9A426]/65' : ''
+                    }`}
                   >
                     <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                       <div className="min-w-0 space-y-1">
@@ -1250,6 +1392,11 @@ export function AdminBillingOrdersView({
                             ord.status === 'refunded') && (
                             <span className="text-[11px] font-semibold text-[#D99117] dark:text-[#E9A426] border border-[#E9A426]/40 rounded-md px-1.5 py-0.5">
                               ম্যানুয়াল
+                            </span>
+                          )}
+                          {isDuplicatePending && (
+                            <span className="text-[11px] font-bold text-[#B87B0E] dark:text-[#F6D383] bg-[#E9A426]/16 border border-[#E9A426]/45 rounded-md px-1.5 py-0.5 xona-digits">
+                              ডুপ্লিকেট অপেক্ষমাণ ({formatBnNumber(duplicateCount)}টি)
                             </span>
                           )}
                         </div>
@@ -1274,7 +1421,7 @@ export function AdminBillingOrdersView({
                       </div>
                     </div>
 
-                    {/* Metadata line */}
+                    {/* Metadata line + explicit payment proof before manual approval */}
                     <div className="pt-3 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-[#355952] dark:text-[#B9CFC9]">
                       <div className="space-y-1 xona-digits">
                         <p>অর্ডার সময়: {formatBnDateTime(ord.createdAt)}</p>
@@ -1283,7 +1430,7 @@ export function AdminBillingOrdersView({
                           <p className="text-[#E4572E] font-semibold">
                             রিফান্ডের সময়: {formatBnDateTime(ord.refundedAt)}
                             {(ord.refundedMinutes ?? 0) > 0
-                              ? ` (কর্তিত ${formatBnNumber(ord.refundedMinutes ?? 0)} মি.)`
+                              ? ` (কর্তিত ${formatBnNumber(ord.refundedMinutes ?? 0)} মিনিট)`
                               : ''}
                           </p>
                         )}
@@ -1293,13 +1440,23 @@ export function AdminBillingOrdersView({
                       </div>
 
                       <div className="space-y-1">
-                        {ord.tenantTrxNote && (
-                          <p className="text-[#06231E] dark:text-[#FAF6F0]">
-                            কাস্টমারের TrxID নোট:{' '}
-                            <strong className="font-mono">{ord.tenantTrxNote}</strong>
-                          </p>
-                        )}
-                        {ord.paymentRef && (
+                        <p>
+                          পেমেন্ট মাধ্যম:{' '}
+                          <strong className="text-[#06231E] dark:text-[#FAF6F0]">
+                            {ord.paymentMethod || 'উল্লেখ নেই'}
+                          </strong>
+                          {' · '}প্রেরক ওয়ালেট:{' '}
+                          <strong className="font-mono text-[#06231E] dark:text-[#FAF6F0]">
+                            {ord.paymentWallet || 'উল্লেখ নেই'}
+                          </strong>
+                        </p>
+                        <p className="text-[#06231E] dark:text-[#FAF6F0]">
+                          TrxID / রেফারেন্স:{' '}
+                          <strong className="font-mono">
+                            {ord.tenantTrxNote || ord.paymentRef || 'দেওয়া হয়নি'}
+                          </strong>
+                        </p>
+                        {ord.paymentRef && ord.tenantTrxNote && ord.paymentRef !== ord.tenantTrxNote && (
                           <p>
                             PayVerify Ref: <span className="font-mono">{ord.paymentRef}</span>
                           </p>
@@ -1320,16 +1477,18 @@ export function AdminBillingOrdersView({
                       <div className="pt-2 flex flex-wrap items-center justify-end gap-2.5">
                         <button
                           type="button"
+                          disabled={loadingOrders}
                           onClick={() => openReviewModal(ord, 'reject')}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-[#E4572E]/40 px-3.5 py-2 text-xs font-semibold text-[#E4572E] hover:bg-[#E4572E]/10 transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-[#E4572E]/40 px-3.5 py-2 text-xs font-semibold text-[#E4572E] hover:bg-[#E4572E]/10 transition-colors cursor-pointer disabled:opacity-50"
                         >
                           <XCircle className="h-3.5 w-3.5" strokeWidth={2} />
                           <span>প্রত্যাখ্যান</span>
                         </button>
                         <button
                           type="button"
+                          disabled={loadingOrders}
                           onClick={() => openReviewModal(ord, 'approve')}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#0E6B5C] text-[#FAF6F0] px-4 py-2 text-xs font-semibold hover:brightness-110 transition-all cursor-pointer xona-digits"
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#0E6B5C] text-[#FAF6F0] px-4 py-2 text-xs font-semibold hover:brightness-110 transition-all cursor-pointer xona-digits disabled:opacity-50"
                         >
                           <CheckCircle2 className="h-3.5 w-3.5 text-[#E9A426]" strokeWidth={2} />
                           <span>
@@ -1344,8 +1503,9 @@ export function AdminBillingOrdersView({
                       <div className="pt-2 flex flex-wrap items-center justify-end gap-2">
                         <button
                           type="button"
+                          disabled={loadingOrders}
                           onClick={() => openRefundModal(ord)}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-[#E4572E]/35 px-3.5 py-2 text-xs font-semibold text-[#E4572E] hover:bg-[#E4572E]/10 transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-[#E4572E]/35 px-3.5 py-2 text-xs font-semibold text-[#E4572E] hover:bg-[#E4572E]/10 transition-colors cursor-pointer disabled:opacity-50"
                         >
                           <RotateCcw className="h-3.5 w-3.5" strokeWidth={2} />
                           <span>রিফান্ড প্রক্রিয়া</span>
@@ -1401,6 +1561,7 @@ export function AdminBillingOrdersView({
                     }}
                     className="xona-input text-sm"
                   >
+                    <option value="">— ব্যবসা নির্বাচন করুন —</option>
                     {tenants.map((t) => (
                       <option key={t.tenantId} value={t.tenantId}>
                         {t.businessName} ({formatBnNumber(t.minutesBalance)} মিনিট)
@@ -1511,8 +1672,8 @@ export function AdminBillingOrdersView({
 
                 <button
                   type="submit"
-                  disabled={adjustingBalance}
-                  className="xona-btn-primary w-full py-2.5 text-sm cursor-pointer"
+                  disabled={adjustingBalance || !selectedAdjustTenant}
+                  className="xona-btn-primary w-full py-2.5 text-sm cursor-pointer disabled:opacity-50"
                 >
                   {adjustingBalance ? (
                     <>
@@ -1544,7 +1705,7 @@ export function AdminBillingOrdersView({
                 ম্যানুয়াল অডিট লগ
               </h2>
               <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                Super Admin-এর প্রতিটি ম্যানুয়াল অনুমোদন, প্রত্যাখ্যান ও মিনিট সমন্বয়ের স্থায়ী রেকর্ড
+                সুপার অ্যাডমিনের প্রতিটি ম্যানুয়াল অনুমোদন, প্রত্যাখ্যান ও মিনিট সমন্বয়ের স্থায়ী রেকর্ড
               </p>
             </div>
           </div>
@@ -1668,7 +1829,7 @@ export function AdminBillingOrdersView({
               </button>
             </div>
 
-            <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.05] dark:bg-[#06231E]/65 p-3.5 text-xs space-y-1">
+            <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.05] dark:bg-[#06231E]/65 p-3.5 text-xs space-y-1.5">
               <p className="font-semibold text-[#06231E] dark:text-[#FAF6F0]">
                 {reviewAction.order.tenantName || tenantMap.get(reviewAction.order.tenantId)?.businessName || 'ব্যবসা'}
               </p>
@@ -1676,24 +1837,54 @@ export function AdminBillingOrdersView({
                 {reviewAction.order.planSnapshot.name} · {formatBnBdt(reviewAction.order.amountBdt)} ·{' '}
                 {formatBnNumber(reviewAction.order.planSnapshot.totalMinutes)} মিনিট
               </p>
-              {reviewAction.order.tenantTrxNote && (
-                <p className="font-mono text-[#0E6B5C] dark:text-[#E9A426]">
-                  কাস্টমারের TrxID নোট: {reviewAction.order.tenantTrxNote}
+              <div className="pt-1 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 space-y-0.5 text-[11.5px]">
+                <p>
+                  মাধ্যম: <strong>{reviewAction.order.paymentMethod || 'উল্লেখ নেই'}</strong> · প্রেরক ওয়ালেট:{' '}
+                  <strong className="font-mono">{reviewAction.order.paymentWallet || 'উল্লেখ নেই'}</strong>
                 </p>
-              )}
+                <p className="font-mono text-[#0E6B5C] dark:text-[#E9A426]">
+                  TrxID / Ref: {reviewAction.order.tenantTrxNote || reviewAction.order.paymentRef || 'দেওয়া হয়নি'}
+                </p>
+              </div>
             </div>
 
+            {reviewAction.mode === 'approve' &&
+              (duplicatePendingStats.groupCounts.get(
+                `${reviewAction.order.tenantId}|${reviewAction.order.planId}|${reviewAction.order.amountBdt}`,
+              ) || 0) > 1 && (
+                <div className="flex items-start gap-2 rounded-xl border border-[#E4572E]/45 bg-[#E4572E]/10 px-3.5 py-2.5 text-xs text-[#8F2407] dark:text-[#FCA58B]">
+                  <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5 text-[#E4572E]" />
+                  <span>
+                    সতর্কতা: এই ব্যবসার একই প্যাকেজ ও মূল্যে একাধিক অপেক্ষমাণ অর্ডার রয়েছে! ভুলবশত ডাবল ক্রেডিট এড়াতে TrxID নিশ্চিত হয়ে অনুমোদন করুন।
+                  </span>
+                </div>
+              )}
+
             {reviewAction.mode === 'approve' && (
-              <div className="flex items-start gap-2 rounded-xl border border-[#E9A426]/35 bg-[#E9A426]/10 px-3.5 py-2.5 text-xs text-[#6B4A08] dark:text-[#F6D383]">
-                <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" strokeWidth={1.9} />
-                <span>
-                  অনুমোদন করলে সাথে সাথে ব্যবসার ব্যালান্সে{' '}
-                  <strong className="xona-digits">
-                    {formatBnNumber(reviewAction.order.planSnapshot.totalMinutes)} মিনিট
-                  </strong>{' '}
-                  একবারই ক্রেডিট হবে (ডুপ্লিকেট-নিরাপদ) এবং অডিট লগ তৈরি হবে।
-                </span>
-              </div>
+              <>
+                <div className="flex items-start gap-2 rounded-xl border border-[#E9A426]/35 bg-[#E9A426]/10 px-3.5 py-2.5 text-xs text-[#6B4A08] dark:text-[#F6D383]">
+                  <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" strokeWidth={1.9} />
+                  <span>
+                    অনুমোদন করলে সাথে সাথে ব্যবসার ব্যালান্সে{' '}
+                    <strong className="xona-digits">
+                      {formatBnNumber(reviewAction.order.planSnapshot.totalMinutes)} মিনিট
+                    </strong>{' '}
+                    একবারই ক্রেডিট হবে (ডুপ্লিকেট-নিরাপদ) এবং অডিট লগ তৈরি হবে।
+                  </span>
+                </div>
+
+                <label className="flex items-start gap-2.5 rounded-xl border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/15 bg-[#0E6B5C]/[0.04] p-3 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={approveConfirmed}
+                    onChange={(e) => setApproveConfirmed(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-[#0E6B5C] cursor-pointer shrink-0"
+                  />
+                  <span className="text-[#06231E] dark:text-[#FAF6F0] font-medium">
+                    আমি TrxID, প্রেরক নাম্বার ও টাকার পরিমাণ যাচাই করেছি এবং {formatBnNumber(reviewAction.order.planSnapshot.totalMinutes)} মিনিট ক্রেডিট করার অনুমতি দিচ্ছি।
+                  </span>
+                </label>
+              </>
             )}
 
             <div>
@@ -1735,8 +1926,8 @@ export function AdminBillingOrdersView({
               </button>
               <button
                 type="submit"
-                disabled={submittingReview}
-                className={`inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-xs font-bold cursor-pointer disabled:opacity-60 ${
+                disabled={submittingReview || (reviewAction.mode === 'approve' && !approveConfirmed)}
+                className={`inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-xs font-bold cursor-pointer disabled:opacity-50 ${
                   reviewAction.mode === 'approve'
                     ? 'bg-[#0E6B5C] text-[#FAF6F0] hover:brightness-110'
                     : 'bg-[#E4572E] text-white hover:brightness-110'
@@ -2004,6 +2195,94 @@ export function AdminBillingOrdersView({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Manual Minute Adjustment Confirmation Modal */}
+      {pendingAdjustConfirm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#06231E]/75 backdrop-blur-sm p-4"
+          onClick={() => !adjustingBalance && setPendingAdjustConfirm(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-[22px] border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/16 bg-[#FAF6F0] dark:bg-[#0A2E27] p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+                  ম্যানুয়াল ব্যালান্স পরিবর্তন নিশ্চিতকরণ
+                </span>
+                <h3 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  {pendingAdjustConfirm.mode === 'grant' ? 'মিনিট যোগ নিশ্চিত করুন' : 'মিনিট কর্তন নিশ্চিত করুন'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={adjustingBalance}
+                onClick={() => setPendingAdjustConfirm(null)}
+                aria-label="বন্ধ করুন"
+                className="rounded-full p-1.5 text-[#4C7169] hover:bg-[#0E6B5C]/10 dark:text-[#B9CFC9] cursor-pointer"
+              >
+                <X className="h-4 w-4" strokeWidth={2} />
+              </button>
+            </div>
+
+            <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.05] dark:bg-[#06231E]/65 p-3.5 text-xs space-y-1.5 xona-digits">
+              <p className="font-bold text-sm text-[#06231E] dark:text-[#FAF6F0]">
+                {pendingAdjustConfirm.tenant.businessName}
+              </p>
+              <p className="text-[#355952] dark:text-[#B9CFC9]">
+                অপারেশন:{' '}
+                <strong className={pendingAdjustConfirm.mode === 'grant' ? 'text-[#2FBF71]' : 'text-[#E4572E]'}>
+                  {pendingAdjustConfirm.mode === 'grant' ? '+' : '-'}
+                  {formatBnNumber(pendingAdjustConfirm.minutes)} মিনিট
+                </strong>
+              </p>
+              <p className="text-[#355952] dark:text-[#B9CFC9]">
+                ব্যালান্স: {formatBnNumber(pendingAdjustConfirm.balanceBefore)} →{' '}
+                <strong className="text-[#06231E] dark:text-[#FAF6F0]">
+                  {formatBnNumber(pendingAdjustConfirm.balanceAfter)} মিনিট
+                </strong>
+              </p>
+              <p className="text-[#355952] dark:text-[#B9CFC9]">
+                কারণ: <span className="text-[#06231E] dark:text-[#FAF6F0]">{pendingAdjustConfirm.reason}</span>
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={adjustingBalance}
+                onClick={() => setPendingAdjustConfirm(null)}
+                className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="button"
+                disabled={adjustingBalance}
+                onClick={() => void executeConfirmedBalanceAdjust()}
+                className={`inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-xs font-bold text-white cursor-pointer disabled:opacity-60 ${
+                  pendingAdjustConfirm.mode === 'grant' ? 'bg-[#0E6B5C]' : 'bg-[#E4572E]'
+                }`}
+              >
+                {adjustingBalance ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>সম্পন্ন হচ্ছে...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>নিশ্চিত করুন</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

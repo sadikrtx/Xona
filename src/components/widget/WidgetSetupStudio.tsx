@@ -1239,12 +1239,12 @@ export function WidgetSetupStudio({
               >
                 <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5" strokeWidth={1.9} />
                 <p className="font-medium">
-                  সুপার অ্যাডমিন সেটিংসে Worker URL এখনো যুক্ত করা হয়নি।
+                  কল সার্ভিস সংযোগ এখনো সক্রিয় করা হয়নি — অনুগ্রহ করে সাপোর্টে যোগাযোগ করুন।
                 </p>
               </div>
             ) : !savedWidgetKey ? (
               <div className="rounded-2xl border border-dashed border-[#0E6B5C]/22 dark:border-[#FAF6F0]/14 px-4 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm text-[#4C7169] dark:text-[#B9CFC9]">
-                <span>Worker সক্রিয় আছে — এম্বেড কোড পেতে এক ক্লিকে উইজেট Key চালু করুন।</span>
+                <span>কল সার্ভিস সক্রিয় আছে — এম্বেড কোড পেতে এক ক্লিকে উইজেট Key চালু করুন।</span>
                 <button
                   type="button"
                   disabled={generatingKey}
@@ -1279,7 +1279,7 @@ export function WidgetSetupStudio({
                   </button>
                   {cleanWorkerUrl && (
                     <span className="text-[11px] font-semibold text-[#2FBF71]">
-                      Worker সংযুক্ত · এম্বেডের জন্য প্রস্তুত
+                      কল সার্ভিস সংযুক্ত · এম্বেডের জন্য প্রস্তুত
                     </span>
                   )}
                 </div>

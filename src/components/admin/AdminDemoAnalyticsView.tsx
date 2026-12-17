@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { useSiteSettings } from '../../contexts/SiteSettingsContext';
-import { downloadCsvFile } from '../../lib/adminOpsUtils';
+import { downloadCsvFile, resolveDemoStatusMeta } from '../../lib/adminOpsUtils';
 import { formatBnNumber } from '../../lib/billingUtils';
 import { parseDateValue } from '../../lib/callHistoryUtils';
 import { adminDb as db } from '../../lib/firebase';
@@ -30,7 +30,7 @@ interface AdminDemoAnalyticsViewProps {
 const STATUS_LABELS: Record<DemoSessionRecord['status'], string> = {
   started: 'শুরু হয়েছে',
   completed: 'সম্পন্ন',
-  capped: '২-মি. সীমায় শেষ',
+  capped: '২-মিনিট সীমায় শেষ',
   blocked: 'ব্লকড',
   failed: 'ব্যর্থ',
 };
@@ -153,12 +153,14 @@ export function AdminDemoAnalyticsView({ onNavigateTab }: AdminDemoAnalyticsView
     Math.round((availability.dailyUsedMinutes / Math.max(1, availability.dailyCapMinutes)) * 100),
   );
 
+  const demoStatusMeta = resolveDemoStatusMeta(availability.available);
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-            {availability.statusLabelBn} · আলাদা Xona Demo টেন্যান্ট
+            পাবলিক ডেমো: {demoStatusMeta.labelBn} ({availability.statusLabelBn}) · আলাদা Xona Demo টেন্যান্ট
           </p>
           <h1 className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
             পাবলিক লাইভ ডেমো অ্যানালিটিক্স
@@ -209,10 +211,10 @@ export function AdminDemoAnalyticsView({ onNavigateTab }: AdminDemoAnalyticsView
             <span>ব্যবহৃত ডেমো মিনিট</span>
           </p>
           <p className="mt-1 font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
-            {formatBnNumber(Number(availability.budgetUsedMinutes.toFixed(1)))} মি.
+            {formatBnNumber(Number(availability.budgetUsedMinutes.toFixed(1)))} মিনিট
           </p>
           <p className="mt-0.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-            গড় কল: {formatCallDuration(stats.avgDurationSec)} · বাকি: {formatBnNumber(Number(availability.budgetRemainingMinutes.toFixed(1)))} মি.
+            গড় কল: {formatCallDuration(stats.avgDurationSec)} · বাকি: {formatBnNumber(Number(availability.budgetRemainingMinutes.toFixed(1)))} মিনিট
           </p>
         </div>
 
@@ -231,14 +233,28 @@ export function AdminDemoAnalyticsView({ onNavigateTab }: AdminDemoAnalyticsView
 
         <div className="xona-glass p-4">
           <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] inline-flex items-center gap-1.5">
-            <TrendingUp className="h-3.5 w-3.5 text-[#2FBF71]" />
+            <TrendingUp
+              className={`h-3.5 w-3.5 ${
+                stats.uniqueVisitors > 0 ? 'text-[#2FBF71]' : 'text-[#4C7169] dark:text-[#B9CFC9]'
+              }`}
+            />
             <span>সাইনআপ কনভার্সন</span>
           </p>
-          <p className="mt-1 font-serif-bn text-2xl font-bold text-[#2FBF71] xona-digits">
-            {formatBnNumber(stats.conversions)}জন ({formatBnNumber(stats.conversionRate)}%)
+          <p
+            className={`mt-1 font-serif-bn text-2xl font-bold xona-digits ${
+              stats.uniqueVisitors > 0
+                ? 'text-[#2FBF71]'
+                : 'text-[#4C7169] dark:text-[#B9CFC9]'
+            }`}
+          >
+            {stats.uniqueVisitors === 0
+              ? '—'
+              : `${formatBnNumber(stats.conversions)}জন (${formatBnNumber(stats.conversionRate)}%)`}
           </p>
           <p className="mt-0.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
-            ডেমো কল শেষে নতুন সাইনআপ
+            {stats.uniqueVisitors === 0
+              ? 'ডেমো সেশন শুরু হলে হার গণনা হবে'
+              : 'ডেমো কল শেষে নতুন সাইনআপ'}
           </p>
         </div>
       </div>
@@ -251,7 +267,7 @@ export function AdminDemoAnalyticsView({ onNavigateTab }: AdminDemoAnalyticsView
               মোট ডেমো মিনিট বাজেট ব্যবহার
             </span>
             <span className="font-bold text-[#0E6B5C] dark:text-[#E9A426] xona-digits">
-              {formatBnNumber(budgetPct)}% ({formatBnNumber(Number(availability.budgetUsedMinutes.toFixed(1)))} / {formatBnNumber(availability.budgetTotalMinutes)} মি.)
+              {formatBnNumber(budgetPct)}% ({formatBnNumber(Number(availability.budgetUsedMinutes.toFixed(1)))} / {formatBnNumber(availability.budgetTotalMinutes)} মিনিট)
             </span>
           </div>
           <div className="h-2.5 rounded-full bg-[#0E6B5C]/15 dark:bg-[#FAF6F0]/10 overflow-hidden">
@@ -268,7 +284,7 @@ export function AdminDemoAnalyticsView({ onNavigateTab }: AdminDemoAnalyticsView
               আজকের দৈনিক কোটা ব্যবহার
             </span>
             <span className="font-bold text-[#E9A426] xona-digits">
-              {formatBnNumber(dailyPct)}% ({formatBnNumber(Number(availability.dailyUsedMinutes.toFixed(1)))} / {formatBnNumber(availability.dailyCapMinutes)} মি.)
+              {formatBnNumber(dailyPct)}% ({formatBnNumber(Number(availability.dailyUsedMinutes.toFixed(1)))} / {formatBnNumber(availability.dailyCapMinutes)} মিনিট)
             </span>
           </div>
           <div className="h-2.5 rounded-full bg-[#0E6B5C]/15 dark:bg-[#FAF6F0]/10 overflow-hidden">
@@ -297,13 +313,15 @@ export function AdminDemoAnalyticsView({ onNavigateTab }: AdminDemoAnalyticsView
             <span>ডেমো অ্যানালিটিক্স লোড হচ্ছে...</span>
           </div>
         ) : sessions.length === 0 ? (
-          <div className="py-12 px-6 text-center space-y-2">
+          <div className="py-12 px-6 text-center space-y-2.5">
             <Sparkles className="h-8 w-8 mx-auto text-[#0E6B5C]/50 dark:text-[#E9A426]/60" />
             <p className="text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
               এখনো কোনো পাবলিক ডেমো সেশন রেকর্ড হয়নি
             </p>
-            <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-              লঞ্চ কন্ট্রোল থেকে পাবলিক ডেমো চালু করলে ল্যান্ডিং পেজের প্রতিটি লাইভ ডেমো কল ও সাইনআপ কনভার্সন এখানে দেখাবে।
+            <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] max-w-md mx-auto">
+              {availability.available
+                ? 'পাবলিক ডেমো বর্তমানে চালু আছে — ল্যান্ডিং পেজ থেকে প্রথম ভিজিটর কল করলে প্রতিটি লাইভ সেশন ও কনভার্সন এখানে দেখাবে।'
+                : `পাবলিক ডেমো বর্তমানে বন্ধ (${availability.statusLabelBn})। লঞ্চ কন্ট্রোল থেকে ডেমো চালু করলে ল্যান্ডিং পেজের কল এখানে রেকর্ড হবে।`}
             </p>
           </div>
         ) : (
@@ -342,7 +360,7 @@ export function AdminDemoAnalyticsView({ onNavigateTab }: AdminDemoAnalyticsView
                       </span>
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap xona-digits text-[#06231E] dark:text-[#FAF6F0]">
-                      {formatCallDuration(s.durationSeconds)} ({formatBnNumber(s.minutesUsed)} মি.)
+                      {formatCallDuration(s.durationSeconds)} ({formatBnNumber(s.minutesUsed)} মিনিট)
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
                       {s.convertedToSignup ? (

@@ -854,7 +854,7 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
                         void handleAddTag();
                       }
                     }}
-                    placeholder="নতুন ট্যাগ লিখুন (যেমন: VIP)..."
+                    placeholder="নতুন ট্যাগ লিখুন (যেমন: নিয়মিত, ঢাকা)..."
                     className={`${DRAWER_INPUT_CLASS} flex-1 py-1.5 text-xs`}
                   />
                   <button

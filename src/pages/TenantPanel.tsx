@@ -91,29 +91,39 @@ import {
   type TenantTabId,
 } from '../types/xona';
 
+type TenantNavGroup = 'daily' | 'setup' | 'growth' | 'account';
+
+const NAV_GROUP_LABELS: Record<TenantNavGroup, string> = {
+  daily: 'দৈনন্দিন',
+  setup: 'সেটআপ',
+  growth: 'বাড়তি',
+  account: 'অ্যাকাউন্ট',
+};
+
 const TENANT_TABS: {
   id: TenantTabId;
   label: string;
   mobileLabel: string;
   icon: typeof LayoutDashboard;
+  group: TenantNavGroup;
   ownerOnly?: boolean;
 }[] = [
-  { id: 'dashboard', label: 'ড্যাশবোর্ড', mobileLabel: 'ড্যাশবোর্ড', icon: LayoutDashboard },
-  { id: 'live-calls', label: 'লাইভ কল', mobileLabel: 'লাইভ কল', icon: Radio },
-  { id: 'inbox', label: 'ইনবক্স', mobileLabel: 'ইনবক্স', icon: Inbox },
-  { id: 'call-history', label: 'কল হিস্ট্রি', mobileLabel: 'হিস্ট্রি', icon: History },
-  { id: 'customers', label: 'কাস্টমার', mobileLabel: 'কাস্টমার', icon: BookUser },
-  { id: 'orders', label: 'অর্ডার', mobileLabel: 'অর্ডার', icon: ShoppingBag },
-  { id: 'campaigns', label: 'ক্যাম্পেইন', mobileLabel: 'ক্যাম্পেইন', icon: Megaphone, ownerOnly: true },
-  { id: 'knowledge', label: 'জ্ঞান', mobileLabel: 'জ্ঞান', icon: BookOpen, ownerOnly: true },
-  { id: 'agents', label: 'AI এজেন্ট', mobileLabel: 'AI এজেন্ট', icon: Bot, ownerOnly: true },
-  { id: 'integrations', label: 'ইন্টিগ্রেশন', mobileLabel: 'ইন্টিগ্রেশন', icon: Plug, ownerOnly: true },
-  { id: 'automations', label: 'অটোমেশন', mobileLabel: 'অটোমেশন', icon: Zap, ownerOnly: true },
-  { id: 'staff', label: 'স্টাফ', mobileLabel: 'স্টাফ', icon: Users },
-  { id: 'numbers', label: 'নাম্বার', mobileLabel: 'নাম্বার', icon: Phone, ownerOnly: true },
-  { id: 'billing', label: 'বিলিং', mobileLabel: 'বিলিং', icon: Wallet, ownerOnly: true },
-  { id: 'reports', label: 'রিপোর্ট', mobileLabel: 'রিপোর্ট', icon: BarChart3, ownerOnly: true },
-  { id: 'settings', label: 'সেটিংস', mobileLabel: 'সেটিংস', icon: Settings, ownerOnly: true },
+  { id: 'dashboard', label: 'ড্যাশবোর্ড', mobileLabel: 'ড্যাশবোর্ড', icon: LayoutDashboard, group: 'daily' },
+  { id: 'live-calls', label: 'লাইভ কল', mobileLabel: 'লাইভ কল', icon: Radio, group: 'daily' },
+  { id: 'inbox', label: 'ইনবক্স', mobileLabel: 'ইনবক্স', icon: Inbox, group: 'daily' },
+  { id: 'orders', label: 'অর্ডার', mobileLabel: 'অর্ডার', icon: ShoppingBag, group: 'daily' },
+  { id: 'customers', label: 'কাস্টমার', mobileLabel: 'কাস্টমার', icon: BookUser, group: 'daily' },
+  { id: 'call-history', label: 'কল হিস্ট্রি', mobileLabel: 'হিস্ট্রি', icon: History, group: 'daily' },
+  { id: 'numbers', label: 'নাম্বার ও উইজেট', mobileLabel: 'নাম্বার', icon: Phone, group: 'setup', ownerOnly: true },
+  { id: 'knowledge', label: 'জ্ঞান', mobileLabel: 'জ্ঞান', icon: BookOpen, group: 'setup', ownerOnly: true },
+  { id: 'agents', label: 'AI এজেন্ট', mobileLabel: 'AI এজেন্ট', icon: Bot, group: 'setup', ownerOnly: true },
+  { id: 'staff', label: 'স্টাফ', mobileLabel: 'স্টাফ', icon: Users, group: 'setup' },
+  { id: 'campaigns', label: 'ক্যাম্পেইন', mobileLabel: 'ক্যাম্পেইন', icon: Megaphone, group: 'growth', ownerOnly: true },
+  { id: 'automations', label: 'অটোমেশন', mobileLabel: 'অটোমেশন', icon: Zap, group: 'growth', ownerOnly: true },
+  { id: 'integrations', label: 'ইন্টিগ্রেশন', mobileLabel: 'ইন্টিগ্রেশন', icon: Plug, group: 'growth', ownerOnly: true },
+  { id: 'reports', label: 'রিপোর্ট', mobileLabel: 'রিপোর্ট', icon: BarChart3, group: 'growth', ownerOnly: true },
+  { id: 'billing', label: 'বিলিং', mobileLabel: 'বিলিং', icon: Wallet, group: 'account', ownerOnly: true },
+  { id: 'settings', label: 'সেটিংস', mobileLabel: 'সেটিংস', icon: Settings, group: 'account', ownerOnly: true },
 ];
 
 const OWNER_PRIMARY_MOBILE_IDS: TenantTabId[] = [
@@ -180,6 +190,7 @@ export function TenantPanel() {
   const [decliningCall, setDecliningCall] = useState(false);
   const [endingCall, setEndingCall] = useState(false);
   const [pendingCallbackCount, setPendingCallbackCount] = useState(0);
+  const [pendingOrderCount, setPendingOrderCount] = useState(0);
   const hasActivePlans = isStaff || loadingSiteSettings ? null : activePlans.length > 0;
   const [overlayRecognition, setOverlayRecognition] = useState<CustomerRecognitionInfo | null>(null);
   const [panelToast, setPanelToast] = useState<string | null>(null);
@@ -192,11 +203,16 @@ export function TenantPanel() {
   const simLinkInitializedRef = useRef(false);
   const seenSimIncomingIdRef = useRef<string | null>(null);
   const seenSimMissedIdRef = useRef<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   const showToast = (msg: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setPanelToast(msg);
-    window.setTimeout(() => {
+    toastTimerRef.current = window.setTimeout(() => {
       setPanelToast((prev) => (prev === msg ? null : prev));
+      toastTimerRef.current = null;
     }, 3800);
   };
 
@@ -466,6 +482,27 @@ export function TenantPanel() {
       q,
       (snap) => setPendingCallbackCount(snap.size),
       () => setPendingCallbackCount(0),
+    );
+
+    return () => unsub();
+  }, [tenantId]);
+
+  // Subscribe to new/pending orders count for sidebar badge
+  useEffect(() => {
+    if (!tenantId) {
+      setPendingOrderCount(0);
+      return;
+    }
+
+    const q = query(
+      collection(db, 'tenants', tenantId, 'orders'),
+      where('status', '==', 'new'),
+      limit(50),
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => setPendingOrderCount(snap.size),
+      () => setPendingOrderCount(0),
     );
 
     return () => unsub();
@@ -842,8 +879,8 @@ export function TenantPanel() {
 
   return (
     <div className="min-h-screen bg-[#FAF6F0] text-[#06231E] dark:bg-[#06231E] dark:text-[#FAF6F0] flex">
-      {/* DESIGNED DESKTOP SIDEBAR */}
-      <aside className="hidden lg:flex lg:w-[264px] lg:flex-col lg:fixed lg:inset-y-0 border-r border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#F5EFE6]/92 dark:bg-[#0A2E27]/82 backdrop-blur-xl z-30">
+      {/* DESIGNED DESKTOP SIDEBAR (clears TEST banner height so wordmark is never clipped) */}
+      <aside className="hidden lg:flex lg:w-[264px] lg:flex-col lg:fixed lg:top-[var(--xona-test-bar-h,0px)] lg:bottom-0 lg:left-0 border-r border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#F5EFE6]/92 dark:bg-[#0A2E27]/82 backdrop-blur-xl z-30">
         {/* Top Wordmark */}
         <div className="h-[72px] px-6 flex items-center border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 shrink-0">
           <Link
@@ -875,48 +912,77 @@ export function TenantPanel() {
           </div>
         </div>
 
-        {/* Nav Items: Marigold left indicator bar + soft glow on active */}
+        {/* Grouped Nav Items: Distinct hover vs active state + counts on লাইভ কল / ইনবক্স / অর্ডার */}
         <nav
-          className="flex-1 overflow-y-auto xona-scroll-clean px-3 py-2.5 space-y-0.5"
+          className="flex-1 overflow-y-auto xona-scroll-clean px-3 py-2.5 space-y-3"
           aria-label="টেন্যান্ট নেভিগেশন"
         >
-          {visibleTabs.map((item) => {
-            const Icon = item.icon;
-            const isActive = item.id === activeTab;
+          {(['daily', 'setup', 'growth', 'account'] as TenantNavGroup[]).map((groupId) => {
+            const groupItems = visibleTabs.filter((item) => item.group === groupId);
+            if (groupItems.length === 0) return null;
             return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => selectTab(item.id)}
-                className={`relative w-full flex items-center gap-3 rounded-2xl px-4 py-2 text-sm transition-colors cursor-pointer whitespace-nowrap ${
-                  isActive
-                    ? 'bg-[#E9A426]/14 dark:bg-[#E9A426]/14 text-[#06231E] dark:text-[#FAF6F0] font-semibold shadow-[inset_0_0_24px_rgba(233,164,38,0.12)]'
-                    : 'text-[#2C4E47] hover:bg-[#0E6B5C]/[0.08] dark:text-[#B9CFC9] dark:hover:bg-[#FAF6F0]/[0.05] dark:hover:text-[#FAF6F0] font-medium'
-                }`}
-              >
-                {isActive && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute left-0 top-1.5 bottom-1.5 w-[3.5px] rounded-r-full bg-[#E9A426] shadow-[0_0_12px_rgba(233,164,38,0.85)]"
-                  />
-                )}
-                <Icon
-                  className={`h-[18px] w-[18px] shrink-0 ${
-                    isActive ? 'text-[#0E6B5C] dark:text-[#E9A426]' : ''
-                  }`}
-                  strokeWidth={1.8}
-                />
-                <span className="truncate">{item.label}</span>
-                {item.id === 'live-calls' && ringingBadgeCount > 0 && (
-                  <span
-                    aria-label={`${toBanglaNumber(ringingBadgeCount)}টি কল রিং হচ্ছে`}
-                    className="ml-auto inline-flex items-center gap-1 rounded-full bg-[#E4572E] px-2 py-0.5 text-[11px] font-bold text-white tabular-nums shadow-[0_0_12px_rgba(228,87,46,0.65)] animate-pulse"
-                  >
-                    <span className="h-1.5 w-1.5 rounded-full bg-white" />
-                    {toBanglaNumber(ringingBadgeCount)}
-                  </span>
-                )}
-              </button>
+              <div key={groupId} className="space-y-0.5">
+                <p className="px-4 pt-1 pb-1 text-[10px] font-bold tracking-wider uppercase text-[#4C7169]/80 dark:text-[#9CB7B0]/75">
+                  {NAV_GROUP_LABELS[groupId]}
+                </p>
+                {groupItems.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = item.id === activeTab;
+                  const badgeCount =
+                    item.id === 'live-calls'
+                      ? ringingBadgeCount
+                      : item.id === 'inbox'
+                        ? pendingCallbackCount
+                        : item.id === 'orders'
+                          ? pendingOrderCount
+                          : 0;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => selectTab(item.id)}
+                      className={`relative w-full flex items-center gap-3 rounded-2xl px-4 py-2 text-sm transition-colors cursor-pointer whitespace-nowrap ${
+                        isActive
+                          ? 'bg-[#0E6B5C] text-[#FAF6F0] dark:bg-[#E9A426]/18 dark:text-[#FAF6F0] font-semibold shadow-sm'
+                          : 'text-[#2C4E47] hover:bg-[#0E6B5C]/[0.09] hover:text-[#06231E] dark:text-[#B9CFC9] dark:hover:bg-[#FAF6F0]/[0.06] dark:hover:text-[#FAF6F0] font-medium'
+                      }`}
+                    >
+                      {isActive && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute left-0 top-1.5 bottom-1.5 w-[3.5px] rounded-r-full bg-[#E9A426] shadow-[0_0_12px_rgba(233,164,38,0.85)]"
+                        />
+                      )}
+                      <Icon
+                        className={`h-[18px] w-[18px] shrink-0 ${
+                          isActive ? 'text-[#E9A426]' : ''
+                        }`}
+                        strokeWidth={1.8}
+                      />
+                      <span className="truncate">{item.label}</span>
+                      {item.id === 'live-calls' && ringingBadgeCount > 0 ? (
+                        <span
+                          aria-label={`${toBanglaNumber(ringingBadgeCount)}টি কল রিং হচ্ছে`}
+                          className="ml-auto inline-flex items-center gap-1 rounded-full bg-[#E4572E] px-2 py-0.5 text-[11px] font-bold text-white tabular-nums shadow-[0_0_12px_rgba(228,87,46,0.65)] animate-pulse"
+                        >
+                          <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                          {toBanglaNumber(ringingBadgeCount)}
+                        </span>
+                      ) : badgeCount > 0 ? (
+                        <span
+                          className={`ml-auto inline-flex min-w-[20px] items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums xona-digits ${
+                            isActive
+                              ? 'bg-[#E9A426] text-[#06231E]'
+                              : 'bg-[#E9A426]/20 text-[#9A650B] dark:text-[#F6CB73]'
+                          }`}
+                        >
+                          {badgeCount > 99 ? '৯৯+' : toBanglaNumber(badgeCount)}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
             );
           })}
         </nav>
@@ -1007,7 +1073,10 @@ export function TenantPanel() {
               className="lg:hidden h-4 w-[1px] bg-[#0E6B5C]/22 dark:bg-[#FAF6F0]/20 shrink-0"
             />
             <div className="min-w-0">
-              <p className="lg:hidden text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
+              <p className="lg:hidden text-xs font-bold text-[#06231E] dark:text-[#FAF6F0] truncate">
+                {activeTabObj.label}
+              </p>
+              <p className="lg:hidden text-[11px] text-[#4C7169] dark:text-[#B9CFC9] truncate">
                 {businessName}
               </p>
               <p className="hidden lg:block font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0] truncate">
@@ -1092,8 +1161,8 @@ export function TenantPanel() {
           </div>
         </header>
 
-        {/* Main Viewport — instant tab switching without exit ghosting */}
-        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 sm:py-8 pb-24 lg:pb-12 max-w-[1440px] w-full mx-auto">
+        {/* Main Viewport — extra bottom clearance so floating support pill never covers content */}
+        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 sm:py-8 pb-36 lg:pb-24 max-w-[1440px] w-full mx-auto">
           {tenant?.status === 'suspended' && (
             <div
               role="alert"
@@ -1432,6 +1501,12 @@ export function TenantPanel() {
                 {secondaryMobileTabs.map((item) => {
                   const Icon = item.icon;
                   const isActive = item.id === activeTab;
+                  const badgeCount =
+                    item.id === 'inbox'
+                      ? pendingCallbackCount
+                      : item.id === 'orders'
+                        ? pendingOrderCount
+                        : 0;
                   return (
                     <button
                       key={item.id}
@@ -1447,7 +1522,12 @@ export function TenantPanel() {
                         className={`h-4 w-4 shrink-0 ${isActive ? 'text-[#E9A426]' : ''}`}
                         strokeWidth={1.8}
                       />
-                      <span>{item.label}</span>
+                      <span className="truncate">{item.label}</span>
+                      {badgeCount > 0 && (
+                        <span className="ml-auto inline-flex min-w-[20px] items-center justify-center rounded-full bg-[#E9A426]/22 px-1.5 py-0.5 text-[11px] font-bold text-[#9A650B] dark:text-[#F6CB73] xona-digits">
+                          {toBanglaNumber(badgeCount)}
+                        </span>
+                      )}
                     </button>
                   );
                 })}

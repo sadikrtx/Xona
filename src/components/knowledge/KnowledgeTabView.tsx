@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle,
@@ -141,11 +141,24 @@ export function KnowledgeTabView({
   const [recentCalls, setRecentCalls] = useState<TenantCallRecord[]>([]);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   const showToast = (msg: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setToastMessage(msg);
-    window.setTimeout(() => {
+    toastTimerRef.current = window.setTimeout(() => {
       setToastMessage((prev) => (prev === msg ? null : prev));
+      toastTimerRef.current = null;
     }, 3000);
   };
 
@@ -1282,11 +1295,11 @@ export function KnowledgeTabView({
         </>
       )}
 
-      {/* MOBILE FLOATING ACTION BUTTON (above bottom nav, thumb-friendly) */}
+      {/* MOBILE FLOATING ACTION BUTTON (left-aligned above bottom nav, clear of support pill) */}
       <button
         type="button"
         onClick={() => openAddModal()}
-        className="lg:hidden fixed bottom-[76px] right-4 z-30 xona-btn-primary px-4 py-3 text-sm shadow-[0_14px_34px_-6px_rgba(233,164,38,0.65)] cursor-pointer"
+        className="lg:hidden fixed bottom-[76px] left-4 z-30 xona-btn-primary px-4 py-3 text-sm shadow-[0_14px_34px_-6px_rgba(233,164,38,0.65)] cursor-pointer"
       >
         <Plus className="h-4 w-4" strokeWidth={2.4} />
         <span>নতুন তথ্য যোগ করুন</span>

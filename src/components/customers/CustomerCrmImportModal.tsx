@@ -225,7 +225,7 @@ export const CustomerCrmImportModal: React.FC<CustomerCrmImportModalProps> = ({
             <>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
-                  উদাহরণ: <span className="font-mono">নুসরাত জাহান, 01711223344, VIP</span>
+                  উদাহরণ: <span className="font-mono">নুসরাত জাহান, 01711223344, নিয়মিত</span>
                 </span>
                 <div>
                   <input
@@ -358,7 +358,7 @@ export const CustomerCrmImportModal: React.FC<CustomerCrmImportModalProps> = ({
                     type="text"
                     value={manualTags}
                     onChange={(e) => setManualTags(e.target.value)}
-                    placeholder="ট্যাগ লিখুন (যেমন: VIP, ঢাকা)..."
+                    placeholder="ট্যাগ লিখুন (যেমন: নিয়মিত, ঢাকা)..."
                     className="w-full rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#06231E] px-3 py-2.5 text-sm placeholder:italic placeholder:text-[#6E8B84]/70 dark:placeholder:text-[#8FB0A8]/45 focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
                   />
                 </div>

@@ -243,6 +243,7 @@ export function TenantDashboardBento({
   const [pendingInviteCount, setPendingInviteCount] = useState(0);
   const [range, setRange] = useState<DashboardRangeKey>('7d');
   const [selectedBarIdx, setSelectedBarIdx] = useState<number | null>(null);
+  const [selectedHour, setSelectedHour] = useState<number | null>(null);
 
   const tenantId = tenant?.tenantId;
 
@@ -991,19 +992,29 @@ export function TenantDashboardBento({
               <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
                 ২৪ ঘণ্টার কল ব্যস্ততা
               </p>
-              <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] mt-0.5">
-                কোন সময়ে ক্রেতারা বেশি কল করেন তা দেখে স্টাফ শিফট ঠিক করুন।
+              <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] mt-0.5 xona-digits">
+                {selectedHour !== null
+                  ? `${formatBanglaHourSlot(selectedHour)}: ${toBanglaNumber(analytics.currentStats.hourlyBuckets[selectedHour] || 0)}টি কল`
+                  : 'কোন সময়ে ক্রেতারা বেশি কল করেন তা দেখতে ট্যাপ করুন।'}
               </p>
             </div>
 
             <div className="grid grid-cols-6 gap-1.5">
               {analytics.currentStats.hourlyBuckets.map((cnt, hr) => {
                 const intensity = cnt === 0 ? 0 : Math.max(0.25, cnt / analytics.maxHourly);
+                const isSelected = selectedHour === hr;
                 return (
-                  <div
+                  <button
                     key={hr}
+                    type="button"
+                    onClick={() => setSelectedHour((prev) => (prev === hr ? null : hr))}
                     title={`${formatBanglaHourSlot(hr)}: ${toBanglaNumber(cnt)}টি কল`}
-                    className="rounded-lg border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 p-1.5 text-center transition-colors"
+                    aria-pressed={isSelected}
+                    className={`rounded-lg border p-1.5 text-center transition-all cursor-pointer ${
+                      isSelected
+                        ? 'border-[#E9A426] ring-1 ring-[#E9A426]'
+                        : 'border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 hover:border-[#E9A426]/60'
+                    }`}
                     style={{
                       backgroundColor:
                         cnt > 0
@@ -1017,13 +1028,15 @@ export function TenantDashboardBento({
                     <p className="text-[9px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
                       {toBanglaNumber(cnt)}
                     </p>
-                  </div>
+                  </button>
                 );
               })}
             </div>
 
             <div className="flex items-center justify-between text-[11px] text-[#4C7169] dark:text-[#B9CFC9] pt-1 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
-              <span>মোট উত্তরপ্রাপ্ত: {toBanglaNumber(analytics.currentStats.answered)}</span>
+              <span className="xona-digits">
+                মোট উত্তরপ্রাপ্ত: {toBanglaNumber(analytics.currentStats.answered)}
+              </span>
               <button
                 type="button"
                 onClick={() => onNavigateTab('reports')}

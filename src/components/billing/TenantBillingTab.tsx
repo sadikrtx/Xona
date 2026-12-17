@@ -451,11 +451,14 @@ export function TenantBillingTab({
             : prev,
         );
       } else {
-        setPaymentModal((prev) =>
-          prev && prev.orderId === activeOrderId && prev.pollStatus === 'pending'
-            ? { ...prev, pollMessage: null }
-            : prev,
-        );
+        setPaymentModal((prev) => {
+          if (!prev || prev.orderId !== activeOrderId || prev.pollStatus !== 'pending') {
+            return prev;
+          }
+          const keepCancelNotice =
+            typeof prev.pollMessage === 'string' && prev.pollMessage.includes('বাতিল');
+          return keepCancelNotice ? prev : { ...prev, pollMessage: null };
+        });
       }
     };
 
@@ -852,7 +855,12 @@ export function TenantBillingTab({
       ? `${origin}/app/billing?orderId=${encodeURIComponent(orderId)}&payment=cancel`
       : undefined;
 
+    const amountPaisa = Math.round(Number(plan.priceBdt || 0) * 100);
+    const totalMinutes = computeTotalPlanMinutes(plan.minutes, plan.bonusMinutes);
+
     const sessionRes = await createWorkerBillingOrderSession(workerUrl, tenantId, orderId, {
+      amountPaisa,
+      minutes: totalMinutes,
       returnUrl,
       cancelUrl,
     });
@@ -2222,7 +2230,11 @@ export function TenantBillingTab({
                     strokeWidth={2}
                   />
                   <div className="space-y-1">
-                    <p className="font-bold">স্বয়ংক্রিয় গেটওয়ে অনুপলব্ধ</p>
+                    <p className="font-bold">
+                      {paymentModal.sessionNotConfigured
+                        ? 'স্বয়ংক্রিয় গেটওয়ে অনুপলব্ধ'
+                        : 'পেমেন্ট সেশন তৈরি করা যায়নি'}
+                    </p>
                     <p className="leading-relaxed opacity-95">{paymentModal.sessionError}</p>
                   </div>
                 </div>
@@ -2277,7 +2289,7 @@ export function TenantBillingTab({
                 </form>
 
                 <div className="flex items-center justify-end gap-2.5">
-                  {paymentSettings?.payVerifyEnabled && (
+                  {(paymentSettings?.payVerifyEnabled || !paymentModal.sessionNotConfigured) && (
                     <button
                       type="button"
                       onClick={() =>

@@ -922,6 +922,9 @@ export function ReportsAnalyticsTab({
                         key={day.dateKey}
                         onMouseEnter={() => setHoveredDayKey(day.dateKey)}
                         onMouseLeave={() => setHoveredDayKey(null)}
+                        onClick={() =>
+                          setHoveredDayKey((prev) => (prev === day.dateKey ? null : day.dateKey))
+                        }
                         className="flex-1 min-w-[14px] h-full flex flex-col items-center justify-end gap-1.5 group cursor-pointer"
                       >
                         <span className="text-[10px] font-bold xona-digits tabular-nums text-[#4C7169] dark:text-[#B9CFC9] opacity-80">
@@ -1016,6 +1019,9 @@ export function ReportsAnalyticsTab({
                       key={bucket.hour}
                       onMouseEnter={() => setHoveredHour(bucket.hour)}
                       onMouseLeave={() => setHoveredHour(null)}
+                      onClick={() =>
+                        setHoveredHour((prev) => (prev === bucket.hour ? null : bucket.hour))
+                      }
                       className="h-full flex flex-col items-center justify-end gap-1 cursor-pointer"
                       title={`${toBanglaNumber(bucket.label)} — ${formatBnNumber(bucket.count)} কল`}
                     >
@@ -1027,7 +1033,7 @@ export function ReportsAnalyticsTab({
                             : isPeak
                               ? 'bg-[#E9A426]'
                               : 'bg-[#0E6B5C]/75 dark:bg-[#199983]/80 hover:bg-[#E9A426]'
-                        }`}
+                        } ${hoveredHour === bucket.hour ? 'ring-1 ring-[#E9A426]' : ''}`}
                       />
                       <span className="text-[9px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits tabular-nums">
                         {bucket.hour % 4 === 0

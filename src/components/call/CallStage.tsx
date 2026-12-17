@@ -406,6 +406,7 @@ export function CallStage({
         demoTenantId: demoSalesConfig.demoTenantId,
         orderId: targetOrder.orderId,
         amountBdt: targetOrder.amountBdt,
+        minutes: targetOrder.planSnapshot.totalMinutes,
         customerName: targetOrder.customerName,
         customerPhone: targetOrder.customerPhone,
         planId: targetOrder.planId,

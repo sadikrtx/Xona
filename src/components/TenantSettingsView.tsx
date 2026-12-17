@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -411,10 +411,24 @@ export function TenantSettingsView({
     siteSettingsDoc?.defaultDailyMinuteCap,
   ]);
 
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
   const showToast = (msg: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setToastMessage(msg);
-    window.setTimeout(() => {
+    toastTimerRef.current = window.setTimeout(() => {
       setToastMessage((prev) => (prev === msg ? null : prev));
+      toastTimerRef.current = null;
     }, 3200);
   };
 
@@ -619,7 +633,7 @@ export function TenantSettingsView({
     e.preventDefault();
     if (!tenant?.tenantId) return;
     if (!isOwnerAccount) {
-      setErrorBanner('শুধু ব্যবসার মালিক CRM প্রাইভেসি সেটিংস পরিবর্তন করতে পারবেন।');
+      setErrorBanner('শুধু ব্যবসার মালিক কাস্টমার বই প্রাইভেসি সেটিংস পরিবর্তন করতে পারবেন।');
       return;
     }
     setErrorBanner(null);
@@ -632,10 +646,10 @@ export function TenantSettingsView({
         },
         updatedAt: serverTimestamp(),
       });
-      showToast('CRM ও প্রাইভেসি সেটিংস সেভ হয়েছে');
+      showToast('কাস্টমার বই ও প্রাইভেসি সেটিংস সেভ হয়েছে');
     } catch (error) {
       console.error('CRM privacy settings save failed:', error);
-      setErrorBanner(translateSettingsError(error, 'CRM প্রাইভেসি সেটিংস'));
+      setErrorBanner(translateSettingsError(error, 'কাস্টমার বই প্রাইভেসি সেটিংস'));
     } finally {
       setSavingPrivacy(false);
     }
@@ -890,7 +904,7 @@ export function TenantSettingsView({
         failedSections.push({ label: 'কল হিস্ট্রি', reason: callsRes.reason });
       }
       if (customersRes.status === 'rejected') {
-        failedSections.push({ label: 'কাস্টমার CRM', reason: customersRes.reason });
+        failedSections.push({ label: 'কাস্টমার বই', reason: customersRes.reason });
       }
 
       if (failedSections.length === 3) {
@@ -1017,7 +1031,7 @@ export function TenantSettingsView({
     },
     {
       id: 'privacy',
-      title: 'CRM, ব্যাকআপ ও প্রাইভেসি',
+      title: 'কাস্টমার বই, ব্যাকআপ ও প্রাইভেসি',
       subtitle: 'AI নামে ডাকা, JSON এক্সপোর্ট ও অ্যাকাউন্ট',
       icon: ShieldCheck,
     },
@@ -2246,7 +2260,7 @@ export function TenantSettingsView({
             </div>
 
             <div className="rounded-2xl border border-[#E9A426]/35 bg-[#E9A426]/10 px-4 py-3 text-xs text-[#6E4906] dark:text-[#F6CB73] leading-relaxed">
-              এই সীমা ও ব্লকলিস্ট ব্রাউজার উইজেট, ক্যাম্পেইন ও প্যানেল ডায়ালারে সঙ্গে সঙ্গে কার্যকর হয়। পূর্ণ নেটওয়ার্ক-লেভেল সুরক্ষার জন্য Cloudflare Worker-এও অনুরূপ যাচাই সক্রিয় থাকতে হবে।
+              এই সীমা ও ব্লকলিস্ট ব্রাউজার উইজেট, ক্যাম্পেইন ও প্যানেল ডায়ালারে সঙ্গে সঙ্গে কার্যকর হয়। পূর্ণ নেটওয়ার্ক-লেভেল সুরক্ষার জন্য সার্ভার-পর্যায়েও অনুরূপ যাচাই সক্রিয় থাকে।
             </div>
 
             <form onSubmit={(e) => void handleSaveAbuseSettings(e)} className="space-y-5">
@@ -2383,7 +2397,7 @@ export function TenantSettingsView({
             <div className="pb-5 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
               <div className="flex items-center gap-2 text-[#0E6B5C] dark:text-[#E9A426] text-xs font-semibold">
                 <ShieldCheck className="h-4 w-4" strokeWidth={1.8} />
-                <span>০৭ · কাস্টমার CRM, ব্যাকআপ ও প্রাইভেসি</span>
+                <span>০৭ · কাস্টমার বই, ব্যাকআপ ও প্রাইভেসি</span>
               </div>
               <h2 className="mt-1.5 font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
                 পরিচিত কলার ও তথ্য সুরক্ষা
@@ -2442,7 +2456,7 @@ export function TenantSettingsView({
                   ) : (
                     <>
                       <Save className="h-4 w-4" strokeWidth={2} />
-                      <span>CRM প্রাইভেসি সেভ করুন</span>
+                      <span>প্রাইভেসি সেভ করুন</span>
                     </>
                   )}
                 </button>
@@ -2486,7 +2500,7 @@ export function TenantSettingsView({
                       <span>অ্যাকাউন্ট ও ডেটা মুছে ফেলা</span>
                     </p>
                     <p className="text-xs text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
-                      অ্যাকাউন্ট মুছলে আপনার সব কাস্টমার CRM কার্ড, নোট, এক্সপোর্ট লগ এবং প্রোফাইল স্থায়ীভাবে মুছে যাবে। এই কাজটি আর ফেরানো যাবে না।
+                      অ্যাকাউন্ট মুছলে আপনার সব কাস্টমার কার্ড, নোট, এক্সপোর্ট লগ এবং প্রোফাইল স্থায়ীভাবে মুছে যাবে। এই কাজটি আর ফেরানো যাবে না।
                     </p>
                   </div>
                   <button
@@ -2534,7 +2548,7 @@ export function TenantSettingsView({
                     <span>স্থায়ী পদক্ষেপ</span>
                   </p>
                   <h3 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                    অ্যাকাউন্ট ও সব CRM ডেটা মুছবেন?
+                    অ্যাকাউন্ট ও সব ডেটা মুছবেন?
                   </h3>
                 </div>
                 <button
@@ -2549,7 +2563,7 @@ export function TenantSettingsView({
               </div>
 
               <p className="text-xs text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
-                <strong>{tenant?.businessName}</strong>-এর সব কাস্টমার কার্ড, স্টাফ নোট, CRM এক্সপোর্ট লগ এবং আপনার লগইন অ্যাকাউন্ট স্থায়ীভাবে মুছে যাবে।
+                <strong>{tenant?.businessName}</strong>-এর সব কাস্টমার কার্ড, স্টাফ নোট, এক্সপোর্ট লগ এবং আপনার লগইন অ্যাকাউন্ট স্থায়ীভাবে মুছে যাবে।
               </p>
 
               <form onSubmit={(e) => void handleConfirmDeleteAccount(e)} className="space-y-3.5">

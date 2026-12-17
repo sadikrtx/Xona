@@ -41,8 +41,9 @@ const CATEGORY_OPTIONS: { id: 'all' | AdminAuditCategory; label: string }[] = [
   { id: 'launch', label: 'লঞ্চ কন্ট্রোল' },
   { id: 'plans', label: 'প্যাকেজ' },
   { id: 'incident', label: 'সিস্টেম ইনসিডেন্ট' },
-  { id: 'ticket', label: 'সাপোর্ট টিকেট' },
+  { id: 'ticket', label: 'সাপোর্ট টিকিট' },
   { id: 'security', label: 'নিরাপত্তা' },
+  { id: 'settings', label: 'সেটিংস' },
 ];
 
 const CATEGORY_LABELS: Record<AdminAuditCategory, string> = {
@@ -54,9 +55,36 @@ const CATEGORY_LABELS: Record<AdminAuditCategory, string> = {
   demo: 'পাবলিক ডেমো',
   security: 'নিরাপত্তা',
   incident: 'ইনসিডেন্ট',
-  ticket: 'টিকেট',
+  ticket: 'টিকিট',
   settings: 'সেটিংস',
 };
+
+type AuditDateRange = 'all' | 'today' | '7d' | '30d';
+
+const DATE_RANGE_OPTIONS: { id: AuditDateRange; label: string }[] = [
+  { id: 'all', label: 'সব সময়' },
+  { id: 'today', label: 'আজ' },
+  { id: '7d', label: 'গত ৭ দিন' },
+  { id: '30d', label: 'গত ৩০ দিন' },
+];
+
+function getDhakaTodayStartMs(): number {
+  try {
+    const todayKey = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Dhaka',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+    const parsed = new Date(`${todayKey}T00:00:00+06:00`).getTime();
+    if (Number.isFinite(parsed)) return parsed;
+  } catch {
+    // fallback below
+  }
+  const now = new Date();
+  now.setHours(0, 0, 0, 0);
+  return now.getTime();
+}
 
 export function AdminAuditLogView() {
   const [adminLogs, setAdminLogs] = useState<AdminAuditLogRecord[]>([]);
@@ -64,6 +92,7 @@ export function AdminAuditLogView() {
   const [loadingAdmin, setLoadingAdmin] = useState(true);
   const [loadingBilling, setLoadingBilling] = useState(true);
   const [category, setCategory] = useState<'all' | AdminAuditCategory>('all');
+  const [dateRange, setDateRange] = useState<AuditDateRange>('all');
   const [searchTerm, setSearchTerm] = useState('');
 
   useEffect(() => {
@@ -131,7 +160,7 @@ export function AdminAuditLogView() {
         actionLabel: meta.label,
         targetLabel: item.tenantName || item.tenantId,
         targetId: item.orderId || item.tenantId,
-        details: `${item.deltaMinutes >= 0 ? '+' : ''}${formatBnNumber(item.deltaMinutes)} মি. (${formatBnNumber(item.balanceBefore)} → ${formatBnNumber(item.balanceAfter)}) · ${item.reason}`,
+        details: `${item.deltaMinutes >= 0 ? '+' : ''}${formatBnNumber(item.deltaMinutes)} মিনিট (${formatBnNumber(item.balanceBefore)} → ${formatBnNumber(item.balanceAfter)}) · ${item.reason}`,
         actorEmail: item.actorEmail,
         createdAtMs: parseDateValue(item.createdAt)?.getTime() ?? 0,
         createdAtFormatted: formatBanglaDateTime(item.createdAt),
@@ -143,8 +172,19 @@ export function AdminAuditLogView() {
 
   const filtered = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
+    const minTimeMs =
+      dateRange === 'today'
+        ? getDhakaTodayStartMs()
+        : dateRange === '7d'
+          ? Date.now() - 7 * 86_400_000
+          : dateRange === '30d'
+            ? Date.now() - 30 * 86_400_000
+            : 0;
+
     return unifiedRows.filter((row) => {
       if (category !== 'all' && row.category !== category) return false;
+      if (minTimeMs > 0 && row.createdAtMs > 0 && row.createdAtMs < minTimeMs) return false;
+      if (minTimeMs > 0 && row.createdAtMs === 0) return false;
       if (!q) return true;
       return (
         row.actionLabel.toLowerCase().includes(q) ||
@@ -154,7 +194,7 @@ export function AdminAuditLogView() {
         row.actorEmail.toLowerCase().includes(q)
       );
     });
-  }, [unifiedRows, category, searchTerm]);
+  }, [unifiedRows, category, dateRange, searchTerm]);
 
   const handleExportCsv = () => {
     const esc = (v: unknown) => {
@@ -225,21 +265,40 @@ export function AdminAuditLogView() {
           />
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
-          {CATEGORY_OPTIONS.map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => setCategory(opt.id)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                category === opt.id
-                  ? 'bg-[#0E6B5C] text-[#FAF6F0]'
-                  : 'border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 text-[#355952] dark:text-[#B9CFC9] hover:border-[#0E6B5C]/40'
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-1.5">
+            {CATEGORY_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setCategory(opt.id)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  category === opt.id
+                    ? 'bg-[#0E6B5C] text-[#FAF6F0]'
+                    : 'border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 text-[#355952] dark:text-[#B9CFC9] hover:border-[#0E6B5C]/40'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {DATE_RANGE_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setDateRange(opt.id)}
+                className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer xona-digits ${
+                  dateRange === opt.id
+                    ? 'bg-[#E9A426] text-[#06231E]'
+                    : 'border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 text-[#355952] dark:text-[#B9CFC9] hover:border-[#E9A426]/60'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -257,7 +316,7 @@ export function AdminAuditLogView() {
               কোনো অডিট রেকর্ড পাওয়া যায়নি
             </p>
             <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-              সুপার অ্যাডমিন থেকে কোনো প্রিভিউ, ব্লক/আনব্লক, মিনিট পরিবর্তন বা ডেমো অ্যাকশন নিলে এখানে স্বয়ংক্রিয়ভাবে রেকর্ড হবে।
+              সুপার অ্যাডমিন থেকে কোনো প্রিভিউ, স্থগিত/সচল, মিনিট পরিবর্তন বা ডেমো অ্যাকশন নিলে এখানে স্বয়ংক্রিয়ভাবে রেকর্ড হবে।
             </p>
           </div>
         ) : (

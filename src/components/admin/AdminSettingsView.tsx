@@ -332,8 +332,21 @@ export function AdminSettingsView({
     e.preventDefault();
     setErrorMsg(null);
     setSavingBrand(true);
+    const prevName = siteName;
     try {
       await updateSiteName(draftSiteName);
+      if (user?.email) {
+        void logAdminAudit(db, {
+          action: 'update_site_name',
+          category: 'settings',
+          targetType: 'settings',
+          targetId: 'site',
+          targetLabel: 'সাইটের নাম (siteName)',
+          details: `${prevName} → ${draftSiteName.trim()}`,
+          actorUid: user.uid,
+          actorEmail: user.email,
+        });
+      }
       showToast('সাইটের নাম সংরক্ষিত হয়েছে');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'নাম সংরক্ষণ করা যায়নি');
@@ -403,8 +416,21 @@ export function AdminSettingsView({
     e.preventDefault();
     setErrorMsg(null);
     setSavingTrial(true);
+    const prevTrial = trialMinutes;
     try {
       await updateTrialMinutes(draftTrialMinutes);
+      if (user?.email) {
+        void logAdminAudit(db, {
+          action: 'update_trial_minutes',
+          category: 'settings',
+          targetType: 'settings',
+          targetId: 'site',
+          targetLabel: 'ফ্রি ট্রায়াল মিনিট',
+          details: `${formatBnNumber(prevTrial)} মিনিট → ${formatBnNumber(draftTrialMinutes)} মিনিট`,
+          actorUid: user.uid,
+          actorEmail: user.email,
+        });
+      }
       showToast('ফ্রি ট্রায়াল মিনিট সংরক্ষিত হয়েছে');
     } catch {
       setErrorMsg('ট্রায়াল মিনিট সংরক্ষণ করা যায়নি।');
@@ -424,6 +450,18 @@ export function AdminSettingsView({
         defaultMaxCallDurationMinutes: defaultMaxDuration,
         defaultDailyMinuteCap: defaultDailyCap,
       });
+      if (user?.email) {
+        void logAdminAudit(db, {
+          action: 'update_default_limits',
+          category: 'settings',
+          targetType: 'settings',
+          targetId: 'site',
+          targetLabel: 'ডিফল্ট কল ও ব্যবহার সীমা',
+          details: `সর্বোচ্চ কল: ${formatBnNumber(defaultMaxDuration)} মিনিট · দৈনিক ক্যাপ: ${formatBnNumber(defaultDailyCap)} মিনিট · রেট: ${formatBnNumber(defaultWidgetRate)}/মিনিট · সেশন: ${formatBnNumber(defaultIdleMins)} মিনিট`,
+          actorUid: user.uid,
+          actorEmail: user.email,
+        });
+      }
       showToast('ডিফল্ট কল ও ব্যবহার সীমা সংরক্ষিত হয়েছে');
     } catch {
       setErrorMsg('ডিফল্ট সীমা সংরক্ষণ করা যায়নি।');
@@ -483,6 +521,16 @@ export function AdminSettingsView({
       setTotpQrDataUrl(null);
       setTotpVerifyInput('');
       setRevealedBackupCodes(backupCodes);
+      void logAdminAudit(db, {
+        action: 'enable_admin_totp',
+        category: 'security',
+        targetType: 'settings',
+        targetId: 'security',
+        targetLabel: 'সুপার অ্যাডমিন 2FA (TOTP)',
+        details: 'বন্ধ → চালু (২-ধাপের যাচাই সক্রিয় করা হয়েছে)',
+        actorUid: user.uid,
+        actorEmail: user.email,
+      });
       showToast('সুপার অ্যাডমিন 2FA সক্রিয় হয়েছে');
     } catch {
       setTotpError('2FA সংরক্ষণ করা যায়নি।');
@@ -505,6 +553,16 @@ export function AdminSettingsView({
         adminTotpEnabled: false,
       });
       setRevealedBackupCodes(null);
+      void logAdminAudit(db, {
+        action: 'disable_admin_totp',
+        category: 'security',
+        targetType: 'settings',
+        targetId: 'security',
+        targetLabel: 'সুপার অ্যাডমিন 2FA (TOTP)',
+        details: 'চালু → বন্ধ করা হয়েছে',
+        actorUid: user.uid,
+        actorEmail: user.email,
+      });
       showToast('সুপার অ্যাডমিন 2FA বন্ধ করা হয়েছে');
     } catch {
       setErrorMsg('2FA বন্ধ করা যায়নি।');
@@ -517,12 +575,25 @@ export function AdminSettingsView({
     e.preventDefault();
     setSavingAdminSecurity(true);
     setErrorMsg(null);
+    const prevIdle = platformSecurity.adminSessionIdleMinutes ?? DEFAULT_SESSION_IDLE_MINUTES;
     const clean = validateSessionIdleMinutes(adminIdleMinutes);
     try {
       await updatePlatformSecuritySettings({
         adminSessionIdleMinutes: clean,
       });
       setAdminIdleMinutes(clean);
+      if (user?.email) {
+        void logAdminAudit(db, {
+          action: 'update_admin_idle_timeout',
+          category: 'security',
+          targetType: 'settings',
+          targetId: 'security',
+          targetLabel: 'অ্যাডমিন সেশন টাইমআউট',
+          details: `${formatBnNumber(prevIdle)} মিনিট → ${formatBnNumber(clean)} মিনিট`,
+          actorUid: user.uid,
+          actorEmail: user.email,
+        });
+      }
       showToast('সুপার অ্যাডমিন সেশন টাইমআউট সংরক্ষিত হয়েছে');
     } catch {
       setErrorMsg('অ্যাডমিন সেশন টাইমআউট সেভ করা যায়নি।');
@@ -552,6 +623,18 @@ export function AdminSettingsView({
       await updateDoc(doc(db, 'settings', 'superAdmins'), {
         emails: validation.nextEmails,
       });
+      if (user?.email) {
+        void logAdminAudit(db, {
+          action: 'add_super_admin_email',
+          category: 'security',
+          targetType: 'settings',
+          targetId: 'superAdmins',
+          targetLabel: newSuperAdminEmail.trim().toLowerCase(),
+          details: `সুপার অ্যাডমিন তালিকায় যুক্ত (${formatBnNumber(superAdminEmails.length)} → ${formatBnNumber(validation.nextEmails.length)} জন)`,
+          actorUid: user.uid,
+          actorEmail: user.email,
+        });
+      }
       setNewSuperAdminEmail('');
       showToast('নতুন সুপার অ্যাডমিন ইমেইল যুক্ত হয়েছে');
     } catch {
@@ -581,6 +664,18 @@ export function AdminSettingsView({
       await updateDoc(doc(db, 'settings', 'superAdmins'), {
         emails: validation.nextEmails,
       });
+      if (user?.email) {
+        void logAdminAudit(db, {
+          action: 'remove_super_admin_email',
+          category: 'security',
+          targetType: 'settings',
+          targetId: 'superAdmins',
+          targetLabel: targetEmail,
+          details: `সুপার অ্যাডমিন তালিকা থেকে অপসারণ (${formatBnNumber(superAdminEmails.length)} → ${formatBnNumber(validation.nextEmails.length)} জন)`,
+          actorUid: user.uid,
+          actorEmail: user.email,
+        });
+      }
       showToast('সুপার অ্যাডমিন তালিকা থেকে ইমেইল সরানো হয়েছে');
     } catch {
       setSuperAdminErr('ইমেইল সরানো যায়নি। পুনরায় চেষ্টা করুন।');
@@ -643,6 +738,18 @@ export function AdminSettingsView({
       const dateTag = new Date().toISOString().slice(0, 10);
       triggerJsonDownload(`xona-platform-backup-${dateTag}.json`, backupPreview.sanitizedBundle);
       await markBackupCompleted(user?.email);
+      if (user?.email) {
+        void logAdminAudit(db, {
+          action: 'export_platform_backup',
+          category: 'settings',
+          targetType: 'settings',
+          targetId: 'site',
+          targetLabel: 'প্ল্যাটফর্ম ব্যাকআপ (JSON)',
+          details: `সিক্রেট-মুক্ত প্ল্যাটফর্ম ব্যাকআপ ডাউনলোড করা হয়েছে (xona-platform-backup-${dateTag}.json)`,
+          actorUid: user.uid,
+          actorEmail: user.email,
+        });
+      }
       setBackupPreview(null);
       showToast('সম্পূর্ণ প্ল্যাটফর্ম ব্যাকআপ (সিক্রেট-মুক্ত) ডাউনলোড হয়েছে');
     } catch {
@@ -663,6 +770,18 @@ export function AdminSettingsView({
       const dateTag = new Date().toISOString().slice(0, 10);
       triggerJsonDownload(`xona-platform-backup-${dateTag}.json`, bundle);
       await markBackupCompleted(user?.email);
+      if (user?.email) {
+        void logAdminAudit(db, {
+          action: 'export_platform_backup',
+          category: 'settings',
+          targetType: 'settings',
+          targetId: 'site',
+          targetLabel: 'প্ল্যাটফর্ম ব্যাকআপ (JSON)',
+          details: `সিক্রেট-মুক্ত প্ল্যাটফর্ম ব্যাকআপ ডাউনলোড করা হয়েছে (xona-platform-backup-${dateTag}.json)`,
+          actorUid: user.uid,
+          actorEmail: user.email,
+        });
+      }
       showToast('সম্পূর্ণ প্ল্যাটফর্ম ব্যাকআপ (সিক্রেট-মুক্ত) ডাউনলোড হয়েছে');
     } catch {
       setErrorMsg('প্ল্যাটফর্ম ব্যাকআপ তৈরি করতে সমস্যা হয়েছে।');
@@ -832,6 +951,18 @@ export function AdminSettingsView({
         await batch.commit();
       }
 
+      if (user?.email) {
+        void logAdminAudit(db, {
+          action: 'restore_platform_backup',
+          category: 'settings',
+          targetType: 'settings',
+          targetId: 'site',
+          targetLabel: restoreFileName || 'ব্যাকআপ পুনরুদ্ধার',
+          details: `মোড: ${restoreMode === 'replace' ? 'সম্পূর্ণ প্রতিস্থাপন' : 'মার্জ'} · অপারেশন: ${formatBnNumber(ops.length)}টি`,
+          actorUid: user.uid,
+          actorEmail: user.email,
+        });
+      }
       setConfirmRestoreOpen(false);
       setRestoreBundle(null);
       setRestoreFileName(null);

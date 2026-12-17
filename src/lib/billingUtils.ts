@@ -1224,7 +1224,12 @@ export async function createWorkerBillingOrderSession(
   workerUrl: string,
   tenantId: string,
   orderId: string,
-  options?: { returnUrl?: string; cancelUrl?: string },
+  options: {
+    amountPaisa: number;
+    minutes: number;
+    returnUrl?: string;
+    cancelUrl?: string;
+  },
 ): Promise<WorkerBillingSessionResult> {
   const base = (workerUrl || '').trim().replace(/\/+$/, '');
   if (!isSafeHttpsUrl(base)) {
@@ -1235,44 +1240,75 @@ export async function createWorkerBillingOrderSession(
     };
   }
 
+  const amountPaisa = Math.round(Number(options.amountPaisa) || 0);
+  const minutes = Math.round(Number(options.minutes) || 0);
+  if (!tenantId.trim() || !orderId.trim() || amountPaisa <= 0 || minutes <= 0) {
+    return {
+      ok: false,
+      notConfigured: false,
+      message: 'অর্ডারের পরিমাণ বা মিনিটের তথ্য অসম্পূর্ণ। অনুগ্রহ করে আবার চেষ্টা করুন।',
+    };
+  }
+
+  const endpointUrl = `${base}/v1/billing/order`;
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 12000);
   try {
-    const payload: Record<string, string> = { tenantId, orderId };
-    if (options?.returnUrl && options.returnUrl.startsWith('https://')) {
+    const payload: {
+      tenantId: string;
+      orderId: string;
+      amountPaisa: number;
+      minutes: number;
+      returnUrl?: string;
+      cancelUrl?: string;
+    } = {
+      tenantId: tenantId.trim(),
+      orderId: orderId.trim(),
+      amountPaisa,
+      minutes,
+    };
+    if (options.returnUrl && options.returnUrl.startsWith('https://')) {
       payload.returnUrl = options.returnUrl;
     }
-    if (options?.cancelUrl && options.cancelUrl.startsWith('https://')) {
+    if (options.cancelUrl && options.cancelUrl.startsWith('https://')) {
       payload.cancelUrl = options.cancelUrl;
     }
 
-    const res = await fetch(`${base}/v1/billing/order`, {
+    const res = await fetch(endpointUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
 
+    const rawText = await res.text();
     let body: Record<string, unknown> | null = null;
     try {
-      body = (await res.json()) as Record<string, unknown>;
+      body = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : null;
     } catch {
       body = null;
     }
+
+    console.info('[PayVerify billing/order]', {
+      url: endpointUrl,
+      status: res.status,
+      body,
+    });
+
+    const serverMsg =
+      (typeof body?.error === 'string' && body.error.trim()) ||
+      (typeof body?.message === 'string' && body.message.trim()) ||
+      '';
 
     if (res.status === 404 || res.status === 501) {
       return {
         ok: false,
         notConfigured: true,
-        message: 'Worker-এ বিলিং এন্ডপয়েন্ট এখনও ডিপ্লয় বা কনফিগার করা হয়নি।',
+        message: serverMsg || 'Worker-এ বিলিং এন্ডপয়েন্ট এখনও ডিপ্লয় বা কনফিগার করা হয়নি।',
       };
     }
 
     if (!res.ok || body?.ok === false) {
-      const serverMsg =
-        typeof body?.message === 'string' && body.message.trim()
-          ? body.message.trim()
-          : `পেমেন্ট সেশন তৈরি করা যায়নি (HTTP ${res.status})`;
       const codeLower = typeof body?.code === 'string' ? body.code.toLowerCase() : '';
       return {
         ok: false,
@@ -1282,7 +1318,7 @@ export async function createWorkerBillingOrderSession(
           codeLower === 'payverify_disabled' ||
           codeLower === 'not_configured' ||
           codeLower === 'missing_secrets',
-        message: serverMsg,
+        message: serverMsg || `পেমেন্ট সেশন তৈরি করা যায়নি (HTTP ${res.status})`,
       };
     }
 
@@ -1300,7 +1336,7 @@ export async function createWorkerBillingOrderSession(
       return {
         ok: false,
         notConfigured: false,
-        message: 'Worker থেকে সম্পূর্ণ পেমেন্ট সেশন তথ্য পাওয়া যায়নি।',
+        message: serverMsg || 'Worker থেকে সম্পূর্ণ পেমেন্ট সেশন তথ্য পাওয়া যায়নি।',
       };
     }
 
@@ -1313,6 +1349,7 @@ export async function createWorkerBillingOrderSession(
       expiresAt,
     };
   } catch (err) {
+    console.error('[PayVerify billing/order] fetch failed', err);
     const isAbort = err instanceof Error && err.name === 'AbortError';
     return {
       ok: false,
@@ -1364,9 +1401,9 @@ export async function pollWorkerBillingOrderStatus(
 
     if (!res.ok) {
       const msg =
-        typeof body?.message === 'string' && body.message.trim()
-          ? body.message.trim()
-          : `স্ট্যাটাস যাচাই ব্যর্থ (HTTP ${res.status})`;
+        (typeof body?.error === 'string' && body.error.trim()) ||
+        (typeof body?.message === 'string' && body.message.trim()) ||
+        `স্ট্যাটাস যাচাই ব্যর্থ (HTTP ${res.status})`;
       return { ok: false, message: msg };
     }
 
@@ -1384,7 +1421,10 @@ export async function pollWorkerBillingOrderStatus(
       ok: true,
       status: normalized,
       paymentRef: typeof body?.paymentRef === 'string' ? body.paymentRef : undefined,
-      message: typeof body?.message === 'string' ? body.message : undefined,
+      message:
+        (typeof body?.error === 'string' && body.error.trim()) ||
+        (typeof body?.message === 'string' && body.message.trim()) ||
+        undefined,
     };
   } catch {
     return {
@@ -1415,94 +1455,28 @@ function formatTestTimeLabelBn(): string {
   }
 }
 
-function mapWorkerPayVerifyErrorBn(params: {
-  status: number;
-  code: string;
-  serverMsg: string;
-  missingSecrets: string[];
-}): string {
-  const code = params.code.toLowerCase();
-  const msg = params.serverMsg.trim();
-  const msgLower = msg.toLowerCase();
-
-  if (params.missingSecrets.length > 0) {
-    return `Worker সিক্রেট সেট করা নেই: ${params.missingSecrets.join(', ')}`;
-  }
-  if (code === 'disabled' || code === 'payverify_disabled') {
-    return 'PayVerify বন্ধ আছে — আগে চালু করে সংরক্ষণ করুন';
-  }
-  if (
-    code === 'invalid_key' ||
-    code === 'unauthorized_key' ||
-    code === 'invalid_store_key' ||
-    (msgLower.includes('key') && (msgLower.includes('invalid') || msgLower.includes('wrong') || msgLower.includes('unauth')))
-  ) {
-    return 'PayVerify Store Key ভুল বা অনুমোদিত নয়';
-  }
-  if (
-    code === 'store_not_found' ||
-    code === 'invalid_store' ||
-    msgLower.includes('store not found') ||
-    msgLower.includes('store_not_found')
-  ) {
-    return 'PayVerify Store পাওয়া যায়নি (Store ID বা Base URL যাচাই করুন)';
-  }
-  if (code === 'admin_auth_required' || code === 'forbidden_admin') {
-    return 'সুপার অ্যাডমিন টোকেন যাচাই হয়নি — পুনরায় লগইন করে আবার চেষ্টা করুন';
-  }
-  if (params.status === 401 || params.status === 403) {
-    return msg || 'PayVerify Key ভুল বা অনুমতি প্রত্যাখ্যাত হয়েছে';
-  }
-  if (params.status === 503 || code === 'not_configured' || code === 'missing_secrets') {
-    return msg || 'Worker-এ PayVerify সিক্রেট কনফিগার করা নেই';
-  }
-  return msg || `সংযোগ পরীক্ষা ব্যর্থ (HTTP ${params.status})`;
-}
-
 /**
- * Honest server-side PayVerify gateway connectivity check via Xona Worker.
- * Never exposes Store Key or Webhook Secret to the browser and never fakes success.
+ * Honest server-side PayVerify gateway connectivity check via Xona Worker v2.0.
+ * Calls POST {workerUrl}/v1/billing/connection-test with {} and parses
+ * { ok, configured: { storeId, storeKey, webhookSecret, baseUrl }, reachable, enabled }.
+ * Never exposes Store Key or Webhook Secret to the browser and never fakes success or network error.
  */
 export async function testWorkerPayVerifyConnection(params: {
   workerUrl: string;
-  environment: 'test' | 'production';
-  payVerifyEnabled: boolean;
-  payBaseUrl: string;
-  payWebUrl: string;
-  storeId: string;
-  storeKeyPresent: boolean;
-  webhookSecretPresent: boolean;
-  idToken: string;
+  environment?: 'test' | 'production';
+  payVerifyEnabled?: boolean;
+  payBaseUrl?: string;
+  payWebUrl?: string;
+  storeId?: string;
+  storeKeyPresent?: boolean;
+  webhookSecretPresent?: boolean;
+  idToken?: string;
   isTestEnv: boolean;
   isProdWorkerUrl: boolean;
 }): Promise<WorkerPayVerifyTestResult> {
   const timeLabel = formatTestTimeLabelBn();
-
-  // 1. Validate empty fields explicitly before network calls
-  const missingFields: string[] = [];
-  if (!params.payBaseUrl.trim()) missingFields.push('PayVerify API Base URL');
-  if (!params.payWebUrl.trim()) missingFields.push('PayVerify Web URL');
-  if (!params.storeId.trim()) missingFields.push('Store ID');
-  if (!params.storeKeyPresent) missingFields.push('Store Key');
-  if (!params.webhookSecretPresent) missingFields.push('Webhook Secret');
-
-  if (missingFields.length > 0) {
-    return {
-      ok: false,
-      timeLabel,
-      message: `খালি ফিল্ড পূরণ ও সংরক্ষণ করুন: ${missingFields.join(', ')}`,
-    };
-  }
-
-  if (!params.payVerifyEnabled) {
-    return {
-      ok: false,
-      timeLabel,
-      message: 'PayVerify বন্ধ আছে — উপরের “PayVerify পেমেন্ট চালু রাখুন” টগল চালু করে সংরক্ষণ করুন',
-    };
-  }
-
   const base = (params.workerUrl || '').trim().replace(/\/+$/, '');
+
   if (!isSafeHttpsUrl(base)) {
     return {
       ok: false,
@@ -1519,29 +1493,16 @@ export async function testWorkerPayVerifyConnection(params: {
     };
   }
 
-  if (!params.idToken.trim()) {
-    return {
-      ok: false,
-      timeLabel,
-      message: 'সুপার অ্যাডমিন সেশন যাচাই করা যায়নি — পুনরায় লগইন করুন',
-    };
-  }
-
+  const endpointUrl = `${base}/v1/billing/connection-test`;
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 12000);
   try {
-    const res = await fetch(`${base}/v1/billing/test`, {
+    const res = await fetch(endpointUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${params.idToken}`,
       },
-      body: JSON.stringify({
-        environment: params.environment,
-        payBaseUrl: params.payBaseUrl.trim(),
-        payWebUrl: params.payWebUrl.trim(),
-        storeId: params.storeId.trim(),
-      }),
+      body: JSON.stringify({}),
       signal: controller.signal,
     });
 
@@ -1553,108 +1514,94 @@ export async function testWorkerPayVerifyConnection(params: {
       body = null;
     }
 
+    console.info('[PayVerify connection-test]', {
+      url: endpointUrl,
+      status: res.status,
+      body,
+    });
+
+    const configuredRaw =
+      body?.configured && typeof body.configured === 'object' && !Array.isArray(body.configured)
+        ? (body.configured as Record<string, unknown>)
+        : null;
+
+    const configuredEntries: { key: string; label: string; value: unknown }[] = configuredRaw
+      ? [
+          { key: 'storeId', label: 'Store ID', value: configuredRaw.storeId },
+          { key: 'storeKey', label: 'Store Key', value: configuredRaw.storeKey },
+          { key: 'webhookSecret', label: 'Webhook Secret', value: configuredRaw.webhookSecret },
+          { key: 'baseUrl', label: 'Base URL', value: configuredRaw.baseUrl },
+        ]
+      : [];
+
+    const falseFields = configuredEntries
+      .filter((item) => item.value === false)
+      .map((item) => item.label);
+
+    const enabledVal = typeof body?.enabled === 'boolean' ? body.enabled : null;
+    const reachableVal = typeof body?.reachable === 'boolean' ? body.reachable : null;
+    const serverMsg =
+      (typeof body?.error === 'string' && body.error.trim()) ||
+      (typeof body?.message === 'string' && body.message.trim()) ||
+      '';
+
+    const detailParts: string[] = [];
+    if (configuredEntries.length > 0) {
+      detailParts.push(
+        configuredEntries
+          .map((item) => `${item.label}: ${item.value === true ? '✓' : '✗'}`)
+          .join(' · '),
+      );
+    }
+    if (reachableVal !== null) {
+      detailParts.push(`সংযোগ: ${reachableVal ? 'সচল' : 'পৌঁছানো যায়নি'}`);
+    }
+    if (enabledVal !== null) {
+      detailParts.push(`PayVerify: ${enabledVal ? 'চালু' : 'বন্ধ'}`);
+    }
+    if (!res.ok) {
+      detailParts.push(`HTTP ${res.status}`);
+    }
+
     if (res.ok && body?.ok === true) {
-      const storeLabel =
-        typeof body.storeName === 'string' && body.storeName.trim()
-          ? `স্টোর: ${body.storeName.trim()}`
-          : '';
-      const serverMsg =
-        typeof body.message === 'string' && body.message.trim() ? body.message.trim() : '';
+      if (serverMsg) detailParts.push(serverMsg);
       return {
         ok: true,
         timeLabel,
         message: 'সংযোগ পরীক্ষা সফল',
-        detail: [storeLabel, serverMsg].filter(Boolean).join(' · ') || undefined,
+        detail: detailParts.join(' | ') || undefined,
       };
     }
 
-    // If /v1/billing/test route is not deployed yet on Worker, try GET /v1/billing/health,
-    // and fall back to /health strictly for diagnostic clarity (NEVER report success).
-    if (res.status === 404 || res.status === 501) {
-      const billingHealthRes = await fetch(`${base}/v1/billing/health`, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${params.idToken}` },
-        signal: controller.signal,
-      }).catch(() => null);
-
-      if (billingHealthRes) {
-        const bhText = await billingHealthRes.text().catch(() => '');
-        let bhBody: Record<string, unknown> | null = null;
-        try {
-          bhBody = bhText ? (JSON.parse(bhText) as Record<string, unknown>) : null;
-        } catch {
-          bhBody = null;
-        }
-        if (billingHealthRes.ok && bhBody?.ok === true && bhBody?.payVerifyVerified === true) {
-          return {
-            ok: true,
-            timeLabel,
-            message: 'সংযোগ পরীক্ষা সফল',
-            detail:
-              typeof bhBody.message === 'string' && bhBody.message.trim()
-                ? bhBody.message.trim()
-                : undefined,
-          };
-        }
-        if (billingHealthRes.status !== 404 && billingHealthRes.status !== 501) {
-          const code = typeof bhBody?.code === 'string' ? bhBody.code : '';
-          const serverMsg = typeof bhBody?.message === 'string' ? bhBody.message : '';
-          const missingSecrets = Array.isArray(bhBody?.missingSecrets)
-            ? bhBody.missingSecrets.filter((s): s is string => typeof s === 'string' && s.length > 0)
-            : [];
-          return {
-            ok: false,
-            timeLabel,
-            message: mapWorkerPayVerifyErrorBn({
-              status: billingHealthRes.status,
-              code,
-              serverMsg,
-              missingSecrets,
-            }),
-            detail: `HTTP ${billingHealthRes.status}`,
-          };
-        }
-      }
-
-      const healthRes = await fetch(`${base}/health`, {
-        method: 'GET',
-        signal: controller.signal,
-      }).catch(() => null);
-      if (healthRes && healthRes.ok) {
-        return {
-          ok: false,
-          timeLabel,
-          message:
-            'Worker সচল আছে, তবে PayVerify সংযোগ টেস্ট রুট (/v1/billing/test) এখনো Worker-এ ডিপ্লয় হয়নি',
-          detail: 'HTTP 404 (/v1/billing/test)',
-        };
-      }
-      return {
-        ok: false,
-        timeLabel,
-        message: 'Worker URL ভুল বা Worker সার্ভার সাড়া দিচ্ছে না',
-        detail: `HTTP ${res.status}`,
-      };
+    const failureReasons: string[] = [];
+    if (falseFields.length > 0) {
+      failureReasons.push(`কনফিগার করা নেই: ${falseFields.join(', ')}`);
     }
-
-    const code = typeof body?.code === 'string' ? body.code : '';
-    const serverMsg = typeof body?.message === 'string' ? body.message : '';
-    const missingSecrets = Array.isArray(body?.missingSecrets)
-      ? body.missingSecrets.filter((s): s is string => typeof s === 'string' && s.length > 0)
-      : [];
+    if (enabledVal === false) {
+      failureReasons.push('PayVerify বন্ধ আছে (enabled: false) — চালু করে সংরক্ষণ করুন');
+    }
+    if (reachableVal === false) {
+      failureReasons.push('PayVerify সার্ভারে পৌঁছানো যায়নি (reachable: false)');
+    }
+    if (serverMsg) {
+      failureReasons.push(serverMsg);
+    }
+    if (failureReasons.length === 0) {
+      failureReasons.push(
+        res.status >= 400
+          ? `Worker থেকে ত্রুটি উত্তর এসেছে (HTTP ${res.status})`
+          : 'PayVerify সংযোগ যাচাই সফল হয়নি (ok: false)',
+      );
+    }
 
     return {
       ok: false,
       timeLabel,
-      message: mapWorkerPayVerifyErrorBn({
-        status: res.status,
-        code,
-        serverMsg,
-        missingSecrets,
-      }),
-      detail: `HTTP ${res.status}${code ? ` (${code})` : ''}`,
+      message: failureReasons.join(' · '),
+      detail: detailParts.join(' | ') || `HTTP ${res.status}`,
     };
   } catch (err) {
+    console.error('[PayVerify connection-test] fetch failed', err);
     const isAbort = err instanceof Error && err.name === 'AbortError';
     return {
       ok: false,

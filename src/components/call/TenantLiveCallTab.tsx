@@ -54,6 +54,7 @@ import {
   resolveEffectiveDurationCapSeconds,
 } from '../../lib/securityUtils';
 import { isSipSoftphoneReady, normalizeBdPhone } from '../../lib/sipUtils';
+import { getEffectivePresence } from '../../lib/staffUtils';
 import {
   formatBanglaDateTime,
   toBanglaNumber,
@@ -712,7 +713,7 @@ export function TenantLiveCallTab({
 
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="rounded-lg border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 px-2.5 py-1 font-semibold text-[#355952] dark:text-[#B9CFC9] xona-digits">
-                  অনলাইন স্টাফ: {toBanglaNumber(staffList.filter((s) => s.active && s.availability === 'available').length)}
+                  অনলাইন স্টাফ: {toBanglaNumber(staffList.filter((s) => getEffectivePresence(s, liveSecTick).isOnline).length)}
                 </span>
                 <button
                   type="button"

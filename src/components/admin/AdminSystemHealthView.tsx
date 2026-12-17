@@ -3,20 +3,24 @@ import { Link } from 'react-router-dom';
 import {
   Activity,
   AlertTriangle,
+  Archive,
   CheckCircle2,
+  CreditCard,
   Database,
   ExternalLink,
+  KeyRound,
+  Layers,
   Loader2,
   Plus,
   RefreshCw,
   Server,
   ShieldAlert,
-  Sparkles,
 } from 'lucide-react';
 import {
   collection,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -27,11 +31,17 @@ import {
 } from 'firebase/firestore';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSiteSettings } from '../../contexts/SiteSettingsContext';
-import { logAdminAudit } from '../../lib/adminOpsUtils';
+import {
+  logAdminAudit,
+  resolveDemoStatusMeta,
+  resolvePayVerifyStatusMeta,
+  SYSTEM_HEALTH_SCOPE_LABELS,
+} from '../../lib/adminOpsUtils';
 import { formatBnNumber } from '../../lib/billingUtils';
 import { ACTIVE_FIREBASE_PROJECT_ID } from '../../lib/environment';
 import { adminDb as db } from '../../lib/firebase';
 import { evaluatePublicDemoAvailability } from '../../lib/launchDefaults';
+import { parseDateValue } from '../../lib/callHistoryUtils';
 import {
   formatBanglaDateTime,
   type SystemIncidentRecord,
@@ -62,8 +72,8 @@ const SEVERITY_LABELS: Record<SystemIncidentSeverity, string> = {
 };
 
 export function AdminSystemHealthView() {
-  const { adminUser } = useAuth();
-  const { workerUrl, launchSettings, demoUsage } = useSiteSettings();
+  const { adminUser, adminTotpEnabled } = useAuth();
+  const { workerUrl, launchSettings, demoUsage, lastBackupAt, platformSecurity } = useSiteSettings();
 
   const [checking, setChecking] = useState(false);
   const [workerProbe, setWorkerProbe] = useState<{
@@ -76,6 +86,11 @@ export function AdminSystemHealthView() {
     latencyMs: number;
     detail: string;
   } | null>(null);
+  const [widgetProbe, setWidgetProbe] = useState<{
+    ok: boolean;
+    detail: string;
+  } | null>(null);
+  const [privatePayverify, setPrivatePayverify] = useState<Record<string, unknown> | null>(null);
   const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
 
   const [incidents, setIncidents] = useState<SystemIncidentRecord[]>([]);
@@ -94,6 +109,26 @@ export function AdminSystemHealthView() {
     workerUrl,
     demoUsage,
   });
+  const demoStatusMeta = resolveDemoStatusMeta(demoAvailability.available);
+
+  useEffect(() => {
+    const unsub = onSnapshot(
+      doc(db, 'settings', 'privatePayverify'),
+      (snap) => {
+        setPrivatePayverify(snap.exists() ? (snap.data() as Record<string, unknown>) : null);
+      },
+      () => setPrivatePayverify(null),
+    );
+    return () => unsub();
+  }, []);
+
+  const payVerifyStatusMeta = resolvePayVerifyStatusMeta({
+    enabled: privatePayverify?.enabled === true,
+    storeId: typeof privatePayverify?.storeId === 'string' ? privatePayverify.storeId : '',
+    storeKey: typeof privatePayverify?.storeKey === 'string' ? privatePayverify.storeKey : '',
+    webhookSecret:
+      typeof privatePayverify?.webhookSecret === 'string' ? privatePayverify.webhookSecret : '',
+  });
 
   const runLiveProbes = useCallback(async () => {
     setChecking(true);
@@ -111,6 +146,22 @@ export function AdminSystemHealthView() {
         ok: false,
         latencyMs: Math.round(performance.now() - fsStart),
         detail: err instanceof Error ? err.message : 'Firestore পড়া যায়নি',
+      });
+    }
+
+    try {
+      const widgetSnap = await getDocs(query(collection(db, 'publicWidgets'), limit(5)));
+      setWidgetProbe({
+        ok: widgetSnap.size > 0,
+        detail:
+          widgetSnap.size > 0
+            ? `${formatBnNumber(widgetSnap.size)}+টি পাবলিক উইজেট সক্রিয়`
+            : 'কোনো পাবলিক উইজেট পাওয়া যায়নি',
+      });
+    } catch (err) {
+      setWidgetProbe({
+        ok: false,
+        detail: err instanceof Error ? err.message : 'উইজেট তালিকা পড়া যায়নি',
       });
     }
 
@@ -248,6 +299,28 @@ export function AdminSystemHealthView() {
   };
 
   const openIncidentsCount = incidents.filter((i) => i.status !== 'resolved').length;
+  const lastBackupDate = parseDateValue(lastBackupAt);
+  const backupAgeDays = lastBackupDate
+    ? Math.floor((Date.now() - lastBackupDate.getTime()) / (24 * 60 * 60 * 1000))
+    : null;
+  const backupOk = Boolean(lastBackupDate && backupAgeDays !== null && backupAgeDays <= 30);
+  const has2fa = Boolean(adminTotpEnabled || platformSecurity.adminTotpEnabled);
+  const payverifyOk = payVerifyStatusMeta.state === 'active';
+  const scopeStatuses = [
+    Boolean(workerProbe?.ok),
+    Boolean(firestoreProbe?.ok),
+    payverifyOk,
+    Boolean(widgetProbe?.ok),
+    backupOk,
+    has2fa,
+  ];
+  const healthyCount = scopeStatuses.filter(Boolean).length;
+  const allNormal =
+    workerProbe !== null &&
+    firestoreProbe !== null &&
+    widgetProbe !== null &&
+    healthyCount === scopeStatuses.length &&
+    openIncidentsCount === 0;
 
   return (
     <div className="space-y-6">
@@ -278,8 +351,40 @@ export function AdminSystemHealthView() {
         </div>
       </div>
 
-      {/* Live Infrastructure Probe Strip */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {/* Overall System Health Scope Banner (never claims সব স্বাভাবিক unless all 6 pass + 0 open incidents) */}
+      <div
+        className={`xona-glass p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border ${
+          allNormal
+            ? 'border-[#2FBF71]/35 bg-[#2FBF71]/[0.06]'
+            : 'border-[#E9A426]/40 bg-[#E9A426]/[0.06]'
+        }`}
+      >
+        <div className="flex items-start gap-2.5">
+          {allNormal ? (
+            <CheckCircle2 className="h-5 w-5 text-[#2FBF71] shrink-0 mt-0.5" />
+          ) : (
+            <AlertTriangle className="h-5 w-5 text-[#E9A426] shrink-0 mt-0.5" />
+          )}
+          <div>
+            <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              {workerProbe === null || firestoreProbe === null || widgetProbe === null
+                ? 'সিস্টেম স্বাস্থ্য যাচাই হচ্ছে...'
+                : allNormal
+                  ? 'সব স্বাভাবিক — পর্যবেক্ষণাধীন ৬টি সেবাই সচল'
+                  : `মনোযোগ প্রয়োজন (${formatBnNumber(healthyCount)}/${formatBnNumber(scopeStatuses.length)}টি স্বাভাবিক${openIncidentsCount > 0 ? ` · ${formatBnNumber(openIncidentsCount)}টি খোলা ইনসিডেন্ট` : ''})`}
+            </p>
+            <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] mt-0.5">
+              পর্যবেক্ষণ পরিসর: {SYSTEM_HEALTH_SCOPE_LABELS.join(' · ')}
+            </p>
+          </div>
+        </div>
+        <span className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] shrink-0">
+          পাবলিক ডেমো: {demoStatusMeta.labelBn}
+        </span>
+      </div>
+
+      {/* Live Infrastructure Probe Strip (All 6 Scoped Components) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         <div className="xona-glass p-5 space-y-2">
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
@@ -293,7 +398,7 @@ export function AdminSystemHealthView() {
             )}
           </div>
           <p className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            {workerProbe === null ? 'যাচাই হচ্ছে...' : workerProbe.ok ? 'সচল (Operational)' : 'সমস্যা শনাক্ত'}
+            {workerProbe === null ? 'যাচাই হচ্ছে...' : workerProbe.ok ? 'সচল' : 'সমস্যা শনাক্ত'}
           </p>
           <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
             {workerProbe?.detail || workerUrl || '—'}
@@ -313,7 +418,7 @@ export function AdminSystemHealthView() {
             )}
           </div>
           <p className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            {firestoreProbe === null ? 'যাচাই হচ্ছে...' : firestoreProbe.ok ? 'সচল (Operational)' : 'সমস্যা শনাক্ত'}
+            {firestoreProbe === null ? 'যাচাই হচ্ছে...' : firestoreProbe.ok ? 'সচল' : 'সমস্যা শনাক্ত'}
           </p>
           <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
             {firestoreProbe?.detail || '—'}
@@ -323,20 +428,88 @@ export function AdminSystemHealthView() {
         <div className="xona-glass p-5 space-y-2">
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
-              <Sparkles className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" />
-              <span>পাবলিক লাইভ ডেমো</span>
+              <CreditCard className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" />
+              <span>PayVerify ওয়েবহুক</span>
             </span>
-            {demoAvailability.available ? (
+            {payverifyOk ? (
+              <CheckCircle2 className="h-4 w-4 text-[#2FBF71]" />
+            ) : (
+              <AlertTriangle className="h-4 w-4 text-[#E9A426]" />
+            )}
+          </div>
+          <p className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+            {payVerifyStatusMeta.labelBn}
+          </p>
+          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+            {payverifyOk
+              ? 'স্বয়ংক্রিয় গেটওয়ে ও ওয়েবহুক সক্রিয়'
+              : payVerifyStatusMeta.state === 'configured'
+                ? 'ক্রেডেনশিয়াল সেট করা আছে, তবে চালু করা হয়নি'
+                : 'পেমেন্ট সেটিংস থেকে PayVerify কনফিগার করুন'}
+          </p>
+        </div>
+
+        <div className="xona-glass p-5 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
+              <Layers className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" />
+              <span>উইজেট (Widget)</span>
+            </span>
+            {widgetProbe?.ok ? (
+              <CheckCircle2 className="h-4 w-4 text-[#2FBF71]" />
+            ) : (
+              <AlertTriangle className="h-4 w-4 text-[#E9A426]" />
+            )}
+          </div>
+          <p className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+            {widgetProbe === null ? 'যাচাই হচ্ছে...' : widgetProbe.ok ? 'সচল' : 'উইজেট অনুপস্থিত'}
+          </p>
+          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+            {widgetProbe?.detail || '—'} · পাবলিক ডেমো: {demoStatusMeta.labelBn} (বাজেট বাকি: {formatBnNumber(Math.round(demoAvailability.budgetRemainingMinutes))} মিনিট)
+          </p>
+        </div>
+
+        <div className="xona-glass p-5 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
+              <Archive className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" />
+              <span>প্ল্যাটফর্ম ব্যাকআপ</span>
+            </span>
+            {backupOk ? (
+              <CheckCircle2 className="h-4 w-4 text-[#2FBF71]" />
+            ) : (
+              <AlertTriangle className="h-4 w-4 text-[#E9A426]" />
+            )}
+          </div>
+          <p className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+            {backupOk ? 'সুরক্ষিত' : lastBackupDate ? 'পুরনো ব্যাকআপ' : 'ব্যাকআপ বাকি'}
+          </p>
+          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+            {lastBackupDate
+              ? `সর্বশেষ: ${formatBanglaDateTime(lastBackupAt)}`
+              : 'সেটিংস থেকে প্রথম JSON ব্যাকআপ ডাউনলোড করুন'}
+          </p>
+        </div>
+
+        <div className="xona-glass p-5 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
+              <KeyRound className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" />
+              <span>সুপার অ্যাডমিন 2FA</span>
+            </span>
+            {has2fa ? (
               <CheckCircle2 className="h-4 w-4 text-[#2FBF71]" />
             ) : (
               <Activity className="h-4 w-4 text-[#E9A426]" />
             )}
           </div>
           <p className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            {demoAvailability.available ? 'লাইভ চালু' : 'বন্ধ / কোটা পূর্ণ'}
+            {has2fa ? 'চালু' : 'বন্ধ'}
           </p>
-          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-            বাজেট বাকি: {formatBnNumber(Math.round(demoAvailability.budgetRemainingMinutes))} মি. · আজ বাকি: {formatBnNumber(Math.round(demoAvailability.dailyRemainingMinutes))} মি.
+          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+            {has2fa
+              ? 'অথেনটিকেটর TOTP সুরক্ষা সক্রিয় আছে'
+              : 'সুপার অ্যাডমিন সুরক্ষায় 2FA চালু করা সুপারিশকৃত'}
           </p>
         </div>
       </div>

@@ -11,12 +11,15 @@ import {
   Save,
   XCircle,
 } from 'lucide-react';
+import { useAuth } from '../../contexts/AuthContext';
 import { useSiteSettings } from '../../contexts/SiteSettingsContext';
+import { logAdminAudit } from '../../lib/adminOpsUtils';
 import {
   ACTIVE_FIREBASE_PROJECT_ID,
   IS_TEST,
   isProductionWorkerUrl,
 } from '../../lib/environment';
+import { adminDb } from '../../lib/firebase';
 
 type HealthStatus =
   | { state: 'ok'; message: string; rawDetail: string; timeLabel: string }
@@ -43,6 +46,7 @@ function maskWorkerUrl(rawUrl: string): string {
 }
 
 export function BrainWorkerCard({ id = 'settings-worker' }: { id?: string }) {
+  const { adminUser } = useAuth();
   const { workerUrl, settingsLoaded, updateWorkerUrl } = useSiteSettings();
 
   const [editing, setEditing] = useState(false);
@@ -112,7 +116,20 @@ export function BrainWorkerCard({ id = 'settings-worker' }: { id?: string }) {
 
     setSaving(true);
     try {
+      const prevMasked = workerUrl ? maskWorkerUrl(workerUrl) : 'সেট নেই';
       await updateWorkerUrl(trimmed);
+      if (adminUser?.email) {
+        void logAdminAudit(adminDb, {
+          action: 'update_worker_url',
+          category: 'settings',
+          targetType: 'settings',
+          targetId: 'site',
+          targetLabel: 'Brain Worker URL',
+          details: `${prevMasked} → ${maskWorkerUrl(trimmed)}`,
+          actorUid: adminUser.uid,
+          actorEmail: adminUser.email,
+        });
+      }
       setDraftUrl(trimmed);
       setEditing(false);
       setSavedNotice(true);

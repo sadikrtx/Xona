@@ -518,7 +518,7 @@ export function CampaignRunnerStage({
             orderId: nextItem.orderId,
             outcomeLabel: 'ব্লক / কল করবেন না — বাদ',
             tone: 'warn',
-            detail: 'ব্লক বা CRM তালিকায় যুক্ত আছে',
+            detail: 'ব্লক বা কল-নিষেধ তালিকায় যুক্ত আছে',
           });
           continue;
         }

@@ -104,6 +104,7 @@ export function AiAgentsTab({ tenant, onSavedToast }: AiAgentsTabProps) {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -292,6 +293,7 @@ export function AiAgentsTab({ tenant, onSavedToast }: AiAgentsTabProps) {
     setBusyId(agent.id);
     try {
       await deleteDoc(doc(db, 'tenants', tenantId, 'aiAgents', agent.id));
+      setConfirmDeleteId((prev) => (prev === agent.id ? null : prev));
       onSavedToast(`${agent.name} মুছে ফেলা হয়েছে`);
     } catch {
       setErrorMsg('এজেন্ট মুছে ফেলা যায়নি।');
@@ -299,6 +301,14 @@ export function AiAgentsTab({ tenant, onSavedToast }: AiAgentsTabProps) {
       setBusyId(null);
     }
   };
+
+  const hasBalance = (tenant?.minutesBalance ?? 0) > 0;
+  const hasChannel =
+    Boolean(tenant?.widgetKey) ||
+    tenant?.setup?.websiteConnected === true ||
+    tenant?.setup?.numberConfigured === true;
+  const hasKnowledge = tenant?.setup?.knowledgeAdded === true;
+  const defaultBotReady = hasBalance && hasChannel;
 
   return (
     <div className="space-y-6 pb-8">
@@ -375,9 +385,27 @@ export function AiAgentsTab({ tenant, onSavedToast }: AiAgentsTabProps) {
           <span>AI এজেন্ট লোড হচ্ছে...</span>
         </div>
       ) : agents.length === 0 ? (
-        <div className="xona-glass p-8 text-center space-y-3">
+        <div className="xona-glass p-7 sm:p-8 text-center space-y-3">
+          <div className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-semibold border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.06] dark:bg-[#06231E]/60 text-[#06231E] dark:text-[#FAF6F0]">
+            <span
+              className={`h-2 w-2 rounded-full ${
+                defaultBotReady ? 'bg-[#2FBF71]' : 'bg-[#E9A426]'
+              }`}
+            />
+            <span>
+              {defaultBotReady
+                ? hasKnowledge
+                  ? 'চ্যানেল ও মিনিট প্রস্তুত'
+                  : 'চ্যানেল ও মিনিট প্রস্তুত (জ্ঞানভাণ্ডার যোগ করলে উত্তর আরও নির্ভুল হবে)'
+                : !hasChannel && !hasBalance
+                  ? 'প্রস্তুতি অসম্পূর্ণ — নাম্বার/উইজেট ও মিনিট ব্যালান্স প্রয়োজন'
+                  : !hasChannel
+                    ? 'প্রস্তুতি অসম্পূর্ণ — এখনো কোনো নাম্বার বা ওয়েব উইজেট যুক্ত হয়নি'
+                    : 'প্রস্তুতি অসম্পূর্ণ — কল গ্রহণের জন্য মিনিট ব্যালান্স প্রয়োজন'}
+            </span>
+          </div>
           <p className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            বর্তমানে আপনার ডিফল্ট AI সহকারী “{tenant?.aiSettings?.botName || 'Xona সহকারী'}” চালু আছে
+            ডিফল্ট AI প্রোফাইল: “{tenant?.aiSettings?.botName || 'সহকারী'}”
           </p>
           <p className="text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9] max-w-md mx-auto">
             উপরের যেকোনো টেমপ্লেটে ক্লিক করে অথবা নতুন এজেন্ট তৈরি করে আলাদা চ্যানেলের জন্য আলাদা কণ্ঠ ও স্ক্রিপ্ট সেট করুন।
@@ -492,15 +520,35 @@ export function AiAgentsTab({ tenant, onSavedToast }: AiAgentsTabProps) {
                   >
                     <Pencil className="h-3.5 w-3.5" />
                   </button>
-                  <button
-                    type="button"
-                    disabled={busyId === agent.id}
-                    onClick={() => void handleDeleteAgent(agent)}
-                    aria-label="মুছে ফেলুন"
-                    className="p-1.5 rounded-xl text-[#4C7169] hover:text-[#E4572E] cursor-pointer"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  {confirmDeleteId === agent.id ? (
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busyId === agent.id}
+                        onClick={() => void handleDeleteAgent(agent)}
+                        className="rounded-lg bg-[#E4572E] px-2.5 py-1 text-[11px] font-bold text-white hover:brightness-110 cursor-pointer disabled:opacity-50"
+                      >
+                        নিশ্চিত?
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="rounded-lg border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/16 px-2 py-1 text-[11px] font-semibold text-[#355952] dark:text-[#B9CFC9] cursor-pointer"
+                      >
+                        না
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busyId === agent.id}
+                      onClick={() => setConfirmDeleteId(agent.id)}
+                      aria-label="মুছে ফেলুন"
+                      className="p-1.5 rounded-xl text-[#4C7169] hover:text-[#E4572E] cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             </article>
@@ -653,6 +701,18 @@ export function AiAgentsTab({ tenant, onSavedToast }: AiAgentsTabProps) {
                   className="xona-input text-sm"
                 />
               </div>
+
+              <label className="flex items-center justify-between gap-3 rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 px-4 py-3 cursor-pointer">
+                <span className="text-xs sm:text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                  এই AI এজেন্ট সক্রিয় রাখুন
+                </span>
+                <input
+                  type="checkbox"
+                  checked={active}
+                  onChange={(e) => setActive(e.target.checked)}
+                  className="h-4 w-4 accent-[#0E6B5C] cursor-pointer shrink-0"
+                />
+              </label>
 
               <div className="pt-3 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex items-center justify-end gap-2">
                 <button

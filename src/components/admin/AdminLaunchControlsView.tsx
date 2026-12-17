@@ -12,7 +12,9 @@ import {
   HelpCircle,
   History,
   Loader2,
+  Lock,
   Megaphone,
+  Pencil,
   PhoneCall,
   Plus,
   Power,
@@ -45,6 +47,7 @@ import {
   DemoSeedStepError,
   extractFirebaseErrorCode,
   logAdminAudit,
+  resolveDemoStatusMeta,
   seedAndEnablePublicDemoTx,
   seedTestEnvironmentDemoTenants,
   translateDemoSeedErrorBn,
@@ -118,6 +121,8 @@ export function AdminLaunchControlsView({
     type: 'ok' | 'err';
     text: string;
   } | null>(null);
+  const [activeSubTab, setActiveSubTab] = useState<'checklist' | 'demo' | 'content' | 'contact_legal'>('checklist');
+  const [editingDemoIds, setEditingDemoIds] = useState(false);
   const [activePolicyTab, setActivePolicyTab] = useState<'privacy' | 'terms' | 'refund'>('privacy');
   const [historyList, setHistoryList] = useState<LaunchHistoryRecord[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
@@ -219,8 +224,9 @@ export function AdminLaunchControlsView({
     }
   };
 
-  // One-click Public Live Demo Seeder & Activator (never silent)
+  // One-click Public Live Demo Seeder & Activator (never silent, guarded by checklistReady)
   const handleEnableAndSeedPublicDemo = async () => {
+    if (!checklistReady || seedingDemo) return;
     if (!adminUser?.uid || !adminUser?.email) {
       const msg =
         'সুপার অ্যাডমিন সেশন বা ইমেইল যাচাই হয়নি (unauthenticated) — অনুগ্রহ করে পুনরায় লগইন করে আবার চেষ্টা করুন।';
@@ -338,6 +344,7 @@ export function AdminLaunchControlsView({
   };
 
   const handleToggleDemoEnabled = async (nextEnabled: boolean) => {
+    if (!checklistReady || savingSection === 'demo_hero') return;
     if (!adminUser?.uid || !adminUser?.email) {
       const msg =
         'সুপার অ্যাডমিন সেশন যাচাই হয়নি (unauthenticated) — অনুগ্রহ করে পুনরায় লগইন করে চেষ্টা করুন।';
@@ -470,20 +477,22 @@ export function AdminLaunchControlsView({
             demoAllowedOrigins: allowedOrigins,
             trialMinutes: draft.trialMinutes,
           },
-          `হিরো ও ডেমো সেকশন সংরক্ষণ (ট্রায়াল ${formatBnNumber(draft.trialMinutes)} মি., ডেমো সীমা ${formatBnNumber(draft.demoCapMinutes)} মি., বাজেট ${formatBnNumber(draft.demoBudgetMinutes)} মি.)`,
+          `হিরো ও ডেমো সেকশন সংরক্ষণ (ট্রায়াল ${formatBnNumber(draft.trialMinutes)} মিনিট, ডেমো সীমা ${formatBnNumber(draft.demoCapMinutes)} মিনিট, বাজেট ${formatBnNumber(draft.demoBudgetMinutes)} মিনিট)`,
           adminUser?.uid,
           adminUser?.email,
         );
-        void logAdminAudit(db, {
-          action: 'launch_save_demo_hero',
-          category: 'launch',
-          targetType: 'settings',
-          targetId: 'launch',
-          targetLabel: 'হিরো ও ডেমো সেটিংস',
-          details: `ট্রায়াল ${formatBnNumber(draft.trialMinutes)} মি., ডেমো বাজেট ${formatBnNumber(draft.demoBudgetMinutes)} মি., দৈনিক সীমা ${formatBnNumber(draft.demoDailyCapMinutes)} মি.`,
-          actorUid: adminUser?.uid,
-          actorEmail: adminUser?.email,
-        });
+        if (adminUser?.uid && adminUser?.email) {
+          void logAdminAudit(db, {
+            action: 'launch_save_demo_hero',
+            category: 'launch',
+            targetType: 'settings',
+            targetId: 'launch',
+            targetLabel: 'হিরো ও ডেমো সেটিংস',
+            details: `ট্রায়াল: ${formatBnNumber(launchSettings.trialMinutes)} → ${formatBnNumber(draft.trialMinutes)} মিনিট · ডেমো বাজেট: ${formatBnNumber(launchSettings.demoBudgetMinutes)} → ${formatBnNumber(draft.demoBudgetMinutes)} মিনিট · দৈনিক সীমা: ${formatBnNumber(launchSettings.demoDailyCapMinutes)} → ${formatBnNumber(draft.demoDailyCapMinutes)} মিনিট`,
+            actorUid: adminUser.uid,
+            actorEmail: adminUser.email,
+          });
+        }
       } else if (section === 'announcement_maintenance') {
         await updateLaunchSection(
           'announcement_maintenance',
@@ -497,6 +506,18 @@ export function AdminLaunchControlsView({
           adminUser?.uid,
           adminUser?.email,
         );
+        if (adminUser?.uid && adminUser?.email) {
+          void logAdminAudit(db, {
+            action: 'launch_save_announcement_maintenance',
+            category: 'launch',
+            targetType: 'settings',
+            targetId: 'launch',
+            targetLabel: 'ঘোষণা ও রক্ষণাবেক্ষণ মোড',
+            details: `ঘোষণা: ${launchSettings.announcementActive ? 'চালু' : 'বন্ধ'} → ${draft.announcementActive ? 'চালু' : 'বন্ধ'} · রক্ষণাবেক্ষণ: ${launchSettings.maintenanceMode ? 'চালু' : 'বন্ধ'} → ${draft.maintenanceMode ? 'চালু' : 'বন্ধ'}`,
+            actorUid: adminUser.uid,
+            actorEmail: adminUser.email,
+          });
+        }
       } else if (section === 'faqs') {
         await updateLaunchSection(
           'faqs',
@@ -505,6 +526,18 @@ export function AdminLaunchControlsView({
           adminUser?.uid,
           adminUser?.email,
         );
+        if (adminUser?.uid && adminUser?.email) {
+          void logAdminAudit(db, {
+            action: 'launch_save_faqs',
+            category: 'launch',
+            targetType: 'settings',
+            targetId: 'launch',
+            targetLabel: 'সাধারণ জিজ্ঞাসা (FAQ)',
+            details: `FAQ সংখ্যা: ${formatBnNumber(launchSettings.faqs.length)} → ${formatBnNumber(draft.faqs.length)}টি`,
+            actorUid: adminUser.uid,
+            actorEmail: adminUser.email,
+          });
+        }
       } else if (section === 'contact') {
         await updateLaunchSection(
           'contact',
@@ -513,6 +546,18 @@ export function AdminLaunchControlsView({
           adminUser?.uid,
           adminUser?.email,
         );
+        if (adminUser?.uid && adminUser?.email) {
+          void logAdminAudit(db, {
+            action: 'launch_save_contact',
+            category: 'launch',
+            targetType: 'settings',
+            targetId: 'launch',
+            targetLabel: 'পাবলিক যোগাযোগ তথ্য',
+            details: `ফোন: ${draft.contact.phone || '—'} · WhatsApp: ${draft.contact.whatsapp || '—'} · ইমেইল: ${draft.contact.email || '—'}`,
+            actorUid: adminUser.uid,
+            actorEmail: adminUser.email,
+          });
+        }
       } else if (section === 'policies') {
         await updateLaunchSection(
           'policies',
@@ -521,6 +566,18 @@ export function AdminLaunchControlsView({
           adminUser?.uid,
           adminUser?.email,
         );
+        if (adminUser?.uid && adminUser?.email) {
+          void logAdminAudit(db, {
+            action: 'launch_save_policies',
+            category: 'launch',
+            targetType: 'settings',
+            targetId: 'launch',
+            targetLabel: 'আইনগত নীতিমালা',
+            details: `নীতিমালা আপডেট (Privacy: ${formatBnNumber(draft.policies.privacy.length)} · Terms: ${formatBnNumber(draft.policies.terms.length)} · Refund: ${formatBnNumber(draft.policies.refund.length)} অক্ষর)`,
+            actorUid: adminUser.uid,
+            actorEmail: adminUser.email,
+          });
+        }
       }
       setSectionFeedback({
         section,
@@ -584,8 +641,8 @@ export function AdminLaunchControlsView({
         label: 'পাবলিক লাইভ ডেমো (Xona Demo) চালু',
         ok: demoAvailability.available && draft.demoTenantId === DEMO_TENANT_ID,
         hint: demoAvailability.available
-          ? `${draft.demoTenantId} · বাকি ${formatBnNumber(Math.round(demoAvailability.budgetRemainingMinutes))} মি.`
-          : 'উপরের "পাবলিক ডেমো চালু ও সিড করুন" বাটনে ক্লিক করুন',
+          ? `${draft.demoTenantId} · বাকি ${formatBnNumber(Math.round(demoAvailability.budgetRemainingMinutes))} মিনিট`
+          : 'ডেমো কন্ট্রোল ট্যাব থেকে "১-ক্লিকে পাবলিক ডেমো চালু করুন" ক্লিক করুন',
         actionTab: 'demo' as AdminTabId,
       },
       {
@@ -645,19 +702,21 @@ export function AdminLaunchControlsView({
     );
   };
 
+  const demoStatusMeta = resolveDemoStatusMeta(demoAvailability.available);
+
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-            {siteName} পাবলিক লঞ্চ ও লাইভ ডেমো স্টুডিও
+            {siteName} পাবলিক লঞ্চ ও লাইভ ডেমো স্টুডিও · পাবলিক ডেমো: {demoStatusMeta.labelBn}
           </p>
           <h1 className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
             লঞ্চ কন্ট্রোল ও পাবলিক ডেমো
           </h1>
           <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-            প্রতিটি সেকশন আলাদাভাবে সংরক্ষণ হয় এবং পরিবর্তনের পূর্ণ ইতিহাস নিচে স্বয়ংক্রিয়ভাবে সংরক্ষিত থাকে।
+            প্রতিটি সেকশন আলাদাভাবে সংরক্ষণ হয় এবং পরিবর্তনের পূর্ণ ইতিহাস অডিট লগে স্বয়ংক্রিয়ভাবে সংরক্ষিত থাকে।
           </p>
         </div>
 
@@ -679,18 +738,51 @@ export function AdminLaunchControlsView({
         </div>
       </div>
 
-      {/* PUBLIC LIVE DEMO ONE-CLICK CONTROL STUDIO */}
+      {/* 4 Sub-tabs for Launch Controls */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 pb-3">
+        {(
+          [
+            {
+              id: 'checklist',
+              label: checklistReady
+                ? `প্রস্তুতি চেকলিস্ট (${formatBnNumber(readinessChecks.done)}/${formatBnNumber(readinessChecks.total)})`
+                : 'প্রস্তুতি চেকলিস্ট',
+            },
+            { id: 'demo', label: `ডেমো কন্ট্রোল (${demoStatusMeta.labelBn})` },
+            { id: 'content', label: 'সাইট কনটেন্ট' },
+            { id: 'contact_legal', label: 'যোগাযোগ ও পলিসি' },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveSubTab(tab.id)}
+            className={`rounded-xl px-4 py-2 text-xs font-bold border transition-colors cursor-pointer xona-digits ${
+              activeSubTab === tab.id
+                ? 'border-[#0E6B5C] bg-[#0E6B5C] text-[#FAF6F0] dark:border-[#E9A426] dark:bg-[#E9A426] dark:text-[#06231E]'
+                : 'border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9] hover:border-[#0E6B5C]/45'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* PUBLIC LIVE DEMO ONE-CLICK CONTROL STUDIO (Sub-tab: demo) */}
+      {activeSubTab === 'demo' && (
       <section className="rounded-3xl border border-[#0E6B5C]/25 dark:border-[#E9A426]/30 bg-gradient-to-br from-[#0E6B5C]/10 via-transparent to-[#E9A426]/8 dark:from-[#0A2E27] dark:to-[#06231E] p-5 sm:p-6 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="inline-flex items-center gap-2 text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426]">
               <Sparkles className="h-4 w-4" />
-              <span>পাবলিক লাইভ ডেমো ইঞ্জিন (আলাদা Xona Demo টেন্যান্ট)</span>
+              <span>পাবলিক লাইভ ডেমো ইঞ্জিন ({demoStatusMeta.labelBn} · আলাদা Xona Demo টেন্যান্ট)</span>
             </div>
             <h2 className="font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              {demoAvailability.available
-                ? 'পাবলিক লাইভ ডেমো সক্রিয় আছে'
-                : demoAvailability.statusLabelBn}
+              {!checklistReady
+                ? 'ডেমো ইঞ্জিনের তথ্য লোড হচ্ছে...'
+                : demoAvailability.available
+                  ? 'পাবলিক লাইভ ডেমো চালু আছে'
+                  : `পাবলিক লাইভ ডেমো বন্ধ (${demoAvailability.statusLabelBn})`}
             </h2>
             <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] max-w-2xl">
               এটি সম্পূর্ণ আলাদা <span className="font-mono font-semibold">{DEMO_TENANT_ID}</span> টেন্যান্টে চলে (কখনো কোনো মার্চেন্ট বা Xona Test Shop ব্যালান্স স্পর্শ করে না)। স্টাফ হ্যান্ডঅফ বন্ধ থাকে, প্রতি কল সর্বোচ্চ {formatBnNumber(draft.demoCapMinutes)} মিনিট, গোপনীয়তা সম্মতি বাধ্যতামূলক এবং বাজেট/দৈনিক সীমা শেষ হলে অটো-বন্ধ হয়।
@@ -700,26 +792,30 @@ export function AdminLaunchControlsView({
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <button
               type="button"
-              disabled={seedingDemo}
+              disabled={!checklistReady || seedingDemo}
               onClick={() => void handleEnableAndSeedPublicDemo()}
               className="xona-btn-primary px-5 py-2.5 text-xs sm:text-sm cursor-pointer disabled:opacity-50"
             >
-              {seedingDemo ? (
+              {!checklistReady || seedingDemo ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
                 <Power className="h-4 w-4" />
               )}
               <span>
-                {demoTenantRecord ? 'পাবলিক ডেমো চালু ও রি-সিঙ্ক করুন' : '১-ক্লিকে পাবলিক ডেমো চালু করুন'}
+                {!checklistReady
+                  ? 'ডেটা লোড হচ্ছে...'
+                  : demoTenantRecord
+                    ? 'পাবলিক ডেমো চালু ও রি-সিঙ্ক করুন'
+                    : '১-ক্লিকে পাবলিক ডেমো চালু করুন'}
               </span>
             </button>
 
             {draft.demoEnabled ? (
               <button
                 type="button"
-                disabled={savingSection === 'demo_hero'}
+                disabled={!checklistReady || savingSection === 'demo_hero'}
                 onClick={() => void handleToggleDemoEnabled(false)}
-                className="inline-flex items-center gap-1.5 rounded-full border border-[#E4572E]/40 bg-[#E4572E]/10 px-4 py-2.5 text-xs font-semibold text-[#B53714] dark:text-[#FFB09A] hover:bg-[#E4572E]/20 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#E4572E]/40 bg-[#E4572E]/10 px-4 py-2.5 text-xs font-semibold text-[#B53714] dark:text-[#FFB09A] hover:bg-[#E4572E]/20 cursor-pointer disabled:opacity-50"
               >
                 <PowerOff className="h-3.5 w-3.5" />
                 <span>ডেমো বন্ধ করুন</span>
@@ -728,9 +824,9 @@ export function AdminLaunchControlsView({
               draft.demoWidgetKey && (
                 <button
                   type="button"
-                  disabled={savingSection === 'demo_hero'}
+                  disabled={!checklistReady || savingSection === 'demo_hero'}
                   onClick={() => void handleToggleDemoEnabled(true)}
-                  className="xona-btn-secondary px-4 py-2.5 text-xs cursor-pointer"
+                  className="xona-btn-secondary px-4 py-2.5 text-xs cursor-pointer disabled:opacity-50"
                 >
                   <Power className="h-3.5 w-3.5 text-[#2FBF71]" />
                   <span>আবার চালু করুন</span>
@@ -799,7 +895,7 @@ export function AdminLaunchControlsView({
             <div className="flex items-center justify-between text-xs">
               <span className="font-semibold text-[#355952] dark:text-[#B9CFC9]">মোট ডেমো বাজেট</span>
               <span className="font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
-                {formatBnNumber(Number(demoAvailability.budgetUsedMinutes.toFixed(1)))} / {formatBnNumber(demoAvailability.budgetTotalMinutes)} মি.
+                {formatBnNumber(Number(demoAvailability.budgetUsedMinutes.toFixed(1)))} / {formatBnNumber(demoAvailability.budgetTotalMinutes)} মিনিট
               </span>
             </div>
             <div className="h-2 rounded-full bg-[#0E6B5C]/15 dark:bg-[#FAF6F0]/10 overflow-hidden">
@@ -819,7 +915,7 @@ export function AdminLaunchControlsView({
             <div className="flex items-center justify-between text-xs">
               <span className="font-semibold text-[#355952] dark:text-[#B9CFC9]">আজকের দৈনিক সীমা</span>
               <span className="font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
-                {formatBnNumber(Number(demoAvailability.dailyUsedMinutes.toFixed(1)))} / {formatBnNumber(demoAvailability.dailyCapMinutes)} মি.
+                {formatBnNumber(Number(demoAvailability.dailyUsedMinutes.toFixed(1)))} / {formatBnNumber(demoAvailability.dailyCapMinutes)} মিনিট
               </span>
             </div>
             <div className="h-2 rounded-full bg-[#0E6B5C]/15 dark:bg-[#FAF6F0]/10 overflow-hidden">
@@ -851,13 +947,15 @@ export function AdminLaunchControlsView({
               {draft.demoTenantId || DEMO_TENANT_ID} · {draft.demoWidgetKey || DEMO_WIDGET_KEY}
             </p>
             <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-              প্রতি ভিজিটর: {formatBnNumber(draft.demoMaxCallsPerVisitorPerDay)} কল/দিন · প্রতি কল: {formatBnNumber(draft.demoCapMinutes)} মি.
+              প্রতি ভিজিটর: {formatBnNumber(draft.demoMaxCallsPerVisitorPerDay)} কল/দিন · প্রতি কল: {formatBnNumber(draft.demoCapMinutes)} মিনিট
             </p>
           </div>
         </div>
       </section>
+      )}
 
-      {/* SINGLE CANONICAL PLATFORM LAUNCH READINESS CHECKLIST */}
+      {/* SINGLE CANONICAL PLATFORM LAUNCH READINESS CHECKLIST (Sub-tab: checklist) */}
+      {activeSubTab === 'checklist' && (
       <section className="xona-glass p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -932,9 +1030,10 @@ export function AdminLaunchControlsView({
               ))}
         </div>
       </section>
+      )}
 
-      {/* TEST-ONLY SANDBOX DEMO SEEDER (NEVER RENDERED ON PRODUCTION) */}
-      {IS_TEST && (
+      {/* TEST-ONLY SANDBOX DEMO SEEDER (NEVER RENDERED ON PRODUCTION, visible on Checklist sub-tab) */}
+      {IS_TEST && activeSubTab === 'checklist' && (
         <section className="rounded-3xl border border-amber-500/45 bg-amber-500/10 p-5 sm:p-6 space-y-4">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="space-y-1.5 max-w-2xl">
@@ -969,13 +1068,16 @@ export function AdminLaunchControlsView({
         </section>
       )}
 
-      {/* SECTION 1: HERO COPY, DEMO CAPS & TRIAL MINUTES (INDEPENDENT SAVE) */}
+      {/* SECTION 1: HERO COPY, DEMO CAPS & TRIAL MINUTES (shown on ডেমো কন্ট্রোল & সাইট কনটেন্ট with clear ownership) */}
+      {(activeSubTab === 'demo' || activeSubTab === 'content') && (
       <section className="xona-glass p-5 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 pb-3">
           <div className="flex items-center gap-2">
             <Sparkles className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={1.8} />
             <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              ১. হিরো লেখা, ডেমো বাজেট ও ট্রায়াল মিনিট
+              {activeSubTab === 'demo'
+                ? 'ডেমো বাজেট, সীমা ও আইডি কনফিগারেশন'
+                : '১. হিরো লেখা ও নতুন সাইনআপ ট্রায়াল'}
             </h2>
           </div>
           <button
@@ -995,67 +1097,71 @@ export function AdminLaunchControlsView({
 
         {renderSectionFeedback('demo_hero')}
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
-              হিরো শিরোনাম
-            </label>
-            <input
-              type="text"
-              maxLength={200}
-              value={draft.heroTitle}
-              onChange={(e) => setDraft((prev) => ({ ...prev, heroTitle: e.target.value }))}
-              className="xona-input text-sm"
-            />
-          </div>
+        {activeSubTab === 'content' && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+                হিরো শিরোনাম
+              </label>
+              <input
+                type="text"
+                maxLength={200}
+                value={draft.heroTitle}
+                onChange={(e) => setDraft((prev) => ({ ...prev, heroTitle: e.target.value }))}
+                className="xona-input text-sm"
+              />
+            </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
-              লাইভ ডেমো বাটনের লেখা (ডেমো চালু থাকলে)
-            </label>
-            <input
-              type="text"
-              maxLength={100}
-              value={draft.heroCtaLabel}
-              onChange={(e) => setDraft((prev) => ({ ...prev, heroCtaLabel: e.target.value }))}
-              className="xona-input text-sm"
-            />
-          </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+                লাইভ ডেমো বাটনের লেখা (ডেমো চালু থাকলে)
+              </label>
+              <input
+                type="text"
+                maxLength={100}
+                value={draft.heroCtaLabel}
+                onChange={(e) => setDraft((prev) => ({ ...prev, heroCtaLabel: e.target.value }))}
+                className="xona-input text-sm"
+              />
+            </div>
 
-          <div className="lg:col-span-2">
-            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
-              হিরো সাব-টাইটেল
-            </label>
-            <textarea
-              rows={2}
-              maxLength={600}
-              value={draft.heroSubtitle}
-              onChange={(e) => setDraft((prev) => ({ ...prev, heroSubtitle: e.target.value }))}
-              className="xona-input text-sm"
-            />
-          </div>
-        </div>
+            <div className="lg:col-span-2">
+              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+                হিরো সাব-টাইটেল
+              </label>
+              <textarea
+                rows={2}
+                maxLength={600}
+                value={draft.heroSubtitle}
+                onChange={(e) => setDraft((prev) => ({ ...prev, heroSubtitle: e.target.value }))}
+                className="xona-input text-sm"
+              />
+            </div>
 
-        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5 pt-2 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/8">
-          <div>
-            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
-              ট্রায়াল মিনিট (০–৬০)
-            </label>
-            <input
-              type="number"
-              min={0}
-              max={60}
-              value={draft.trialMinutes}
-              onChange={(e) =>
-                setDraft((prev) => ({
-                  ...prev,
-                  trialMinutes: Math.max(0, Math.min(60, Math.round(Number(e.target.value) || 0))),
-                }))
-              }
-              className="xona-input text-sm xona-digits"
-            />
+            <div>
+              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+                ট্রায়াল মিনিট (০–৬০)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={60}
+                value={draft.trialMinutes}
+                onChange={(e) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    trialMinutes: Math.max(0, Math.min(60, Math.round(Number(e.target.value) || 0))),
+                  }))
+                }
+                className="xona-input text-sm xona-digits"
+              />
+            </div>
           </div>
+        )}
 
+        {activeSubTab === 'demo' && (
+        <>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
           <div>
             <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
               ডেমো কল সীমা (মিনিট)
@@ -1077,7 +1183,7 @@ export function AdminLaunchControlsView({
 
           <div>
             <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
-              মোট ডেমো বাজেট (মি.)
+              মোট ডেমো বাজেট (মিনিট)
             </label>
             <input
               type="number"
@@ -1099,7 +1205,7 @@ export function AdminLaunchControlsView({
 
           <div>
             <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
-              দৈনিক ডেমো সীমা (মি.)
+              দৈনিক ডেমো সীমা (মিনিট)
             </label>
             <input
               type="number"
@@ -1142,51 +1248,85 @@ export function AdminLaunchControlsView({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <div>
-            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
-              ডেমো টেন্যান্ট আইডি (পৃথক ডেমো টেন্যান্ট)
-            </label>
-            <input
-              type="text"
-              value={draft.demoTenantId}
-              onChange={(e) => setDraft((prev) => ({ ...prev, demoTenantId: e.target.value.trim() }))}
-              placeholder={DEMO_TENANT_ID}
-              className="xona-input text-sm font-mono"
-            />
+        <div className="pt-2 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/8 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] inline-flex items-center gap-1.5">
+              <Lock className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
+              <span>পৃথক ডেমো টেন্যান্ট ও উইজেট আইডি {editingDemoIds ? '(এডিট আনলকড)' : '(সুরক্ষিত)'}</span>
+            </p>
+            <button
+              type="button"
+              onClick={() => setEditingDemoIds((v) => !v)}
+              className="xona-btn-secondary px-3 py-1.5 text-[11px] font-semibold cursor-pointer"
+            >
+              {editingDemoIds ? (
+                <>
+                  <Lock className="h-3 w-3" />
+                  <span>লক করুন</span>
+                </>
+              ) : (
+                <>
+                  <Pencil className="h-3 w-3" />
+                  <span>এডিট</span>
+                </>
+              )}
+            </button>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
-              ডেমো উইজেট কী
-            </label>
-            <input
-              type="text"
-              value={draft.demoWidgetKey}
-              onChange={(e) =>
-                setDraft((prev) => ({ ...prev, demoWidgetKey: e.target.value.trim() }))
-              }
-              placeholder={DEMO_WIDGET_KEY}
-              className="xona-input text-sm font-mono"
-            />
-          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+                ডেমো টেন্যান্ট আইডি
+              </label>
+              <input
+                type="text"
+                readOnly={!editingDemoIds}
+                disabled={!editingDemoIds}
+                value={draft.demoTenantId}
+                onChange={(e) => setDraft((prev) => ({ ...prev, demoTenantId: e.target.value.trim() }))}
+                placeholder={DEMO_TENANT_ID}
+                className="xona-input text-sm font-mono disabled:opacity-70"
+              />
+            </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
-              অনুমোদিত ডেমো অরিজিন (প্রতি লাইনে ১টি HTTPS URL)
-            </label>
-            <textarea
-              rows={2}
-              value={originsText}
-              onChange={(e) => setOriginsText(e.target.value)}
-              placeholder="https://xonacall.web.app"
-              className="xona-input text-xs font-mono"
-            />
+            <div>
+              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+                ডেমো উইজেট কী
+              </label>
+              <input
+                type="text"
+                readOnly={!editingDemoIds}
+                disabled={!editingDemoIds}
+                value={draft.demoWidgetKey}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, demoWidgetKey: e.target.value.trim() }))
+                }
+                placeholder={DEMO_WIDGET_KEY}
+                className="xona-input text-sm font-mono disabled:opacity-70"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
+                অনুমোদিত ডেমো অরিজিন (প্রতি লাইনে ১টি HTTPS URL)
+              </label>
+              <textarea
+                rows={2}
+                value={originsText}
+                onChange={(e) => setOriginsText(e.target.value)}
+                placeholder="https://xonacall.web.app"
+                className="xona-input text-xs font-mono"
+              />
+            </div>
           </div>
         </div>
+        </>
+        )}
       </section>
+      )}
 
-      {/* SECTION 2: ANNOUNCEMENT & MAINTENANCE MODE (INDEPENDENT SAVE) */}
+      {/* SECTION 2: ANNOUNCEMENT & MAINTENANCE MODE (Sub-tab: content) */}
+      {activeSubTab === 'content' && (
       <section className="xona-glass p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 pb-3">
           <div className="flex items-center gap-2">
@@ -1276,8 +1416,10 @@ export function AdminLaunchControlsView({
           </div>
         </div>
       </section>
+      )}
 
-      {/* SECTION 3: FAQ MANAGER (INDEPENDENT SAVE) */}
+      {/* SECTION 3: FAQ MANAGER (Sub-tab: content) */}
+      {activeSubTab === 'content' && (
       <section className="xona-glass p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 pb-3">
           <div className="flex items-center gap-2">
@@ -1352,8 +1494,10 @@ export function AdminLaunchControlsView({
           ))}
         </div>
       </section>
+      )}
 
-      {/* SECTION 4: CONTACT INFO (INDEPENDENT SAVE) */}
+      {/* SECTION 4: CONTACT INFO (Sub-tab: contact_legal) */}
+      {activeSubTab === 'contact_legal' && (
       <section className="xona-glass p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 pb-3">
           <div className="flex items-center gap-2">
@@ -1475,8 +1619,10 @@ export function AdminLaunchControlsView({
           </div>
         </div>
       </section>
+      )}
 
-      {/* SECTION 5: LEGAL POLICIES (INDEPENDENT SAVE) */}
+      {/* SECTION 5: LEGAL POLICIES (Sub-tab: contact_legal) */}
+      {activeSubTab === 'contact_legal' && (
       <section className="xona-glass p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 pb-3">
           <div className="flex items-center gap-2">
@@ -1566,8 +1712,9 @@ export function AdminLaunchControlsView({
           </Link>
         </div>
       </section>
+      )}
 
-      {/* CHANGE HISTORY PANEL */}
+      {/* CHANGE HISTORY PANEL (shown across sub-tabs or in checklist/contact) */}
       <section className="xona-glass p-5 sm:p-6 space-y-4">
         <div className="flex items-center justify-between gap-2 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 pb-3">
           <div className="flex items-center gap-2">

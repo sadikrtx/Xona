@@ -1363,7 +1363,7 @@ export function TenantIntegrationsTab({
             </h1>
             <p className="text-xs sm:text-sm text-[#D6EAE5] leading-relaxed">
               যেকোনো ওয়েবসাইট, WordPress, Shopify, Wix, নিজস্ব REST API, Webhook, Zapier/Make এবং
-              CRM সংযুক্ত করুন। সব এমবেড কী ও API সিক্রেট নিরাপদ মাস্কড অবস্থায় সংরক্ষিত থাকে।
+              কাস্টমার বই সংযুক্ত করুন। সব এমবেড কী ও API সিক্রেট নিরাপদ মাস্কড অবস্থায় সংরক্ষিত থাকে।
             </p>
           </div>
 

@@ -176,7 +176,7 @@ export function MerchantSupportAssistant({
       {
         id: 'welcome_init',
         role: 'assistant',
-        text: `আসসালামু আলাইকুম ${ownerLabel}! আমি XADIK AI সাপোর্ট। ${siteName} প্যানেল, উইজেট সেটআপ, স্টাফ হ্যান্ডঅফ বা মিনিট প্যাকেজ নিয়ে যেকোনো প্রশ্ন করুন — আমি ধাপে ধাপে সাহায্য করবো।`,
+        text: `আসসালামু আলাইকুম ${ownerLabel}! আমি ${siteName} সাপোর্ট সহকারী। প্যানেল, উইজেট সেটআপ, স্টাফ হ্যান্ডঅফ বা মিনিট প্যাকেজ নিয়ে যেকোনো প্রশ্ন করুন — আমি ধাপে ধাপে সাহায্য করবো।`,
       },
     ]);
   }, [open, messages.length, siteName, tenant.businessName, tenant.ownerName, userDisplayName]);
@@ -227,7 +227,7 @@ export function MerchantSupportAssistant({
   const buildChatTranscriptText = () =>
     messages
       .filter((m) => m.role === 'user' || m.role === 'assistant')
-      .map((m) => `${m.role === 'user' ? 'মার্চেন্ট' : 'XADIK AI'}: ${m.text}`)
+      .map((m) => `${m.role === 'user' ? 'মার্চেন্ট' : 'সাপোর্ট'}: ${m.text}`)
       .join('\n');
 
   const handleSendMessage = async (overrideText?: string) => {
@@ -312,7 +312,7 @@ export function MerchantSupportAssistant({
     const cleanNote =
       ticketNote.trim() ||
       lastUserQuestion ||
-      'মার্চেন্ট XADIK সাপোর্ট প্যানেল থেকে মানব স্টাফের সহায়তা চেয়েছেন।';
+      'মার্চেন্ট সাপোর্ট প্যানেল থেকে মানব স্টাফের সহায়তা চেয়েছেন।';
 
     setCreatingTicket(true);
     setTicketError(null);
@@ -364,28 +364,28 @@ export function MerchantSupportAssistant({
 
   return (
     <>
-      {/* FLOATING LAUNCHER BUTTON (bottom-right, clears mobile bottom nav & desktop toasts) */}
-      <div className="fixed bottom-[78px] right-4 lg:bottom-6 lg:right-6 z-40">
+      {/* FLOATING LAUNCHER BUTTON (compact bottom-right, clears mobile bottom nav & desktop content) */}
+      <div className="fixed bottom-[76px] right-3 sm:right-4 lg:bottom-5 lg:right-5 z-40">
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
-          aria-label={open ? 'XADIK সাপোর্ট বন্ধ করুন' : 'XADIK AI সাপোর্ট খুলুন'}
-          className="group relative inline-flex items-center gap-2.5 rounded-full bg-gradient-to-br from-[#06231E] via-[#0A3A31] to-[#0E6B5C] text-[#FAF6F0] border border-[#E9A426]/55 px-4 py-3 sm:px-5 sm:py-3.5 shadow-[0_16px_38px_-10px_rgba(6,35,30,0.7)] hover:border-[#E9A426] hover:scale-[1.02] active:scale-[0.98] transition-all cursor-pointer"
+          aria-label={open ? 'সাপোর্ট বন্ধ করুন' : 'সাপোর্ট খুলুন'}
+          className="group relative inline-flex items-center gap-2 rounded-full bg-gradient-to-br from-[#06231E] via-[#0A3A31] to-[#0E6B5C] text-[#FAF6F0] border border-[#E9A426]/55 px-3.5 py-2.5 sm:px-4 sm:py-2.5 shadow-[0_14px_32px_-10px_rgba(6,35,30,0.68)] hover:border-[#E9A426] hover:scale-[1.02] active:scale-[0.98] transition-all cursor-pointer"
         >
           <span
             aria-hidden="true"
-            className="absolute -top-0.5 -right-0.5 h-3 w-3 rounded-full bg-[#E9A426] ring-2 ring-[#FAF6F0] dark:ring-[#06231E]"
+            className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-[#E9A426] ring-2 ring-[#FAF6F0] dark:ring-[#06231E]"
           />
-          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#E9A426]/18 text-[#E9A426]">
+          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#E9A426]/18 text-[#E9A426]">
             {open ? (
-              <X className="h-4 w-4" strokeWidth={2.4} />
+              <X className="h-3.5 w-3.5" strokeWidth={2.4} />
             ) : (
-              <Headphones className="h-4 w-4" strokeWidth={2.2} />
+              <Headphones className="h-3.5 w-3.5" strokeWidth={2.2} />
             )}
           </span>
           <span className="text-xs sm:text-sm font-bold tracking-tight pr-0.5">
-            {open ? 'বন্ধ করুন' : 'XADIK সাপোর্ট'}
+            {open ? 'বন্ধ করুন' : 'সাপোর্ট'}
           </span>
         </button>
       </div>
@@ -399,8 +399,8 @@ export function MerchantSupportAssistant({
             exit={{ opacity: 0, y: 16, scale: 0.97 }}
             transition={{ duration: 0.2 }}
             role="dialog"
-            aria-label="XADIK AI মার্চেন্ট সাপোর্ট"
-            className="fixed bottom-[136px] right-3 sm:right-6 lg:bottom-[84px] z-50 w-[calc(100vw-24px)] max-w-[420px] max-h-[min(640px,calc(100vh-152px))] flex flex-col rounded-[24px] border border-[#0E6B5C]/30 dark:border-[#E9A426]/30 bg-[#FAF6F0] dark:bg-[#072620] text-[#06231E] dark:text-[#FAF6F0] shadow-[0_28px_72px_-16px_rgba(6,35,30,0.68)] overflow-hidden"
+            aria-label={`${siteName} সাপোর্ট`}
+            className="fixed bottom-[128px] inset-x-3 sm:inset-x-auto sm:right-6 lg:bottom-[72px] z-50 sm:w-[400px] max-w-[420px] max-h-[min(600px,calc(100vh-156px))] flex flex-col rounded-[24px] border border-[#0E6B5C]/30 dark:border-[#E9A426]/30 bg-[#FAF6F0] dark:bg-[#072620] text-[#06231E] dark:text-[#FAF6F0] shadow-[0_28px_72px_-16px_rgba(6,35,30,0.68)] overflow-hidden"
           >
             {/* HEADER */}
             <div className="shrink-0 bg-gradient-to-r from-[#06231E] via-[#0A2E27] to-[#0E6B5C] text-[#FAF6F0] px-4 py-3.5 border-b border-[#E9A426]/25">
@@ -411,10 +411,10 @@ export function MerchantSupportAssistant({
                   </div>
                   <div className="min-w-0">
                     <p className="text-sm font-bold truncate leading-tight">
-                      XADIK AI সাপোর্ট
+                      {siteName} সাপোর্ট
                     </p>
                     <p className="text-[11px] text-[#B9CFC9] truncate">
-                      {siteName} মার্চেন্ট সহায়তা · চ্যাট ও ফ্রি কল
+                      মার্চেন্ট সহায়তা · চ্যাট ও ফ্রি কল
                     </p>
                   </div>
                 </div>
@@ -476,7 +476,7 @@ export function MerchantSupportAssistant({
                         সাপোর্ট শীঘ্রই চালু হচ্ছে
                       </h3>
                       <p className="text-xs text-[#4C6B63] dark:text-[#B9CFC9] leading-relaxed">
-                        XADIK AI চ্যাট সাপোর্ট এখন প্রস্তুত করা হচ্ছে। এর মধ্যে যেকোনো সাহায্যের জন্য নিচে সরাসরি সাপোর্ট টিকেট পাঠান
+                        {siteName} চ্যাট সাপোর্ট এখন প্রস্তুত করা হচ্ছে। এর মধ্যে যেকোনো সাহায্যের জন্য নিচে সরাসরি সাপোর্ট টিকেট পাঠান
                         {isVoiceLive ? ' অথবা ফ্রি ভয়েস কল করুন।' : '।'}
                       </p>
                       {isVoiceLive && (
@@ -743,13 +743,13 @@ export function MerchantSupportAssistant({
                     </button>
                   </div>
                 ) : (
-                  <div className="flex-1 min-h-[420px]">
+                  <div className="flex-1 min-h-[340px] sm:min-h-[400px]">
                     <CallStage
                       widgetKey={supportStatus.supportWidgetKey || SUPPORT_WIDGET_KEY}
                       workerUrl={workerUrl}
                       businessName={`${siteName} সাপোর্ট`}
-                      botName="XADIK সাপোর্ট AI"
-                      welcomeText={`আসসালামু আলাইকুম ${tenant.ownerName || ''} — XADIK AI সাপোর্টের সাথে কথা বলতে নিচের বাটনে ট্যাপ করুন।`}
+                      botName={`${siteName} সাপোর্ট`}
+                      welcomeText={`আসসালামু আলাইকুম ${tenant.ownerName || ''} — ${siteName} সাপোর্টের সাথে কথা বলতে নিচের বাটনে ট্যাপ করুন।`}
                       mode="customer-widget"
                       inOfficeHours={true}
                       maxCapSeconds={callCapSeconds}

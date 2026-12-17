@@ -1455,12 +1455,12 @@ export function CampaignControlRoomTab({
                 <p className="text-[11px] leading-relaxed text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
                   {costEstimate.skippedOptOutCount > 0
                     ? `এই তালিকার ${toBanglaNumber(costEstimate.skippedOptOutCount)}টি নাম্বার "কল করবেন না" বা ব্লক লিস্টে আছে — কল করার আগে স্বয়ংক্রিয়ভাবে বাদ পড়বে।`
-                    : 'CRM "কল করবেন না" তালিকা ও ব্লক নাম্বার ইম্পোর্ট ও কল শুরুর আগে স্বয়ংক্রিয়ভাবে বাদ দেওয়া হয়।'}
+                    : 'কাস্টমার বইয়ের "কল করবেন না" তালিকা ও ব্লক নাম্বার ইম্পোর্ট ও কল শুরুর আগে স্বয়ংক্রিয়ভাবে বাদ দেওয়া হয়।'}
                 </p>
 
                 <div className="pt-1 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 flex items-center justify-between gap-2 text-[11px]">
                   <span className="text-[#355952] dark:text-[#B9CFC9] xona-digits">
-                    CRM ডু-নট-কল: {toBanglaNumber(doNotCallPhones.size)}টি
+                    কল-নিষেধ তালিকা: {toBanglaNumber(doNotCallPhones.size)}টি
                   </span>
                   <button
                     type="button"

@@ -418,26 +418,38 @@ export function AdminCallsView({
           {(() => {
             const csvDisabled =
               loading || visibleCalls.length === 0 || activeSubTab === 'unanswered';
+            const disabledReason = loading
+              ? 'কল তালিকা লোড হচ্ছে...'
+              : activeSubTab === 'unanswered'
+                ? 'উত্তর-না-পাওয়া ট্যাবে CSV প্রযোজ্য নয়'
+                : visibleCalls.length === 0
+                  ? 'এক্সপোর্ট করার মতো কোনো কল নেই'
+                  : '';
             return (
-              <button
-                type="button"
-                onClick={handleExportCsv}
-                disabled={csvDisabled}
-                aria-disabled={csvDisabled}
-                title={
-                  csvDisabled
-                    ? 'এক্সপোর্ট করার মতো কোনো কল নেই'
-                    : 'বর্তমান তালিকা CSV ফাইল হিসেবে ডাউনলোড করুন'
-                }
-                className={`inline-flex items-center gap-2 rounded-xl py-2.5 px-4 text-xs sm:text-sm font-medium whitespace-nowrap transition-colors ${
-                  csvDisabled
-                    ? 'border border-dashed border-[#0F2421]/18 dark:border-[#FAF6F0]/18 bg-[#0F2421]/[0.04] dark:bg-[#FAF6F0]/[0.04] text-[#0F2421]/40 dark:text-[#FAF6F0]/40 cursor-not-allowed select-none'
-                    : 'xona-btn-secondary cursor-pointer'
-                }`}
-              >
-                <Download className="h-4 w-4" strokeWidth={1.9} />
-                <span>CSV এক্সপোর্ট</span>
-              </button>
+              <div className="flex flex-col items-start sm:items-end gap-1">
+                <button
+                  type="button"
+                  onClick={handleExportCsv}
+                  disabled={csvDisabled}
+                  aria-disabled={csvDisabled}
+                  title={
+                    disabledReason || 'বর্তমান তালিকা CSV ফাইল হিসেবে ডাউনলোড করুন'
+                  }
+                  className={`inline-flex items-center gap-2 rounded-xl py-2.5 px-4 text-xs sm:text-sm font-medium whitespace-nowrap transition-colors ${
+                    csvDisabled
+                      ? 'border border-dashed border-[#0F2421]/18 dark:border-[#FAF6F0]/18 bg-[#0F2421]/[0.04] dark:bg-[#FAF6F0]/[0.04] text-[#0F2421]/45 dark:text-[#FAF6F0]/45 cursor-not-allowed select-none'
+                      : 'xona-btn-secondary cursor-pointer'
+                  }`}
+                >
+                  <Download className="h-4 w-4" strokeWidth={1.9} />
+                  <span>CSV এক্সপোর্ট</span>
+                </button>
+                {csvDisabled && disabledReason && (
+                  <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                    {disabledReason}
+                  </p>
+                )}
+              </div>
             );
           })()}
         </div>

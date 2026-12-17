@@ -410,6 +410,7 @@ export async function createDemoWorkerPaymentSession(
     orderId: string;
     source?: 'landing-demo-call' | 'landing-chat';
     amountBdt: number;
+    minutes?: number;
     customerName: string;
     customerPhone: string;
     planId: string;
@@ -424,15 +425,21 @@ export async function createDemoWorkerPaymentSession(
     };
   }
 
+  const amountPaisa = Math.round((Number(params.amountBdt) || 0) * 100);
+  const minutes = Math.max(0, Math.round(Number(params.minutes) || 0));
+
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 12000);
   try {
-    const res = await fetch(`${base}/v1/billing/order`, {
+    const endpointUrl = `${base}/v1/billing/order`;
+    const res = await fetch(endpointUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         tenantId: params.demoTenantId,
         orderId: params.orderId,
+        amountPaisa,
+        minutes,
         source: params.source === 'landing-chat' ? 'landing-chat' : 'landing-demo-call',
         amountBdt: params.amountBdt,
         planId: params.planId,
@@ -442,12 +449,19 @@ export async function createDemoWorkerPaymentSession(
       signal: controller.signal,
     });
 
+    const rawText = await res.text();
     let body: Record<string, unknown> | null = null;
     try {
-      body = (await res.json()) as Record<string, unknown>;
+      body = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : null;
     } catch {
       body = null;
     }
+
+    console.info('[PayVerify demo billing/order]', {
+      url: endpointUrl,
+      status: res.status,
+      body,
+    });
 
     if (res.status === 404 || res.status === 501 || res.status === 503) {
       return {
@@ -458,7 +472,10 @@ export async function createDemoWorkerPaymentSession(
     }
 
     if (!res.ok || body?.ok === false) {
-      const rawMsg = typeof body?.message === 'string' ? body.message.trim() : '';
+      const rawMsg =
+        (typeof body?.error === 'string' && body.error.trim()) ||
+        (typeof body?.message === 'string' && body.message.trim()) ||
+        '';
       // Strip any accidental third-party provider brand mention before showing to visitor
       const sanitizedMsg = rawMsg
         ? rawMsg.replace(/pay\s*verify/gi, 'অনলাইন পেমেন্ট')

@@ -16,7 +16,7 @@ import {
 import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSiteSettings } from '../../contexts/SiteSettingsContext';
-import { logAdminAudit } from '../../lib/adminOpsUtils';
+import { logAdminAudit, resolvePayVerifyStatusMeta } from '../../lib/adminOpsUtils';
 import {
   DEFAULT_PAYVERIFY_BASE_URL,
   DEFAULT_PAYVERIFY_WEB_URL,
@@ -132,6 +132,18 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
   );
   const isLocked = hasSavedConnection && !editing;
   const isReady = privateLoaded;
+  const statusMeta = useMemo(
+    () =>
+      resolvePayVerifyStatusMeta({
+        enabled: payVerifyEnabled,
+        apiBaseUrl: payBaseUrl,
+        webUrl: payWebUrl,
+        storeId,
+        storeKey,
+        webhookSecret,
+      }),
+    [payVerifyEnabled, payBaseUrl, payWebUrl, storeId, storeKey, webhookSecret],
+  );
 
   const hasUnsavedChanges = useMemo(() => {
     if (!hasSavedConnection) {
@@ -239,13 +251,15 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
       );
 
       if (adminUser?.email) {
+        const prevLabel = savedPrivate?.enabled === true ? 'চালু' : 'বন্ধ';
+        const nextLabel = nextEnabled ? 'চালু' : 'বন্ধ';
         void logAdminAudit(db, {
           action: 'toggle_payverify_enabled',
           category: 'settings',
           targetType: 'settings',
           targetId: 'privatePayverify',
           targetLabel: `PayVerify ${IS_TEST ? 'TEST স্টোর' : 'প্রোডাকশন স্টোর'}`,
-          details: `পরিবেশ: ${APP_ENV} · PayVerify ${nextEnabled ? 'চালু করা হয়েছে' : 'বন্ধ করা হয়েছে'}`,
+          details: `পরিবেশ: ${APP_ENV} · অবস্থা: ${prevLabel} → ${nextLabel}`,
           actorUid: adminUser.uid,
           actorEmail: adminUser.email,
         });
@@ -320,13 +334,29 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
       });
 
       if (adminUser?.email) {
+        const prevMeta = resolvePayVerifyStatusMeta({
+          enabled: savedPrivate?.enabled === true,
+          apiBaseUrl: savedPrivate?.apiBaseUrl,
+          webUrl: savedPrivate?.webUrl,
+          storeId: savedPrivate?.storeId,
+          storeKey: savedPrivate?.storeKey,
+          webhookSecret: savedPrivate?.webhookSecret,
+        });
+        const nextMeta = resolvePayVerifyStatusMeta({
+          enabled: payVerifyEnabled,
+          apiBaseUrl: cleanBase,
+          webUrl: cleanWeb,
+          storeId: cleanStoreId,
+          storeKey: cleanStoreKey,
+          webhookSecret: cleanWebhookSecret,
+        });
         void logAdminAudit(db, {
           action: 'update_payverify_connection',
           category: 'settings',
           targetType: 'settings',
           targetId: 'privatePayverify',
           targetLabel: `PayVerify ${IS_TEST ? 'TEST স্টোর' : 'প্রোডাকশন স্টোর'} সংযোগ`,
-          details: `পরিবেশ: ${APP_ENV} · সক্রিয়: ${payVerifyEnabled ? 'চালু' : 'বন্ধ'} (কী মাস্ক ও লক করা হয়েছে)`,
+          details: `পরিবেশ: ${APP_ENV} · অবস্থা: ${prevMeta.labelBn} → ${nextMeta.labelBn} (কী মাস্ক ও লক করা হয়েছে)`,
           actorUid: adminUser.uid,
           actorEmail: adminUser.email,
         });
@@ -419,17 +449,19 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
 
         <span
           className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold whitespace-nowrap shrink-0 ${
-            payVerifyEnabled
+            statusMeta.state === 'active'
               ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
-              : 'bg-[#E9A426]/15 text-[#8F5F09] dark:text-[#E9A426]'
+              : statusMeta.state === 'configured'
+                ? 'bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#0E6B5C]/30 dark:text-[#8CE7D1]'
+                : 'bg-[#E9A426]/15 text-[#8F5F09] dark:text-[#E9A426]'
           }`}
         >
-          {payVerifyEnabled ? (
+          {statusMeta.state === 'active' ? (
             <ShieldCheck className="h-3.5 w-3.5" strokeWidth={2} />
           ) : (
             <ShieldAlert className="h-3.5 w-3.5" strokeWidth={2} />
           )}
-          <span>{payVerifyEnabled ? 'PayVerify চালু আছে' : 'PayVerify বন্ধ আছে'}</span>
+          <span>PayVerify · {statusMeta.labelBn}</span>
         </span>
       </div>
 

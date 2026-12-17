@@ -672,6 +672,16 @@ export function OrdersPipelineTab({
                         {COURIER_LABELS[ord.courier]} · {formatBanglaDateTime(ord.createdAt)}
                       </span>
                       <div className="flex items-center gap-2">
+                        {onDialInApp && (
+                          <button
+                            type="button"
+                            onClick={() => onDialInApp(ord.customerPhone)}
+                            aria-label="কল করুন"
+                            className="p-1.5 rounded-lg border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/10 cursor-pointer"
+                          >
+                            <Phone className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         {st.next && (
                           <button
                             type="button"
@@ -685,6 +695,7 @@ export function OrdersPipelineTab({
                         <button
                           type="button"
                           onClick={() => openEditModal(ord)}
+                          aria-label="এডিট"
                           className="p-1.5 rounded-lg border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 cursor-pointer"
                         >
                           <Pencil className="h-3.5 w-3.5" />

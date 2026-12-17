@@ -792,7 +792,7 @@ export function AdminSupportCallCenter({
                               {profile.minutesBalance !== null && (
                                 <div className="flex items-center gap-1.5 text-[#D3E3DE] tabular-nums">
                                   <Wallet className="h-3 w-3 text-[#6EE7A8] shrink-0" />
-                                  <span>ব্যালান্স: {formatBnNumber(profile.minutesBalance)} মি.</span>
+                                  <span>ব্যালান্স: {formatBnNumber(profile.minutesBalance)} মিনিট</span>
                                 </div>
                               )}
                               {profile.widgetStatus && (
@@ -1008,7 +1008,7 @@ export function AdminSupportCallCenter({
                                 <span>
                                   ব্যালান্স:{' '}
                                   {profile.minutesBalance !== null
-                                    ? `${formatBnNumber(profile.minutesBalance)} মি.`
+                                    ? `${formatBnNumber(profile.minutesBalance)} মিনিট`
                                     : '—'}
                                 </span>
                               </div>

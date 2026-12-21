@@ -1,10 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
+  linkWithCredential,
   onAuthStateChanged,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
+  type AuthCredential,
   type User,
 } from 'firebase/auth';
 import {
@@ -37,6 +40,7 @@ import {
   OWNER_BOOTSTRAP_ADMIN_EMAIL,
   verifyTotpCode,
 } from '../lib/securityUtils';
+import { createGoogleProvider } from '../lib/authLinking';
 import { ensureOwnerStaffRecord } from '../lib/staffUtils';
 import type { StaffMemberRecord, TenantRecord, UserLinkRecord, UserTotpRecord } from '../types/xona';
 import { useSiteSettings } from './SiteSettingsContext';
@@ -147,6 +151,14 @@ interface AuthContextValue {
   signUp: (input: SignUpInput) => Promise<MerchantAuthResult>;
   completeMerchantProfile: (input: CompleteProfileInput) => Promise<MerchantAuthResult>;
   signIn: (email: string, password: string) => Promise<MerchantAuthResult>;
+  signInWithGoogle: () => Promise<MerchantAuthResult>;
+  completeGoogleLinkWithPassword: (
+    email: string,
+    password: string,
+    googleCredential: AuthCredential,
+  ) => Promise<MerchantAuthResult>;
+  authVersion: number;
+  refreshAuthUser: () => Promise<void>;
   logOut: () => Promise<void>;
 
   // Isolated Super Admin session (strictly bound to secondary `adminAuth` + `adminDb`)
@@ -164,6 +176,14 @@ interface AuthContextValue {
   clearAdminLoginNotice: () => void;
   rejectUnauthorizedAdmin: (msg?: string) => Promise<void>;
   signInAdmin: (email: string, password: string) => Promise<AdminAuthResult>;
+  signInAdminWithGoogle: () => Promise<AdminAuthResult>;
+  completeAdminGoogleLinkWithPassword: (
+    email: string,
+    password: string,
+    googleCredential: AuthCredential,
+  ) => Promise<AdminAuthResult>;
+  adminAuthVersion: number;
+  refreshAdminAuthUser: () => Promise<void>;
   sendAdminPasswordReset: (email: string) => Promise<void>;
   logOutAdmin: () => Promise<void>;
 
@@ -273,6 +293,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [totpEnabled, setTotpEnabled] = useState(false);
   const [totpVerified, setTotpVerified] = useState(false);
   const [totpConfigLoading, setTotpConfigLoading] = useState(false);
+  const [authVersion, setAuthVersion] = useState(0);
   const [reloadTick, setReloadTick] = useState(0);
 
   // ---- Isolated Super Admin State ----
@@ -284,6 +305,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [adminTotpEnabled, setAdminTotpEnabled] = useState(false);
   const [adminTotpVerified, setAdminTotpVerified] = useState(false);
   const [adminTotpConfigLoading, setAdminTotpConfigLoading] = useState(false);
+  const [adminAuthVersion, setAdminAuthVersion] = useState(0);
 
   const [wrongPortalNotice, setWrongPortalNotice] = useState<string | null>(null);
 
@@ -969,6 +991,57 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return res.ok;
   }, []);
 
+  const refreshAuthUser = useCallback(async () => {
+    if (auth.currentUser) {
+      await auth.currentUser.reload().catch(() => undefined);
+      setUser(auth.currentUser);
+    }
+    setAuthVersion((v) => v + 1);
+  }, []);
+
+  const refreshAdminAuthUser = useCallback(async () => {
+    if (adminAuth.currentUser) {
+      await adminAuth.currentUser.reload().catch(() => undefined);
+      setAdminUser(adminAuth.currentUser);
+    }
+    setAdminAuthVersion((v) => v + 1);
+  }, []);
+
+  const finalizeMerchantSignIn = useCallback(async (signedInUser: User): Promise<MerchantAuthResult> => {
+    writeStoredTotpVerified(MERCHANT_TOTP_SESSION_KEY, null, false);
+    setTotpVerified(false);
+    setAuthVersion((v) => v + 1);
+
+    const userSnap = await withTimeout(
+      getDoc(doc(db, 'users', signedInUser.uid)),
+      12000,
+      'operation_timeout',
+    );
+    const needsProfileSetup = !userSnap.exists();
+
+    let requiresTotp = false;
+    try {
+      const totpSnap = await withTimeout(
+        getDoc(doc(db, 'users', signedInUser.uid, 'private', 'totp')),
+        6000,
+      );
+      if (totpSnap.exists()) {
+        const tData = totpSnap.data() as Partial<UserTotpRecord>;
+        requiresTotp = tData.enabled === true && Boolean(tData.secret);
+      }
+    } catch {
+      requiresTotp = false;
+    }
+
+    setTotpEnabled(requiresTotp);
+    if (!requiresTotp) {
+      setTotpVerified(true);
+      writeStoredTotpVerified(MERCHANT_TOTP_SESSION_KEY, signedInUser.uid, true);
+    }
+
+    return { totpRequired: requiresTotp, needsProfileSetup };
+  }, []);
+
   // Merchant Sign-In (never touches adminAuth; keeps orphan users signed in so onboarding can complete)
   const signIn = useCallback(
     async (email: string, password: string): Promise<MerchantAuthResult> => {
@@ -980,22 +1053,67 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         20000,
         'operation_timeout',
       );
-      writeStoredTotpVerified(MERCHANT_TOTP_SESSION_KEY, null, false);
-      setTotpVerified(false);
+      return finalizeMerchantSignIn(cred.user);
+    },
+    [finalizeMerchantSignIn],
+  );
 
-      const userSnap = await withTimeout(
-        getDoc(doc(db, 'users', cred.user.uid)),
-        12000,
+  // Merchant Google Sign-In (reuses existing account/tenant if UID matches; never creates duplicate tenant)
+  const signInWithGoogle = useCallback(async (): Promise<MerchantAuthResult> => {
+    setWrongPortalNotice(null);
+    const provider = createGoogleProvider();
+    const cred = await signInWithPopup(auth, provider);
+    return finalizeMerchantSignIn(cred.user);
+  }, [finalizeMerchantSignIn]);
+
+  // Merchant conflict resolution: sign in with existing password, then link pending Google credential to same UID
+  const completeGoogleLinkWithPassword = useCallback(
+    async (
+      email: string,
+      password: string,
+      googleCredential: AuthCredential,
+    ): Promise<MerchantAuthResult> => {
+      const cleanEmail = email.trim().toLowerCase();
+      setWrongPortalNotice(null);
+      const cred = await withTimeout(
+        signInWithEmailAndPassword(auth, cleanEmail, password),
+        20000,
         'operation_timeout',
       );
-      const needsProfileSetup = !userSnap.exists();
+      try {
+        await linkWithCredential(cred.user, googleCredential);
+        await cred.user.reload().catch(() => undefined);
+      } catch (linkErr) {
+        const code = (linkErr as { code?: string })?.code ?? '';
+        if (code !== 'auth/provider-already-linked') {
+          throw linkErr;
+        }
+      }
+      return finalizeMerchantSignIn(cred.user);
+    },
+    [finalizeMerchantSignIn],
+  );
+
+  const finalizeAdminSignIn = useCallback(
+    async (signedInAdmin: User, emailForCheck?: string | null): Promise<AdminAuthResult> => {
+      const cleanEmail = (emailForCheck || signedInAdmin.email || '').trim().toLowerCase();
+      writeStoredTotpVerified(ADMIN_TOTP_SESSION_KEY, null, false);
+      setAdminTotpVerified(false);
+      setAdminAuthVersion((v) => v + 1);
+
+      const superAdmin = await checkIsSuperAdminOnDb(adminDb, cleanEmail);
+      if (!superAdmin) {
+        await rejectUnauthorizedAdmin(
+          'এই অ্যাকাউন্টটি সুপার অ্যাডমিন অনুমোদিত নয়। কেবল অনুমোদিত অ্যাডমিন ইমেইল প্রবেশ করতে পারবে।',
+        );
+        return { isSuperAdmin: false, deniedAdmin: true };
+      }
+
+      setIsSuperAdmin(true);
 
       let requiresTotp = false;
       try {
-        const totpSnap = await withTimeout(
-          getDoc(doc(db, 'users', cred.user.uid, 'private', 'totp')),
-          6000,
-        );
+        const totpSnap = await getDoc(doc(adminDb, 'users', signedInAdmin.uid, 'private', 'totp'));
         if (totpSnap.exists()) {
           const tData = totpSnap.data() as Partial<UserTotpRecord>;
           requiresTotp = tData.enabled === true && Boolean(tData.secret);
@@ -1004,15 +1122,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         requiresTotp = false;
       }
 
-      setTotpEnabled(requiresTotp);
+      setAdminTotpEnabled(requiresTotp);
       if (!requiresTotp) {
-        setTotpVerified(true);
-        writeStoredTotpVerified(MERCHANT_TOTP_SESSION_KEY, cred.user.uid, true);
+        setAdminTotpVerified(true);
+        writeStoredTotpVerified(ADMIN_TOTP_SESSION_KEY, signedInAdmin.uid, true);
       }
 
-      return { totpRequired: requiresTotp, needsProfileSetup };
+      adminCheckInFlightRef.current = false;
+      return { isSuperAdmin: true, deniedAdmin: false, totpRequired: requiresTotp };
     },
-    [],
+    [rejectUnauthorizedAdmin],
   );
 
   // Super Admin Sign-In (uses ONLY isolated adminAuth/adminDb; never signs out merchant `auth`)
@@ -1024,44 +1143,57 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       try {
         const cred = await signInWithEmailAndPassword(adminAuth, cleanEmail, password);
-        writeStoredTotpVerified(ADMIN_TOTP_SESSION_KEY, null, false);
-        setAdminTotpVerified(false);
-
-        const superAdmin = await checkIsSuperAdminOnDb(adminDb, cleanEmail);
-        if (!superAdmin) {
-          await rejectUnauthorizedAdmin(
-            'এই অ্যাকাউন্টটি সুপার অ্যাডমিন অনুমোদিত নয়। কেবল অনুমোদিত অ্যাডমিন ইমেইল প্রবেশ করতে পারবে।',
-          );
-          return { isSuperAdmin: false, deniedAdmin: true };
-        }
-
-        setIsSuperAdmin(true);
-
-        let requiresTotp = false;
-        try {
-          const totpSnap = await getDoc(doc(adminDb, 'users', cred.user.uid, 'private', 'totp'));
-          if (totpSnap.exists()) {
-            const tData = totpSnap.data() as Partial<UserTotpRecord>;
-            requiresTotp = tData.enabled === true && Boolean(tData.secret);
-          }
-        } catch {
-          requiresTotp = false;
-        }
-
-        setAdminTotpEnabled(requiresTotp);
-        if (!requiresTotp) {
-          setAdminTotpVerified(true);
-          writeStoredTotpVerified(ADMIN_TOTP_SESSION_KEY, cred.user.uid, true);
-        }
-
-        adminCheckInFlightRef.current = false;
-        return { isSuperAdmin: true, deniedAdmin: false, totpRequired: requiresTotp };
+        return await finalizeAdminSignIn(cred.user, cleanEmail);
       } catch (err) {
         adminCheckInFlightRef.current = false;
         throw err;
       }
     },
-    [rejectUnauthorizedAdmin],
+    [finalizeAdminSignIn],
+  );
+
+  // Super Admin Google Sign-In (strictly isolated on adminAuth/adminDb)
+  const signInAdminWithGoogle = useCallback(async (): Promise<AdminAuthResult> => {
+    adminCheckInFlightRef.current = true;
+    setAdminLoginNotice(null);
+    try {
+      const provider = createGoogleProvider();
+      const cred = await signInWithPopup(adminAuth, provider);
+      return await finalizeAdminSignIn(cred.user, cred.user.email);
+    } catch (err) {
+      adminCheckInFlightRef.current = false;
+      throw err;
+    }
+  }, [finalizeAdminSignIn]);
+
+  // Super Admin conflict resolution: verify existing password, then link pending Google credential to same UID
+  const completeAdminGoogleLinkWithPassword = useCallback(
+    async (
+      email: string,
+      password: string,
+      googleCredential: AuthCredential,
+    ): Promise<AdminAuthResult> => {
+      const cleanEmail = email.trim().toLowerCase();
+      adminCheckInFlightRef.current = true;
+      setAdminLoginNotice(null);
+      try {
+        const cred = await signInWithEmailAndPassword(adminAuth, cleanEmail, password);
+        try {
+          await linkWithCredential(cred.user, googleCredential);
+          await cred.user.reload().catch(() => undefined);
+        } catch (linkErr) {
+          const code = (linkErr as { code?: string })?.code ?? '';
+          if (code !== 'auth/provider-already-linked') {
+            throw linkErr;
+          }
+        }
+        return await finalizeAdminSignIn(cred.user, cleanEmail);
+      } catch (err) {
+        adminCheckInFlightRef.current = false;
+        throw err;
+      }
+    },
+    [finalizeAdminSignIn],
   );
 
   const sendPasswordReset = useCallback(async (email: string) => {
@@ -1124,6 +1256,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         signUp,
         completeMerchantProfile,
         signIn,
+        signInWithGoogle,
+        completeGoogleLinkWithPassword,
+        authVersion,
+        refreshAuthUser,
         logOut,
 
         adminUser,
@@ -1140,6 +1276,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         clearAdminLoginNotice,
         rejectUnauthorizedAdmin,
         signInAdmin,
+        signInAdminWithGoogle,
+        completeAdminGoogleLinkWithPassword,
+        adminAuthVersion,
+        refreshAdminAuthUser,
         sendAdminPasswordReset,
         logOutAdmin,
 

@@ -4,11 +4,13 @@ import {
   AlertTriangle,
   BarChart3,
   CheckCircle2,
+  ChevronRight,
   Circle,
   Clock,
   ExternalLink,
   FileText,
   FlaskConical,
+  Globe,
   HelpCircle,
   History,
   Loader2,
@@ -20,7 +22,7 @@ import {
   Power,
   Rocket,
   Save,
-  ShieldCheck,
+  Search,
   Sparkles,
   Trash2,
   Wrench,
@@ -147,7 +149,6 @@ export function AdminLaunchControlsView({
   } | null>(null);
   const location = useLocation();
   const [editingDemoIds, setEditingDemoIds] = useState(false);
-  const [checklistOpen, setChecklistOpen] = useState(false);
   const [activePolicyTab, setActivePolicyTab] = useState<'privacy' | 'terms' | 'refund'>('privacy');
   const [historyList, setHistoryList] = useState<LaunchHistoryRecord[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
@@ -747,6 +748,23 @@ export function AdminLaunchControlsView({
     { id: 'whatsapp', label: 'WhatsApp', filled: Boolean(draft.contact.whatsapp.trim()) },
   ];
   const missingContactCount = contactChecks.filter((c) => !c.filled).length;
+  const policiesFilledCount = [
+    draft.policies.privacy,
+    draft.policies.terms,
+    draft.policies.refund,
+  ].filter((p) => p.trim().length > 0).length;
+  const isSeoGroupActive = activeSubTab === 'announcement' || activeSubTab === 'faq';
+  const readinessPct = checklistReady
+    ? Math.round((readinessChecks.done / Math.max(1, readinessChecks.total)) * 100)
+    : 0;
+  const allReady = checklistReady && readinessChecks.done === readinessChecks.total;
+  const ringRadius = 48;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCircumference * (1 - readinessPct / 100);
+  const seoPreviewOrigin = useMemo(() => {
+    const firstOrigin = (draft.demoAllowedOrigins || [])[0] || 'https://xonacall.web.app';
+    return firstOrigin.replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  }, [draft.demoAllowedOrigins]);
 
   const renderStickySaveBar = (
     section: LaunchSectionKey,
@@ -773,109 +791,403 @@ export function AdminLaunchControlsView({
 
   return (
     <div className="space-y-5 pb-10">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-        <div>
-          <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-            {siteName} · পাবলিক ডেমো: {demoStatusMeta.labelBn}
-          </p>
-          <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-            প্রতিটি সেকশন আলাদাভাবে সংরক্ষণ হয় এবং পরিবর্তনের ইতিহাস অডিট লগে থাকে।
-          </p>
-        </div>
+      {/* HERO: Animated Readiness Ring + Status + Integrated 6-Item Launch Checklist */}
+      <section className="relative overflow-hidden rounded-3xl border border-[#0E6B5C]/22 dark:border-[#FAF6F0]/14 bg-gradient-to-br from-[#06231E] via-[#0B3930] to-[#0E6B5C] text-[#FAF6F0] p-5 sm:p-6 shadow-[0_18px_48px_-24px_rgba(6,35,30,0.65)]">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-24 -right-24 h-64 w-64 rounded-full bg-[#E9A426]/18 blur-3xl"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-24 -left-16 h-56 w-56 rounded-full bg-[#2FBF71]/15 blur-3xl"
+        />
 
-        <div className="flex flex-wrap items-center gap-2">
-          {onNavigateTab && (
-            <button
-              type="button"
-              onClick={() => onNavigateTab('demo')}
-              className="xona-btn-secondary px-3.5 py-2 text-xs cursor-pointer"
-            >
-              <BarChart3 className="h-3.5 w-3.5" />
-              <span>ডেমো বিশ্লেষণ</span>
-            </button>
-          )}
-          <Link to="/" className="xona-btn-secondary px-3.5 py-2 text-xs">
-            <ExternalLink className="h-3.5 w-3.5" />
-            <span>হোমপেজ দেখুন</span>
-          </Link>
-        </div>
-      </div>
+        <div className="relative flex flex-col lg:flex-row lg:items-center gap-6">
+          {/* Animated SVG Circular Readiness Ring */}
+          <div className="flex items-center gap-5 shrink-0">
+            <div className="relative h-28 w-28 sm:h-32 sm:w-32 shrink-0">
+              <svg viewBox="0 0 120 120" className="h-full w-full -rotate-90">
+                <circle
+                  cx="60"
+                  cy="60"
+                  r={ringRadius}
+                  fill="none"
+                  stroke="rgba(250,246,240,0.14)"
+                  strokeWidth="10"
+                />
+                <circle
+                  cx="60"
+                  cy="60"
+                  r={ringRadius}
+                  fill="none"
+                  stroke={
+                    !checklistReady
+                      ? 'rgba(250,246,240,0.35)'
+                      : allReady
+                        ? '#2FBF71'
+                        : '#E9A426'
+                  }
+                  strokeWidth="10"
+                  strokeLinecap="round"
+                  strokeDasharray={ringCircumference}
+                  strokeDashoffset={checklistReady ? ringOffset : ringCircumference * 0.72}
+                  className="transition-all duration-700 ease-out"
+                />
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                {checklistReady ? (
+                  <>
+                    <span className="font-serif-bn text-2xl sm:text-3xl font-bold leading-none xona-digits">
+                      {formatBnNumber(readinessPct)}%
+                    </span>
+                    <span className="mt-1 text-[11px] font-semibold text-[#FAF6F0]/75 xona-digits">
+                      {formatBnNumber(readinessChecks.done)}/{formatBnNumber(readinessChecks.total)} প্রস্তুত
+                    </span>
+                  </>
+                ) : (
+                  <Loader2 className="h-6 w-6 animate-spin text-[#FAF6F0]/80" />
+                )}
+              </div>
+            </div>
 
-      {/* Contact Completeness Checklist (Top Strip) */}
-      <div className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/80 dark:bg-[#0A2E27]/65 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
-          <span className="font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            যোগাযোগ সম্পূর্ণতা:
-          </span>
-          {contactChecks.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onSelectSubtab?.('contact')}
-              className="inline-flex items-center gap-1.5 cursor-pointer hover:underline"
-            >
-              {item.filled ? (
-                <CheckCircle2 className="h-3.5 w-3.5 text-[#2FBF71] shrink-0" />
-              ) : (
-                <AlertTriangle className="h-3.5 w-3.5 text-[#E9A426] shrink-0" />
-              )}
-              <span className="text-[#355952] dark:text-[#B9CFC9]">{item.label}</span>
-              {!item.filled && (
-                <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
-                  খালি
+            <div className="space-y-2 lg:hidden">
+              <p className="inline-flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-[#F6C86E]">
+                <Rocket className="h-3.5 w-3.5" />
+                <span>{siteName}</span>
+              </p>
+              <h2 className="font-serif-bn text-xl font-bold leading-snug">
+                {!checklistReady
+                  ? 'প্রস্তুতি যাচাই হচ্ছে...'
+                  : draft.maintenanceMode
+                    ? 'রক্ষণাবেক্ষণ মোড চালু'
+                    : allReady
+                      ? 'লঞ্চের জন্য প্রস্তুত'
+                      : `আরও ${formatBnNumber(readinessChecks.total - readinessChecks.done)}টি ধাপ বাকি`}
+              </h2>
+            </div>
+          </div>
+
+          {/* Status Copy + Chips + Actions */}
+          <div className="flex-1 min-w-0 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="space-y-1.5">
+                <p className="hidden lg:inline-flex items-center gap-1.5 text-xs font-bold text-[#F6C86E]">
+                  <Rocket className="h-3.5 w-3.5" />
+                  <span>{siteName} · লঞ্চ কন্ট্রোল</span>
+                </p>
+                <h2 className="hidden lg:block font-serif-bn text-2xl font-bold leading-snug">
+                  {!checklistReady
+                    ? 'প্রস্তুতি যাচাই হচ্ছে...'
+                    : draft.maintenanceMode
+                      ? 'রক্ষণাবেক্ষণ মোড চালু আছে'
+                      : allReady
+                        ? 'প্ল্যাটফর্ম লঞ্চের জন্য প্রস্তুত'
+                        : `আরও ${formatBnNumber(readinessChecks.total - readinessChecks.done)}টি ধাপ বাকি`}
+                </h2>
+                <p className="text-xs text-[#FAF6F0]/75">
+                  এক নজরে ডেমো, যোগাযোগ, ঘোষণা ও আইনি নীতিমালা নিয়ন্ত্রণ করুন।
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {onNavigateTab && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab('demo')}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#FAF6F0]/22 bg-[#FAF6F0]/10 hover:bg-[#FAF6F0]/18 px-3.5 py-2 text-xs font-semibold text-[#FAF6F0] transition-colors cursor-pointer"
+                  >
+                    <BarChart3 className="h-3.5 w-3.5" />
+                    <span>ডেমো বিশ্লেষণ</span>
+                  </button>
+                )}
+                <Link
+                  to="/"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#E9A426] hover:brightness-105 px-3.5 py-2 text-xs font-bold text-[#06231E] transition-all"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>হোমপেজ দেখুন</span>
+                </Link>
+              </div>
+            </div>
+
+            {/* Compact Live Status Chips */}
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 border ${
+                  demoAvailability.available
+                    ? 'border-[#2FBF71]/45 bg-[#2FBF71]/18 text-[#B5F7D1]'
+                    : 'border-[#E9A426]/45 bg-[#E9A426]/18 text-[#FDE0A6]'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    demoAvailability.available ? 'bg-[#2FBF71]' : 'bg-[#E9A426]'
+                  }`}
+                />
+                পাবলিক ডেমো: {demoStatusMeta.labelBn}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 border xona-digits ${
+                  missingContactCount === 0
+                    ? 'border-[#2FBF71]/40 bg-[#2FBF71]/15 text-[#B5F7D1]'
+                    : 'border-[#E9A426]/45 bg-[#E9A426]/18 text-[#FDE0A6]'
+                }`}
+              >
+                যোগাযোগ:{' '}
+                {missingContactCount === 0
+                  ? 'সম্পূর্ণ'
+                  : `${formatBnNumber(missingContactCount)}টি বাকি`}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 border xona-digits ${
+                  policiesFilledCount === 3
+                    ? 'border-[#2FBF71]/40 bg-[#2FBF71]/15 text-[#B5F7D1]'
+                    : 'border-[#E9A426]/45 bg-[#E9A426]/18 text-[#FDE0A6]'
+                }`}
+              >
+                নীতিমালা: {formatBnNumber(policiesFilledCount)}/৩
+              </span>
+              {draft.announcementActive && (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#FAF6F0]/25 bg-[#FAF6F0]/12 px-2.5 py-1 text-[#FAF6F0]">
+                  ঘোষণা চালু
                 </span>
               )}
-            </button>
-          ))}
+            </div>
+          </div>
         </div>
 
+        {/* Integrated 6-Item Interactive Checklist Grid */}
+        <div className="relative mt-5 pt-4 border-t border-[#FAF6F0]/12 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          {!checklistReady
+            ? Array.from({ length: 6 }).map((_, idx) => (
+                <div
+                  key={`checklist-skeleton-${idx}`}
+                  className="rounded-2xl border border-[#FAF6F0]/12 bg-[#FAF6F0]/6 px-3.5 py-3 animate-pulse space-y-2"
+                >
+                  <div className="h-3 w-3/4 rounded bg-[#FAF6F0]/18" />
+                  <div className="h-2.5 w-1/2 rounded bg-[#FAF6F0]/10" />
+                </div>
+              ))
+            : readinessChecks.items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onNavigateTab?.(item.actionTab, item.actionSubtab)}
+                  className={`group text-left rounded-2xl border px-3.5 py-2.5 flex items-start gap-2.5 transition-colors cursor-pointer ${
+                    item.ok
+                      ? 'border-[#2FBF71]/35 bg-[#2FBF71]/12 hover:bg-[#2FBF71]/18'
+                      : 'border-[#E9A426]/40 bg-[#E9A426]/12 hover:bg-[#E9A426]/20'
+                  }`}
+                >
+                  {item.ok ? (
+                    <CheckCircle2
+                      className="h-4 w-4 text-[#7CE8AB] shrink-0 mt-0.5"
+                      strokeWidth={2}
+                    />
+                  ) : (
+                    <AlertTriangle
+                      className="h-4 w-4 text-[#F6C86E] shrink-0 mt-0.5"
+                      strokeWidth={2}
+                    />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold text-[#FAF6F0] leading-snug">
+                      {item.label}
+                    </p>
+                    <p className="text-[11px] text-[#FAF6F0]/70 truncate mt-0.5">
+                      {item.hint}
+                    </p>
+                  </div>
+                  <ChevronRight className="h-3.5 w-3.5 text-[#FAF6F0]/45 group-hover:text-[#FAF6F0]/85 group-hover:translate-x-0.5 transition-all shrink-0 mt-1" />
+                </button>
+              ))}
+        </div>
+      </section>
+
+      {/* GROUPED NAVIGATION CARDS: ডেমো / যোগাযোগ / SEO ও ঘোষণা / আইনি নীতিমালা */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        {/* Card 1: ডেমো */}
+        <button
+          type="button"
+          onClick={() => onSelectSubtab?.('demo')}
+          className={`text-left rounded-2xl border p-4 transition-all cursor-pointer space-y-2.5 ${
+            activeSubTab === 'demo'
+              ? 'border-[#0E6B5C] bg-[#0E6B5C]/[0.08] shadow-sm dark:border-[#E9A426] dark:bg-[#E9A426]/[0.1]'
+              : 'border-[#0E6B5C]/15 bg-[#FAF6F0]/75 hover:border-[#0E6B5C]/40 dark:border-[#FAF6F0]/12 dark:bg-[#0A2E27]/55 dark:hover:border-[#FAF6F0]/30'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#E9A426]/15 dark:text-[#E9A426]">
+              <Sparkles className="h-4.5 w-4.5" strokeWidth={1.9} />
+            </span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                demoAvailability.available
+                  ? 'bg-[#2FBF71]/16 text-[#177442] dark:text-[#7CE8AB]'
+                  : 'bg-[#E9A426]/18 text-[#8F5F09] dark:text-[#F6C86E]'
+              }`}
+            >
+              {demoStatusMeta.labelBn}
+            </span>
+          </div>
+          <div>
+            <p className="font-serif-bn text-base font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              ডেমো
+            </p>
+            <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+              বাজেট ব্যবহার {formatBnNumber(budgetPercent)}% · সীমা {formatBnNumber(draft.demoCapMinutes)} মিনিট
+            </p>
+          </div>
+        </button>
+
+        {/* Card 2: যোগাযোগ */}
         <button
           type="button"
           onClick={() => onSelectSubtab?.('contact')}
-          className={`text-xs font-bold cursor-pointer ${
-            missingContactCount > 0
-              ? 'text-[#8F5F09] dark:text-[#E9A426] hover:underline'
-              : 'text-[#177442] dark:text-[#7CE8AB]'
+          className={`text-left rounded-2xl border p-4 transition-all cursor-pointer space-y-2.5 ${
+            activeSubTab === 'contact'
+              ? 'border-[#0E6B5C] bg-[#0E6B5C]/[0.08] shadow-sm dark:border-[#E9A426] dark:bg-[#E9A426]/[0.1]'
+              : 'border-[#0E6B5C]/15 bg-[#FAF6F0]/75 hover:border-[#0E6B5C]/40 dark:border-[#FAF6F0]/12 dark:bg-[#0A2E27]/55 dark:hover:border-[#FAF6F0]/30'
           }`}
         >
-          {missingContactCount > 0
-            ? `${formatBnNumber(missingContactCount)}টি তথ্য বাকি — পূরণ করুন →`
-            : 'সব যোগাযোগ তথ্য পূর্ণ'}
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#E9A426]/15 dark:text-[#E9A426]">
+              <PhoneCall className="h-4.5 w-4.5" strokeWidth={1.9} />
+            </span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-bold xona-digits ${
+                missingContactCount === 0
+                  ? 'bg-[#2FBF71]/16 text-[#177442] dark:text-[#7CE8AB]'
+                  : 'bg-[#E9A426]/18 text-[#8F5F09] dark:text-[#F6C86E]'
+              }`}
+            >
+              {missingContactCount === 0
+                ? 'সম্পূর্ণ'
+                : `${formatBnNumber(missingContactCount)}টি বাকি`}
+            </span>
+          </div>
+          <div>
+            <p className="font-serif-bn text-base font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              যোগাযোগ
+            </p>
+            <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] truncate">
+              {missingContactCount === 0
+                ? 'ফোন, ইমেইল ও হোয়াটসঅ্যাপ পূর্ণ'
+                : `খালি: ${contactChecks
+                    .filter((c) => !c.filled)
+                    .map((c) => c.label)
+                    .join(', ')}`}
+            </p>
+          </div>
         </button>
-      </div>
 
-      {/* 5 Route-Synced Sub-tabs: ডেমো / ঘোষণা / FAQ / যোগাযোগ / নীতিমালা */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 pb-3">
-        {(
-          [
-            { id: 'demo', label: `ডেমো (${demoStatusMeta.labelBn})` },
-            {
-              id: 'announcement',
-              label:
-                draft.announcementActive || draft.maintenanceMode ? 'ঘোষণা (সক্রিয়)' : 'ঘোষণা',
-            },
-            { id: 'faq', label: `FAQ (${formatBnNumber(draft.faqs.length)})` },
-            {
-              id: 'contact',
-              label: missingContactCount > 0 ? `যোগাযোগ (${formatBnNumber(missingContactCount)} বাকি)` : 'যোগাযোগ',
-            },
-            { id: 'policies', label: 'নীতিমালা' },
-          ] as { id: LaunchSubTab; label: string }[]
-        ).map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            onClick={() => onSelectSubtab?.(tab.id)}
-            className={`rounded-xl px-4 py-2 text-xs font-bold border transition-colors cursor-pointer xona-digits ${
-              activeSubTab === tab.id
-                ? 'border-[#0E6B5C] bg-[#0E6B5C] text-[#FAF6F0] dark:border-[#E9A426] dark:bg-[#E9A426] dark:text-[#06231E]'
-                : 'border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9] hover:border-[#0E6B5C]/45'
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
+        {/* Card 3: SEO ও ঘোষণা (covers announcement + faq) */}
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => onSelectSubtab?.(isSeoGroupActive ? activeSubTab : 'announcement')}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onSelectSubtab?.(isSeoGroupActive ? activeSubTab : 'announcement');
+            }
+          }}
+          className={`text-left rounded-2xl border p-4 transition-all cursor-pointer space-y-2.5 ${
+            isSeoGroupActive
+              ? 'border-[#0E6B5C] bg-[#0E6B5C]/[0.08] shadow-sm dark:border-[#E9A426] dark:bg-[#E9A426]/[0.1]'
+              : 'border-[#0E6B5C]/15 bg-[#FAF6F0]/75 hover:border-[#0E6B5C]/40 dark:border-[#FAF6F0]/12 dark:bg-[#0A2E27]/55 dark:hover:border-[#FAF6F0]/30'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#E9A426]/15 dark:text-[#E9A426]">
+              <Megaphone className="h-4.5 w-4.5" strokeWidth={1.9} />
+            </span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-bold xona-digits ${
+                draft.maintenanceMode
+                  ? 'bg-[#E4572E]/16 text-[#B53714] dark:text-[#FFB09A]'
+                  : draft.announcementActive
+                    ? 'bg-[#2FBF71]/16 text-[#177442] dark:text-[#7CE8AB]'
+                    : 'bg-[#0E6B5C]/12 text-[#355952] dark:bg-[#FAF6F0]/12 dark:text-[#B9CFC9]'
+              }`}
+            >
+              {draft.maintenanceMode
+                ? 'রক্ষণাবেক্ষণ'
+                : draft.announcementActive
+                  ? 'ব্যানার চালু'
+                  : `FAQ ${formatBnNumber(draft.faqs.length)}`}
+            </span>
+          </div>
+          <div>
+            <p className="font-serif-bn text-base font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              SEO ও ঘোষণা
+            </p>
+            <div className="mt-1 flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectSubtab?.('announcement');
+                }}
+                className={`rounded-md px-2 py-0.5 text-[10px] font-bold transition-colors cursor-pointer ${
+                  activeSubTab === 'announcement'
+                    ? 'bg-[#0E6B5C] text-[#FAF6F0] dark:bg-[#E9A426] dark:text-[#06231E]'
+                    : 'bg-[#0E6B5C]/10 text-[#355952] hover:bg-[#0E6B5C]/20 dark:bg-[#FAF6F0]/10 dark:text-[#B9CFC9]'
+                }`}
+              >
+                ঘোষণা
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectSubtab?.('faq');
+                }}
+                className={`rounded-md px-2 py-0.5 text-[10px] font-bold transition-colors cursor-pointer xona-digits ${
+                  activeSubTab === 'faq'
+                    ? 'bg-[#0E6B5C] text-[#FAF6F0] dark:bg-[#E9A426] dark:text-[#06231E]'
+                    : 'bg-[#0E6B5C]/10 text-[#355952] hover:bg-[#0E6B5C]/20 dark:bg-[#FAF6F0]/10 dark:text-[#B9CFC9]'
+                }`}
+              >
+                FAQ ({formatBnNumber(draft.faqs.length)})
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Card 4: আইনি নীতিমালা */}
+        <button
+          type="button"
+          onClick={() => onSelectSubtab?.('policies')}
+          className={`text-left rounded-2xl border p-4 transition-all cursor-pointer space-y-2.5 ${
+            activeSubTab === 'policies'
+              ? 'border-[#0E6B5C] bg-[#0E6B5C]/[0.08] shadow-sm dark:border-[#E9A426] dark:bg-[#E9A426]/[0.1]'
+              : 'border-[#0E6B5C]/15 bg-[#FAF6F0]/75 hover:border-[#0E6B5C]/40 dark:border-[#FAF6F0]/12 dark:bg-[#0A2E27]/55 dark:hover:border-[#FAF6F0]/30'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#E9A426]/15 dark:text-[#E9A426]">
+              <FileText className="h-4.5 w-4.5" strokeWidth={1.9} />
+            </span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-bold xona-digits ${
+                policiesFilledCount === 3
+                  ? 'bg-[#2FBF71]/16 text-[#177442] dark:text-[#7CE8AB]'
+                  : 'bg-[#E9A426]/18 text-[#8F5F09] dark:text-[#F6C86E]'
+              }`}
+            >
+              {formatBnNumber(policiesFilledCount)}/৩ পূর্ণ
+            </span>
+          </div>
+          <div>
+            <p className="font-serif-bn text-base font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              আইনি নীতিমালা
+            </p>
+            <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+              গোপনীয়তা · শর্তাবলী · রিফান্ড
+            </p>
+          </div>
+        </button>
       </div>
 
       {/* PUBLIC LIVE DEMO ONE-CLICK CONTROL STUDIO (Sub-tab: demo) */}
@@ -1049,103 +1361,25 @@ export function AdminLaunchControlsView({
             </div>
           </div>
 
-          <div className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/75 dark:bg-[#06231E]/70 p-3.5 flex flex-col justify-between">
-            <p className="text-[11px] font-semibold text-[#355952] dark:text-[#B9CFC9]">
-              লঞ্চ প্রস্তুতি চেকলিস্ট
-            </p>
-            <div className="flex items-center justify-between gap-2 mt-1">
-              <span className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
-                {checklistReady
-                  ? `${formatBnNumber(readinessChecks.done)}/${formatBnNumber(readinessChecks.total)} সম্পন্ন`
-                  : 'যাচাই হচ্ছে...'}
+          <div className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/75 dark:bg-[#06231E]/70 p-3.5 flex flex-col justify-between gap-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-semibold text-[#355952] dark:text-[#B9CFC9]">
+                প্রতি কল সীমা
               </span>
-              <button
-                type="button"
-                onClick={() => setChecklistOpen((v) => !v)}
-                className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                  demoAvailability.available
+                    ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
+                    : 'bg-[#E9A426]/18 text-[#8F5F09] dark:text-[#F6C86E]'
+                }`}
               >
-                {checklistOpen ? 'লুকান' : 'দেখুন'}
-              </button>
+                {demoAvailability.statusLabelBn}
+              </span>
             </div>
+            <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+              সর্বোচ্চ {formatBnNumber(draft.demoCapMinutes)} মিনিট · {formatBnNumber(draft.demoMaxCallsPerVisitorPerDay)} কল/দিন
+            </p>
           </div>
-        </div>
-      </section>
-      )}
-
-      {/* SINGLE CANONICAL PLATFORM LAUNCH READINESS CHECKLIST (collapsible inside demo tab) */}
-      {activeSubTab === 'demo' && checklistOpen && (
-      <section className="xona-glass p-5 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <Rocket className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={1.8} />
-            <div>
-              <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                প্ল্যাটফর্ম লঞ্চ চেকলিস্ট (একক উৎস)
-              </h2>
-              <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-                {checklistReady
-                  ? `প্রস্তুতি: ${formatBnNumber(readinessChecks.done)}/${formatBnNumber(readinessChecks.total)} সম্পন্ন`
-                  : 'লঞ্চ চেকলিস্ট যাচাই হচ্ছে...'}
-              </p>
-            </div>
-          </div>
-          {checklistReady ? (
-            <span
-              className={`text-xs font-semibold ${
-                readinessChecks.done === readinessChecks.total
-                  ? 'text-[#2FBF71]'
-                  : 'text-[#E9A426]'
-              }`}
-            >
-              {readinessChecks.done === readinessChecks.total
-                ? 'সম্পূর্ণ প্রস্তুত'
-                : 'কয়েকটি ধাপ বাকি'}
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              <span>যাচাই হচ্ছে</span>
-            </span>
-          )}
-        </div>
-
-        <div className="mt-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          {!checklistReady
-            ? Array.from({ length: 6 }).map((_, idx) => (
-                <div
-                  key={`checklist-skeleton-${idx}`}
-                  className="rounded-2xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#0E6B5C]/5 dark:bg-[#FAF6F0]/5 px-3.5 py-3.5 animate-pulse space-y-2"
-                >
-                  <div className="h-3.5 w-3/4 rounded bg-[#0E6B5C]/15 dark:bg-[#FAF6F0]/12" />
-                  <div className="h-2.5 w-1/2 rounded bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8" />
-                </div>
-              ))
-            : readinessChecks.items.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onNavigateTab?.(item.actionTab, item.actionSubtab)}
-                  className={`text-left rounded-2xl border px-3.5 py-3 flex items-start gap-2.5 transition-colors cursor-pointer ${
-                    item.ok
-                      ? 'border-[#2FBF71]/30 bg-[#2FBF71]/8'
-                      : 'border-[#E9A426]/35 bg-[#E9A426]/8 hover:border-[#E9A426]'
-                  }`}
-                >
-                  {item.ok ? (
-                    <CheckCircle2 className="h-4 w-4 text-[#2FBF71] shrink-0 mt-0.5" strokeWidth={2} />
-                  ) : (
-                    <AlertTriangle className="h-4 w-4 text-[#E9A426] shrink-0 mt-0.5" strokeWidth={2} />
-                  )}
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                      {item.label}
-                    </p>
-                    <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] truncate mt-0.5">
-                      {item.hint}
-                    </p>
-                  </div>
-                </button>
-              ))}
         </div>
       </section>
       )}
@@ -1203,42 +1437,85 @@ export function AdminLaunchControlsView({
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
-                হিরো শিরোনাম
-              </label>
+              <div className="flex items-center gap-2 mb-1.5">
+                <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
+                  হিরো শিরোনাম
+                </label>
+                {!draft.heroTitle.trim() && (
+                  <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                    খালি
+                  </span>
+                )}
+              </div>
               <input
                 type="text"
                 maxLength={200}
                 value={draft.heroTitle}
                 onChange={(e) => setDraft((prev) => ({ ...prev, heroTitle: e.target.value }))}
-                className="xona-input text-sm"
+                placeholder="যেমন: আপনার দোকানের প্রতিটি কল ধরবে Xona"
+                className="xona-input text-sm placeholder:italic placeholder:opacity-60"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
-                লাইভ ডেমো বাটনের লেখা (ডেমো চালু থাকলে)
-              </label>
+              <div className="flex items-center gap-2 mb-1.5">
+                <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
+                  লাইভ ডেমো বাটনের লেখা (ডেমো চালু থাকলে)
+                </label>
+                {!draft.heroCtaLabel.trim() && (
+                  <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                    খালি
+                  </span>
+                )}
+              </div>
               <input
                 type="text"
                 maxLength={100}
                 value={draft.heroCtaLabel}
                 onChange={(e) => setDraft((prev) => ({ ...prev, heroCtaLabel: e.target.value }))}
-                className="xona-input text-sm"
+                placeholder="যেমন: এখনই লাইভ কথা বলুন"
+                className="xona-input text-sm placeholder:italic placeholder:opacity-60"
               />
             </div>
 
             <div className="lg:col-span-2">
-              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
-                হিরো সাব-টাইটেল
-              </label>
+              <div className="flex items-center gap-2 mb-1.5">
+                <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
+                  হিরো সাব-টাইটেল
+                </label>
+                {!draft.heroSubtitle.trim() && (
+                  <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                    খালি
+                  </span>
+                )}
+              </div>
               <textarea
                 rows={2}
                 maxLength={600}
                 value={draft.heroSubtitle}
                 onChange={(e) => setDraft((prev) => ({ ...prev, heroSubtitle: e.target.value }))}
-                className="xona-input text-sm"
+                placeholder="যেমন: ২৪ ঘণ্টা বাংলায় কাস্টমারের প্রশ্নের উত্তর, অর্ডার নেওয়া এবং স্টাফ হ্যান্ডঅফ।"
+                className="xona-input text-sm placeholder:italic placeholder:opacity-60"
               />
+            </div>
+
+            {/* Live Search / SEO Snippet Preview */}
+            <div className="lg:col-span-2 rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-white/80 dark:bg-[#06231E]/65 p-4 space-y-1">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+                <Search className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
+                <span>সার্চ ও শেয়ার প্রিভিউ</span>
+              </div>
+              <div className="pt-1 flex items-center gap-1.5 text-[11px] text-[#355952] dark:text-[#B9CFC9]">
+                <Globe className="h-3 w-3 shrink-0" />
+                <span className="font-mono truncate">{seoPreviewOrigin}</span>
+              </div>
+              <p className="text-sm font-bold text-[#1A5D9F] dark:text-[#7CC0FF] leading-snug line-clamp-1">
+                {draft.heroTitle.trim() || `${siteName} — বাংলা AI ভয়েস অ্যাসিস্ট্যান্ট`}
+              </p>
+              <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed line-clamp-2">
+                {draft.heroSubtitle.trim() ||
+                  'হিরো সাব-টাইটেল লিখলে এখানে সার্চ ফলাফলের বিবরণ হিসেবে দেখা যাবে।'}
+              </p>
             </div>
 
             <div className="lg:col-span-2 rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -1407,15 +1684,22 @@ export function AdminLaunchControlsView({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1.5">
-                অনুমোদিত ডেমো অরিজিন (প্রতি লাইনে ১টি HTTPS URL)
-              </label>
+              <div className="flex items-center gap-2 mb-1.5">
+                <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
+                  অনুমোদিত ডেমো অরিজিন (প্রতি লাইনে ১টি HTTPS URL)
+                </label>
+                {!originsText.trim() && (
+                  <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                    খালি
+                  </span>
+                )}
+              </div>
               <textarea
                 rows={2}
                 value={originsText}
                 onChange={(e) => setOriginsText(e.target.value)}
-                placeholder="https://xonacall.web.app"
-                className="xona-input text-xs font-mono"
+                placeholder="যেমন: https://xonacall.web.app"
+                className="xona-input text-xs font-mono placeholder:italic placeholder:opacity-60"
               />
             </div>
           </div>
@@ -1440,6 +1724,22 @@ export function AdminLaunchControlsView({
             <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
               ঘোষণা ব্যানার ও রক্ষণাবেক্ষণ মোড
             </h2>
+          </div>
+          <div className="inline-flex rounded-full border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/15 p-1">
+            <button
+              type="button"
+              onClick={() => onSelectSubtab?.('announcement')}
+              className="rounded-full bg-[#0E6B5C] dark:bg-[#E9A426] px-3 py-1 text-xs font-semibold text-[#FAF6F0] dark:text-[#06231E] cursor-pointer"
+            >
+              ঘোষণা ও ব্যানার
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelectSubtab?.('faq')}
+              className="rounded-full px-3 py-1 text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] cursor-pointer xona-digits"
+            >
+              FAQ ({formatBnNumber(draft.faqs.length)})
+            </button>
           </div>
         </div>
 
@@ -1577,14 +1877,32 @@ export function AdminLaunchControlsView({
               সাধারণ জিজ্ঞাসা — FAQ ({formatBnNumber(draft.faqs.length)}টি)
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={handleAddFaq}
-            className="xona-btn-secondary px-3.5 py-2 text-xs cursor-pointer"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>নতুন প্রশ্ন</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-full border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/15 p-1">
+              <button
+                type="button"
+                onClick={() => onSelectSubtab?.('announcement')}
+                className="rounded-full px-3 py-1 text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] cursor-pointer"
+              >
+                ঘোষণা ও ব্যানার
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectSubtab?.('faq')}
+                className="rounded-full bg-[#0E6B5C] dark:bg-[#E9A426] px-3 py-1 text-xs font-semibold text-[#FAF6F0] dark:text-[#06231E] cursor-pointer xona-digits"
+              >
+                FAQ ({formatBnNumber(draft.faqs.length)})
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={handleAddFaq}
+              className="xona-btn-secondary px-3.5 py-2 text-xs cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>নতুন প্রশ্ন</span>
+            </button>
+          </div>
         </div>
 
         {renderSectionFeedback('faqs')}

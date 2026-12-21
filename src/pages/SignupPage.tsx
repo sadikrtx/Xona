@@ -11,12 +11,14 @@ import {
   Wrench,
 } from 'lucide-react';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { GoogleAuthButton } from '../components/auth/GoogleAuthButton';
 import { AuthSplitShell } from '../components/AuthSplitShell';
 import { CompleteMerchantProfileForm } from '../components/CompleteMerchantProfileForm';
 import { DEMO_LAST_SESSION_STORAGE_KEY } from '../components/DemoCallModal';
 import { TotpChallengeScreen } from '../components/TotpChallengeScreen';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
+import { extractPendingGoogleLink } from '../lib/authLinking';
 import { extractReturnTo } from '../lib/authRouting';
 import { formatBnNumber } from '../lib/billingUtils';
 import { db, translateAuthError } from '../lib/firebase';
@@ -28,6 +30,7 @@ export function SignupPage() {
   const {
     signUp,
     signIn,
+    signInWithGoogle,
     completeMerchantProfile,
     user,
     userLink,
@@ -49,6 +52,7 @@ export function SignupPage() {
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [signingInExisting, setSigningInExisting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [existingEmailConflict, setExistingEmailConflict] = useState(false);
@@ -225,6 +229,34 @@ export function SignupPage() {
     }
   };
 
+  const handleGoogleSignUp = async () => {
+    setErrorMessage(null);
+    setExistingEmailConflict(false);
+    setRetryableError(false);
+    setGoogleSubmitting(true);
+    try {
+      const res = await signInWithGoogle();
+      if (!res.totpRequired && !res.needsProfileSetup) {
+        await markDemoAttribution();
+        navigate(returnTo, { replace: true });
+      }
+      // If needsProfileSetup is true, SignupPage renders CompleteMerchantProfileForm automatically
+    } catch (err) {
+      const pending = extractPendingGoogleLink(err);
+      if (pending) {
+        setEmail(pending.email);
+        setExistingEmailConflict(true);
+        setErrorMessage(
+          `${pending.email} ইমেইলে আগেই অ্যাকাউন্ট খোলা আছে। লগইন পেজ থেকে পাসওয়ার্ড দিয়ে প্রবেশ করলে Google একই অ্যাকাউন্টে যুক্ত হবে।`,
+        );
+      } else {
+        setErrorMessage(translateAuthError(err));
+      }
+    } finally {
+      setGoogleSubmitting(false);
+    }
+  };
+
   if (authReady && !totpConfigLoading && user && totpRequired) {
     return (
       <TotpChallengeScreen
@@ -366,7 +398,20 @@ export function SignupPage() {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
+        <div className="mt-5 space-y-4">
+          <GoogleAuthButton
+            onClick={() => void handleGoogleSignUp()}
+            loading={googleSubmitting}
+            disabled={submitting || signingInExisting}
+          />
+          <div className="flex items-center gap-3 text-xs text-[#4C7169] dark:text-[#B9CFC9]/75">
+            <div className="h-px flex-1 bg-[#0E6B5C]/14 dark:bg-[#FAF6F0]/12" />
+            <span>অথবা ইমেইল দিয়ে</span>
+            <div className="h-px flex-1 bg-[#0E6B5C]/14 dark:bg-[#FAF6F0]/12" />
+          </div>
+        </div>
+
+        <form onSubmit={handleSubmit} className="mt-4 space-y-4" noValidate>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label

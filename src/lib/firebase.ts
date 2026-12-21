@@ -178,7 +178,31 @@ export function translateAuthError(error: unknown): string {
     case 'auth/network-request-failed':
       return 'ইন্টারনেট সংযোগ বিচ্ছিন্ন। সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।';
     case 'auth/operation-not-allowed':
-      return 'ইমেইল ও পাসওয়ার্ড লগইন এই মুহূর্তে সক্রিয় নেই। অনুগ্রহ করে সাপোর্টে যোগাযোগ করুন।';
+      return 'এই লগইন পদ্ধতিটি (ইমেইল/পাসওয়ার্ড অথবা Google) এই মুহূর্তে Firebase-এ সক্রিয় নেই। অনুগ্রহ করে সাপোর্টে যোগাযোগ করুন।';
+    case 'auth/account-exists-with-different-credential':
+      return 'এই ইমেইল দিয়ে আগেই পাসওয়ার্ড অ্যাকাউন্ট খোলা আছে। একবার পাসওয়ার্ড দিয়ে লগইন করলে Google স্বয়ংক্রিয়ভাবে একই অ্যাকাউন্টে যুক্ত হবে।';
+    case 'auth/credential-already-in-use':
+      return 'এই Google বা ইমেইল অ্যাকাউন্টটি ইতোমধ্যে অন্য একটি অ্যাকাউন্টের সাথে যুক্ত আছে।';
+    case 'auth/provider-already-linked':
+      return 'এই লগইন পদ্ধতিটি ইতোমধ্যে আপনার অ্যাকাউন্টে যুক্ত আছে।';
+    case 'auth/no-such-provider':
+      return 'এই লগইন পদ্ধতিটি আপনার অ্যাকাউন্টে যুক্ত নেই।';
+    case 'auth/popup-closed-by-user':
+      return 'Google লগইন উইন্ডোটি বন্ধ করা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।';
+    case 'auth/cancelled-popup-request':
+      return 'আগের Google লগইন অনুরোধটি বাতিল করা হয়েছে। আবার চেষ্টা করুন।';
+    case 'auth/popup-blocked':
+      return 'ব্রাউজার Google পপআপ ব্লক করেছে। পপআপ অনুমতি দিয়ে আবার চেষ্টা করুন।';
+    case 'auth/unauthorized-domain':
+      return 'এই ডোমেইনটি Firebase Authorized Domains তালিকায় অনুমোদিত নয়।';
+    case 'auth/web-storage-unsupported':
+      return 'আপনার ব্রাউজারে Google লগইন সাপোর্ট করছে না। অন্য ব্রাউজারে চেষ্টা করুন।';
+    case 'auth/account-mismatch-email':
+      return 'একই ইমেইলের Google অ্যাকাউন্ট নির্বাচন করুন যাতে ডুপ্লিকেট অ্যাকাউন্ট তৈরি না হয়।';
+    case 'auth/password-required-before-unlink':
+      return 'Google সংযোগ বিচ্ছিন্ন করার আগে অবশ্যই পাসওয়ার্ড সেট করুন।';
+    case 'auth/last-provider-unlink':
+      return 'অ্যাকাউন্টে প্রবেশের জন্য অন্তত একটি লগইন পদ্ধতি চালু থাকতে হবে।';
     default:
       if (message.includes('no_merchant_profile')) {
         return 'এই অ্যাকাউন্টে এখনো ব্যবসার প্রোফাইল সম্পূর্ণ করা হয়নি। নিচের ফর্ম থেকে প্রোফাইল সম্পূর্ণ করুন।';

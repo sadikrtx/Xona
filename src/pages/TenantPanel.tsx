@@ -58,6 +58,7 @@ import { TenantDashboardBento } from '../components/TenantDashboardBento';
 import { TenantSettingsView } from '../components/TenantSettingsView';
 import { WidgetSetupStudio } from '../components/widget/WidgetSetupStudio';
 import { ThemeToggle } from '../components/ThemeToggle';
+import { ActionMenuPopover } from '../components/ui/ActionMenuPopover';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
 import { DEMO_TENANT_ID } from '../lib/adminOpsUtils';
@@ -1139,64 +1140,52 @@ export function TenantPanel() {
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             {/* Live Staff Availability Header Toggle */}
             {staffProfile && staffProfile.active && (
-              <div className="relative">
-                <button
-                  type="button"
-                  disabled={Boolean(myActiveCall) || updatingAvail}
-                  onClick={() => setAvailMenuOpen((prev) => !prev)}
-                  aria-expanded={availMenuOpen}
-                  aria-label="উপস্থিতি পরিবর্তন করুন"
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/16 bg-[#FAF6F0]/80 dark:bg-[#0A2E27]/85 px-3 py-1.5 text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0] hover:border-[#E9A426] transition-colors cursor-pointer disabled:opacity-80"
-                >
-                  <span className={`h-2 w-2 rounded-full ${currentAvailMeta.dotClass}`} />
-                  <span>{currentAvailMeta.label}</span>
-                  {!myActiveCall && (
-                    <ChevronDown className="h-3.5 w-3.5 opacity-65" strokeWidth={2} />
-                  )}
-                </button>
-
-                <AnimatePresence>
-                  {availMenuOpen && !myActiveCall && (
-                    <>
-                      <div
-                        className="fixed inset-0 z-30"
-                        onClick={() => setAvailMenuOpen(false)}
-                      />
-                      <motion.div
-                        initial={{ opacity: 0, y: 6, scale: 0.96 }}
-                        animate={{ opacity: 1, y: 0, scale: 1 }}
-                        exit={{ opacity: 0, y: 4, scale: 0.96 }}
-                        transition={{ duration: 0.14 }}
-                        className="absolute right-0 mt-2 w-40 z-40 rounded-2xl border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 bg-[#FAF6F0] dark:bg-[#0A2E27] p-1.5 shadow-xl"
-                      >
-                        {AVAILABILITY_OPTIONS.map((opt) => {
-                          const selected = effectiveAvailability === opt.value;
-                          return (
-                            <button
-                              key={opt.value}
-                              type="button"
-                              onClick={() => void handleSetAvailability(opt.value)}
-                              className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                                selected
-                                  ? 'bg-[#E9A426]/16 text-[#06231E] dark:text-[#FAF6F0]'
-                                  : 'text-[#355952] dark:text-[#B9CFC9] hover:bg-[#0E6B5C]/[0.06] dark:hover:bg-[#FAF6F0]/[0.06]'
-                              }`}
-                            >
-                              <span className="inline-flex items-center gap-2">
-                                <span className={`h-2 w-2 rounded-full ${opt.dotClass}`} />
-                                <span>{opt.label}</span>
-                              </span>
-                              {selected && (
-                                <Check className="h-3.5 w-3.5 text-[#E9A426]" strokeWidth={2.4} />
-                              )}
-                            </button>
-                          );
-                        })}
-                      </motion.div>
-                    </>
-                  )}
-                </AnimatePresence>
-              </div>
+              <ActionMenuPopover
+                open={availMenuOpen && !myActiveCall}
+                onOpenChange={(next) => {
+                  if (!myActiveCall) setAvailMenuOpen(next);
+                }}
+                disabled={Boolean(myActiveCall) || updatingAvail}
+                triggerAriaLabel="উপস্থিতি পরিবর্তন করুন"
+                sheetTitle="উপস্থিতি নির্বাচন করুন"
+                widthPx={176}
+                menuClassName="border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14"
+                triggerClassName="inline-flex items-center gap-1.5 rounded-full border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/16 bg-[#FAF6F0]/80 dark:bg-[#0A2E27]/85 px-3 py-1.5 text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0] hover:border-[#E9A426] transition-colors cursor-pointer disabled:opacity-80"
+                trigger={
+                  <>
+                    <span className={`h-2 w-2 rounded-full ${currentAvailMeta.dotClass}`} />
+                    <span>{currentAvailMeta.label}</span>
+                    {!myActiveCall && (
+                      <ChevronDown className="h-3.5 w-3.5 opacity-65" strokeWidth={2} />
+                    )}
+                  </>
+                }
+              >
+                {AVAILABILITY_OPTIONS.map((opt) => {
+                  const selected = effectiveAvailability === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleSetAvailability(opt.value)}
+                      className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 sm:py-2 text-xs sm:text-xs font-semibold transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-[#E9A426]/16 text-[#06231E] dark:text-[#FAF6F0]'
+                          : 'text-[#355952] dark:text-[#B9CFC9] hover:bg-[#0E6B5C]/[0.06] dark:hover:bg-[#FAF6F0]/[0.06]'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <span className={`h-2 w-2 rounded-full ${opt.dotClass}`} />
+                        <span>{opt.label}</span>
+                      </span>
+                      {selected && (
+                        <Check className="h-3.5 w-3.5 text-[#E9A426]" strokeWidth={2.4} />
+                      )}
+                    </button>
+                  );
+                })}
+              </ActionMenuPopover>
             )}
 
             {!isStaff && tenant && (

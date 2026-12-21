@@ -42,6 +42,7 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
+import { LoginSecurityMethodsCard } from '../settings/LoginSecurityMethodsCard';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSiteSettings } from '../../contexts/SiteSettingsContext';
 import {
@@ -51,7 +52,7 @@ import {
 } from '../../lib/adminAuditUtils';
 import { logAdminAudit } from '../../lib/adminOpsUtils';
 import { formatBnNumber } from '../../lib/billingUtils';
-import { adminDb as db } from '../../lib/firebase';
+import { adminAuth, adminDb as db } from '../../lib/firebase';
 import {
   buildOtpAuthUri,
   computePlatformRestoreDiff,
@@ -87,7 +88,7 @@ type SettingsSubTabId = 'identity' | 'limits' | 'security' | 'backup';
 const SETTINGS_NAV_SECTIONS: { id: SettingsSubTabId; label: string }[] = [
   { id: 'identity', label: 'পরিচিতি' },
   { id: 'limits', label: 'ট্রায়াল ও সীমা' },
-  { id: 'security', label: 'নিরাপত্তা' },
+  { id: 'security', label: 'লগইন ও নিরাপত্তা' },
   { id: 'backup', label: 'ব্যাকআপ' },
 ];
 
@@ -110,6 +111,8 @@ export function AdminSettingsView({
     adminUser: user,
     adminTotpEnabled: totpEnabled,
     markAdminTotpVerifiedForSession: markTotpVerifiedForSession,
+    adminAuthVersion,
+    refreshAdminAuthUser,
   } = useAuth();
   const {
     siteName,
@@ -1488,9 +1491,17 @@ export function AdminSettingsView({
       </div>
       )}
 
-      {/* ==================== TAB 4: নিরাপত্তা ==================== */}
+      {/* ==================== TAB 4: লগইন ও নিরাপত্তা ==================== */}
       {activeNavId === 'security' && (
-      <section id="settings-security" className="scroll-mt-24 space-y-4">
+      <section id="settings-security" className="scroll-mt-24 space-y-5">
+        <LoginSecurityMethodsCard
+          user={user}
+          authInstance={adminAuth}
+          authVersion={adminAuthVersion}
+          onRefreshUser={refreshAdminAuthUser}
+          onSuccess={(msg) => showToast(msg)}
+          scope="admin"
+        />
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Card H: সুপার অ্যাডমিন 2FA */}

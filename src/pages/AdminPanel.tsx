@@ -70,6 +70,7 @@ import { AdminTenantReadOnlyView } from '../components/admin/AdminTenantReadOnly
 import { BrandWordmark } from '../components/BrandWordmark';
 import { CountUpNumber } from '../components/CountUpNumber';
 import { ThemeToggle } from '../components/ThemeToggle';
+import { ActionMenuPopover } from '../components/ui/ActionMenuPopover';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
 import { useAdminHealthProbes } from '../hooks/useAdminHealthProbes';
@@ -2444,74 +2445,74 @@ export function AdminPanel() {
                                       )}
                                     </td>
                                     <td
-                                      className="py-3.5 px-4 text-right relative"
+                                      className="py-3.5 px-4 text-right"
                                       onClick={(e) => e.stopPropagation()}
                                     >
-                                      <button
-                                        type="button"
-                                        aria-label="অন্যান্য অ্যাকশন"
-                                        onClick={() =>
-                                          setOpenRowDangerMenuId(menuOpen ? null : item.tenantId)
+                                      <ActionMenuPopover
+                                        open={menuOpen}
+                                        onOpenChange={(next) =>
+                                          setOpenRowDangerMenuId(next ? item.tenantId : null)
                                         }
-                                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 hover:border-[#E9A426] cursor-pointer"
+                                        trigger={<MoreVertical className="h-4 w-4" />}
+                                        triggerAriaLabel="অন্যান্য অ্যাকশন"
+                                        sheetTitle={item.businessName}
+                                        widthPx={188}
                                       >
-                                        <MoreVertical className="h-4 w-4" />
-                                      </button>
-                                      {menuOpen && (
-                                        <div className="absolute right-4 top-12 z-30 w-44 rounded-xl border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/16 bg-[#FAF6F0] dark:bg-[#0A2E27] shadow-xl p-1.5 text-left text-xs space-y-0.5">
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setOpenRowDangerMenuId(null);
-                                              selectTab('customers', item.tenantId);
-                                            }}
-                                            className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-[#0E6B5C]/10 cursor-pointer font-semibold"
-                                          >
-                                            <Eye className="h-3.5 w-3.5" />
-                                            <span>বিবরণ দেখুন</span>
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setOpenRowDangerMenuId(null);
-                                              setMinuteModalTenant(item);
-                                              setMinuteMode('');
-                                              setMinuteAmountInput('');
-                                              setMinuteReasonInput('');
-                                            }}
-                                            className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-[#0E6B5C]/10 cursor-pointer font-semibold text-[#0E6B5C] dark:text-[#E9A426]"
-                                          >
-                                            <Coins className="h-3.5 w-3.5" />
-                                            <span>মিনিট সমন্বয়</span>
-                                          </button>
-                                          <div className="my-1 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10" />
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setOpenRowDangerMenuId(null);
-                                              setStatusModalTenant(item);
-                                              setStatusReasonInput(item.statusReason || '');
-                                            }}
-                                            className={`w-full flex items-center gap-2 rounded-lg px-2.5 py-2 cursor-pointer font-semibold ${
-                                              isSuspended
-                                                ? 'text-[#2FBF71] hover:bg-[#2FBF71]/10'
-                                                : 'text-[#E4572E] hover:bg-[#E4572E]/10'
-                                            }`}
-                                          >
-                                            {isSuspended ? (
-                                              <>
-                                                <CheckCircle2 className="h-3.5 w-3.5" />
-                                                <span>পুনরায় সচল করুন</span>
-                                              </>
-                                            ) : (
-                                              <>
-                                                <Ban className="h-3.5 w-3.5" />
-                                                <span>ব্লক / স্থগিত করুন</span>
-                                              </>
-                                            )}
-                                          </button>
-                                        </div>
-                                      )}
+                                        <button
+                                          type="button"
+                                          role="menuitem"
+                                          onClick={() => {
+                                            setOpenRowDangerMenuId(null);
+                                            selectTab('customers', item.tenantId);
+                                          }}
+                                          className="w-full flex items-center gap-2 rounded-lg px-3 py-2.5 sm:px-2.5 sm:py-2 hover:bg-[#0E6B5C]/10 cursor-pointer font-semibold text-[#06231E] dark:text-[#FAF6F0]"
+                                        >
+                                          <Eye className="h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0" />
+                                          <span>বিবরণ দেখুন</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          role="menuitem"
+                                          onClick={() => {
+                                            setOpenRowDangerMenuId(null);
+                                            setMinuteModalTenant(item);
+                                            setMinuteMode('');
+                                            setMinuteAmountInput('');
+                                            setMinuteReasonInput('');
+                                          }}
+                                          className="w-full flex items-center gap-2 rounded-lg px-3 py-2.5 sm:px-2.5 sm:py-2 hover:bg-[#0E6B5C]/10 cursor-pointer font-semibold text-[#0E6B5C] dark:text-[#E9A426]"
+                                        >
+                                          <Coins className="h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0" />
+                                          <span>মিনিট সমন্বয়</span>
+                                        </button>
+                                        <div className="my-1 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10" />
+                                        <button
+                                          type="button"
+                                          role="menuitem"
+                                          onClick={() => {
+                                            setOpenRowDangerMenuId(null);
+                                            setStatusModalTenant(item);
+                                            setStatusReasonInput(item.statusReason || '');
+                                          }}
+                                          className={`w-full flex items-center gap-2 rounded-lg px-3 py-2.5 sm:px-2.5 sm:py-2 cursor-pointer font-semibold ${
+                                            isSuspended
+                                              ? 'text-[#2FBF71] hover:bg-[#2FBF71]/10'
+                                              : 'text-[#E4572E] hover:bg-[#E4572E]/10'
+                                          }`}
+                                        >
+                                          {isSuspended ? (
+                                            <>
+                                              <CheckCircle2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0" />
+                                              <span>পুনরায় সচল করুন</span>
+                                            </>
+                                          ) : (
+                                            <>
+                                              <Ban className="h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0" />
+                                              <span>ব্লক / স্থগিত করুন</span>
+                                            </>
+                                          )}
+                                        </button>
+                                      </ActionMenuPopover>
                                     </td>
                                   </tr>
                                 );
@@ -3319,45 +3320,44 @@ export function AdminPanel() {
                     <Coins className="h-4 w-4" strokeWidth={1.9} />
                     <span>মিনিট সমন্বয়</span>
                   </button>
-                  <div className="relative">
+                  <ActionMenuPopover
+                    open={drawerDangerMenuOpen}
+                    onOpenChange={setDrawerDangerMenuOpen}
+                    trigger={<MoreVertical className="h-4 w-4" />}
+                    triggerAriaLabel="বিপজ্জনক অ্যাকশন মেনু"
+                    triggerClassName="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#0E6B5C]/22 dark:border-[#FAF6F0]/16 hover:border-[#E4572E] cursor-pointer"
+                    sheetTitle={selectedCustomerTenant.businessName}
+                    preferredPlacement="top"
+                    widthPx={204}
+                    menuClassName="border-[#E4572E]/35"
+                  >
                     <button
                       type="button"
-                      aria-label="বিপজ্জনক অ্যাকশন মেনু"
-                      onClick={() => setDrawerDangerMenuOpen((v) => !v)}
-                      className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#0E6B5C]/22 dark:border-[#FAF6F0]/16 hover:border-[#E4572E] cursor-pointer"
+                      role="menuitem"
+                      onClick={() => {
+                        setDrawerDangerMenuOpen(false);
+                        setStatusModalTenant(selectedCustomerTenant);
+                        setStatusReasonInput(selectedCustomerTenant.statusReason || '');
+                      }}
+                      className={`w-full flex items-center gap-2 rounded-lg px-3 py-2.5 sm:py-2 cursor-pointer font-semibold ${
+                        selectedCustomerTenant.status === 'suspended'
+                          ? 'text-[#2FBF71] hover:bg-[#2FBF71]/10'
+                          : 'text-[#E4572E] hover:bg-[#E4572E]/10'
+                      }`}
                     >
-                      <MoreVertical className="h-4 w-4" />
+                      {selectedCustomerTenant.status === 'suspended' ? (
+                        <>
+                          <CheckCircle2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0" />
+                          <span>অ্যাকাউন্ট সচল করুন</span>
+                        </>
+                      ) : (
+                        <>
+                          <Ban className="h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0" />
+                          <span>ব্লক / স্থগিত করুন</span>
+                        </>
+                      )}
                     </button>
-                    {drawerDangerMenuOpen && (
-                      <div className="absolute right-0 bottom-12 z-20 w-48 rounded-xl border border-[#E4572E]/35 bg-[#FAF6F0] dark:bg-[#0A2E27] shadow-xl p-1.5 text-xs">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDrawerDangerMenuOpen(false);
-                            setStatusModalTenant(selectedCustomerTenant);
-                            setStatusReasonInput(selectedCustomerTenant.statusReason || '');
-                          }}
-                          className={`w-full flex items-center gap-2 rounded-lg px-3 py-2 cursor-pointer font-semibold ${
-                            selectedCustomerTenant.status === 'suspended'
-                              ? 'text-[#2FBF71] hover:bg-[#2FBF71]/10'
-                              : 'text-[#E4572E] hover:bg-[#E4572E]/10'
-                          }`}
-                        >
-                          {selectedCustomerTenant.status === 'suspended' ? (
-                            <>
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                              <span>অ্যাকাউন্ট সচল করুন</span>
-                            </>
-                          ) : (
-                            <>
-                              <Ban className="h-3.5 w-3.5" />
-                              <span>ব্লক / স্থগিত করুন</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    )}
-                  </div>
+                  </ActionMenuPopover>
                 </div>
               </motion.aside>
             </motion.div>

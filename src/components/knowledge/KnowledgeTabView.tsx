@@ -3,7 +3,6 @@ import { useLocation } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle,
-  BookOpen,
   Building2,
   Check,
   ChevronDown,
@@ -21,7 +20,7 @@ import {
   Plus,
   RotateCcw,
   Search,
-  Smartphone,
+  ShieldCheck,
   Trash2,
   Truck,
   Upload,
@@ -57,10 +56,8 @@ import {
   type TenantRecord,
 } from '../../types/xona';
 import { CountUpNumber } from '../CountUpNumber';
-import { VoiceOrb } from '../VoiceOrb';
 import { AiRulesBoard } from './AiRulesBoard';
 import {
-  AnswerPreviewDesktop,
   AnswerPreviewPhoneFrame,
   AnswerPreviewSheet,
 } from './AnswerPreviewPhone';
@@ -68,13 +65,25 @@ import { KnowledgeImportModal } from './KnowledgeImportModal';
 import {
   DeleteKnowledgeDialog,
   KnowledgeItemModal,
+  splitKnowledgeBody,
   type KnowledgeItemDraft,
 } from './KnowledgeItemModal';
+import { KnowledgeQuickTestBox } from './KnowledgeQuickTestBox';
 import { TeachAnswerModal } from '../history/TeachAnswerModal';
 import { UnansweredTeachBoard } from '../history/UnansweredTeachBoard';
 import { LiveDataCard } from './LiveDataCard';
 
 type KnowledgeSubtab = 'library' | 'live-data' | 'preview' | 'rules' | 'unanswered';
+type KnowledgeFilterChipId =
+  | 'all'
+  | 'faq'
+  | 'products'
+  | 'delivery'
+  | 'payment'
+  | 'policy'
+  | 'business'
+  | 'other';
+type StatusFilterId = 'all' | 'active' | 'inactive';
 
 interface KnowledgeTabViewProps {
   tenant: TenantRecord | null;
@@ -92,12 +101,114 @@ const CATEGORY_ICONS: Record<KnowledgeCategoryId, typeof Building2> = {
   other: FolderOpen,
 };
 
+const FILTER_CHIPS: {
+  id: KnowledgeFilterChipId;
+  label: string;
+  icon: typeof LayoutGrid;
+  defaultCategory?: KnowledgeCategoryId;
+  defaultType?: KnowledgeItemType;
+  match: (item: KnowledgeItemRecord) => boolean;
+}[] = [
+  {
+    id: 'all',
+    label: 'সব',
+    icon: LayoutGrid,
+    match: () => true,
+  },
+  {
+    id: 'faq',
+    label: 'FAQ',
+    icon: HelpCircle,
+    defaultType: 'faq',
+    match: (item) => item.type === 'faq',
+  },
+  {
+    id: 'products',
+    label: 'পণ্য',
+    icon: Package,
+    defaultCategory: 'products',
+    match: (item) => item.category === 'products',
+  },
+  {
+    id: 'delivery',
+    label: 'ডেলিভারি',
+    icon: Truck,
+    defaultCategory: 'delivery',
+    match: (item) => item.category === 'delivery',
+  },
+  {
+    id: 'payment',
+    label: 'পেমেন্ট',
+    icon: CreditCard,
+    defaultCategory: 'payment',
+    match: (item) => item.category === 'payment',
+  },
+  {
+    id: 'policy',
+    label: 'নীতি',
+    icon: ShieldCheck,
+    defaultCategory: 'returns',
+    match: (item) =>
+      item.category === 'returns' || item.category === 'order_process',
+  },
+  {
+    id: 'business',
+    label: 'ব্যবসা',
+    icon: Building2,
+    defaultCategory: 'business',
+    match: (item) => item.category === 'business',
+  },
+  {
+    id: 'other',
+    label: 'অন্যান্য',
+    icon: FolderOpen,
+    defaultCategory: 'other',
+    match: (item) => item.category === 'other',
+  },
+];
+
 function generateItemId(): string {
   const rand =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID().replace(/-/g, '').slice(0, 12)
       : Math.random().toString(36).slice(2, 14);
   return `kn_${Date.now().toString(36)}_${rand}`;
+}
+
+function KnowledgeEmptyIllustration() {
+  return (
+    <svg
+      viewBox="0 0 180 130"
+      className="mx-auto h-28 w-40 sm:h-32 sm:w-44"
+      fill="none"
+      aria-hidden="true"
+    >
+      <circle cx="90" cy="65" r="52" className="fill-[#0E6B5C]/10 dark:fill-[#0E6B5C]/30" />
+      <circle cx="132" cy="34" r="14" className="fill-[#E9A426]/22" />
+      <rect
+        x="42"
+        y="36"
+        width="96"
+        height="68"
+        rx="14"
+        className="fill-[#FAF6F0] stroke-[#0E6B5C]/35 dark:fill-[#0A2E27] dark:stroke-[#6EE7C8]/35"
+        strokeWidth="2.5"
+      />
+      <path
+        d="M90 38V102"
+        className="stroke-[#0E6B5C]/25 dark:stroke-[#6EE7C8]/25"
+        strokeWidth="2"
+      />
+      <rect x="54" y="52" width="26" height="5" rx="2.5" className="fill-[#0E6B5C]/45 dark:fill-[#6EE7C8]/45" />
+      <rect x="54" y="63" width="22" height="4" rx="2" className="fill-[#0E6B5C]/22 dark:fill-[#FAF6F0]/22" />
+      <rect x="54" y="73" width="24" height="4" rx="2" className="fill-[#0E6B5C]/22 dark:fill-[#FAF6F0]/22" />
+      <rect x="100" y="52" width="26" height="5" rx="2.5" className="fill-[#E9A426]/85" />
+      <rect x="100" y="63" width="22" height="4" rx="2" className="fill-[#0E6B5C]/22 dark:fill-[#FAF6F0]/22" />
+      <rect x="100" y="73" width="24" height="4" rx="2" className="fill-[#0E6B5C]/22 dark:fill-[#FAF6F0]/22" />
+      <circle cx="132" cy="34" r="6" className="fill-[#E9A426]" />
+      <path d="M132 30.5V37.5M128.5 34H135.5" stroke="#06231E" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  );
 }
 
 export function KnowledgeTabView({
@@ -134,9 +245,10 @@ export function KnowledgeTabView({
   const [items, setItems] = useState<KnowledgeItemRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const [selectedCategory, setSelectedCategory] = useState<KnowledgeCategoryId | 'all'>('all');
+  const [selectedChip, setSelectedChip] = useState<KnowledgeFilterChipId>('all');
+  const [statusFilter, setStatusFilter] = useState<StatusFilterId>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [expandedBlocks, setExpandedBlocks] = useState<Record<string, boolean>>({});
+  const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
   const [selectedPreviewFaqId, setSelectedPreviewFaqId] = useState<string | null>(null);
   const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
 
@@ -230,7 +342,6 @@ export function KnowledgeTabView({
     return () => unsubscribe();
   }, [tenantId]);
 
-  // Subscribe to knowledgeVersions for Version History + Restore
   useEffect(() => {
     if (!tenantId) {
       setVersions([]);
@@ -258,7 +369,6 @@ export function KnowledgeTabView({
     return () => unsub();
   }, [tenantId]);
 
-  // Subscribe to recent calls to surface unanswered customer questions in Coverage Gaps
   useEffect(() => {
     if (!tenantId) {
       setRecentCalls([]);
@@ -299,9 +409,10 @@ export function KnowledgeTabView({
     }
   };
 
-  // Real active counts & 6-core-category completeness ring math
   const activeItems = useMemo(() => items.filter((item) => item.active), [items]);
   const activeCount = activeItems.length;
+  const totalCount = items.length;
+  const inactiveCount = totalCount - activeCount;
 
   const activeCountByCategory = useMemo(() => {
     const counts: Record<KnowledgeCategoryId, number> = {
@@ -329,14 +440,21 @@ export function KnowledgeTabView({
 
   const completenessPercent = Math.round((coveredCoreCategories / 6) * 100);
 
-  // Hide suggested chip once an active FAQ with that exact question exists
+  const chipCounts = useMemo(() => {
+    const map = {} as Record<KnowledgeFilterChipId, number>;
+    for (const chip of FILTER_CHIPS) {
+      map[chip.id] = items.filter(chip.match).length;
+    }
+    return map;
+  }, [items]);
+
   const visibleSuggestedQuestions = useMemo(() => {
     const activeFaqTitles = new Set(
-      activeItems
-        .filter((i) => i.type === 'faq')
-        .map((i) => i.title.trim()),
+      activeItems.filter((i) => i.type === 'faq').map((i) => i.title.trim()),
     );
-    return SUGGESTED_QUESTIONS.filter((chip) => !activeFaqTitles.has(chip.question.trim()));
+    return SUGGESTED_QUESTIONS.filter(
+      (chip) => !activeFaqTitles.has(chip.question.trim()),
+    );
   }, [activeItems]);
 
   const missingCoreCategories = useMemo(
@@ -457,19 +575,22 @@ export function KnowledgeTabView({
     showToast(`${toBanglaNumber(questions.length)}টি প্রশ্ন জ্ঞানভাণ্ডারে যুক্ত হয়েছে`);
   };
 
-  // Filtered list by category + search
+  const activeChipMeta =
+    FILTER_CHIPS.find((c) => c.id === selectedChip) ?? FILTER_CHIPS[0];
+
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return items.filter((item) => {
-      if (selectedCategory !== 'all' && item.category !== selectedCategory) {
-        return false;
-      }
+      if (!activeChipMeta.match(item)) return false;
+      if (statusFilter === 'active' && !item.active) return false;
+      if (statusFilter === 'inactive' && item.active) return false;
       if (!q) return true;
       return (
-        item.title.toLowerCase().includes(q) || item.body.toLowerCase().includes(q)
+        item.title.toLowerCase().includes(q) ||
+        item.body.toLowerCase().includes(q)
       );
     });
-  }, [items, selectedCategory, searchQuery]);
+  }, [items, activeChipMeta, statusFilter, searchQuery]);
 
   const selectedPreviewFaq = useMemo(() => {
     if (!selectedPreviewFaqId) return null;
@@ -537,8 +658,7 @@ export function KnowledgeTabView({
         handleFirestoreError(error, OperationType.UPDATE, itemPath);
       }
 
-      const delta =
-        (draft.active ? 1 : 0) - (existing?.active ? 1 : 0);
+      const delta = (draft.active ? 1 : 0) - (existing?.active ? 1 : 0);
       await syncKnowledgeAddedFlag(activeCount + delta);
       showToast('সেভ হয়েছে');
       return;
@@ -567,7 +687,7 @@ export function KnowledgeTabView({
 
     const nextActive = activeCount + (draft.active ? 1 : 0);
     await syncKnowledgeAddedFlag(nextActive);
-    showToast('সেভ হয়েছে');
+    showToast('তথ্য যোগ হয়েছে');
   };
 
   const handleToggleActive = async (item: KnowledgeItemRecord) => {
@@ -686,181 +806,151 @@ export function KnowledgeTabView({
     }
   };
 
-  const toggleBlockExpand = (id: string) => {
-    setExpandedBlocks((prev) => ({ ...prev, [id]: !prev[id] }));
+  const toggleCardExpand = (id: string) => {
+    setExpandedCards((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  // Completeness ring math (r = 24 -> circ ≈ 150.8)
-  const ringRadius = 24;
-  const ringCirc = 2 * Math.PI * ringRadius;
-  const ringOffset = ringCirc * (1 - completenessPercent / 100);
+  const resetFilters = () => {
+    setSearchQuery('');
+    setSelectedChip('all');
+    setStatusFilter('all');
+  };
+
+  const hasActiveFilter =
+    searchQuery.trim().length > 0 ||
+    selectedChip !== 'all' ||
+    statusFilter !== 'all';
 
   return (
-    <div className="space-y-7 pb-16 lg:pb-4">
-      {/* UNIQUE EDITORIAL LIBRARY HEADER STRIP */}
-      <header className="relative overflow-hidden xona-glass p-5 sm:p-7">
+    <div className="space-y-5 sm:space-y-6 pb-24 lg:pb-6">
+      {/* HERO CARD */}
+      <header className="relative overflow-hidden rounded-[26px] border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/14 bg-gradient-to-br from-[#06231E] via-[#0B3B33] to-[#0E6B5C] text-[#FAF6F0] p-5 sm:p-7 shadow-[0_20px_50px_-24px_rgba(6,35,30,0.55)]">
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -top-20 right-10 h-52 w-52 rounded-full blur-3xl opacity-20 dark:opacity-35"
+          className="pointer-events-none absolute -top-24 -right-12 h-60 w-60 rounded-full blur-3xl opacity-35"
           style={{
             background:
-              'radial-gradient(circle, rgba(233, 164, 38, 0.5) 0%, rgba(14, 107, 92, 0.4) 55%, transparent 72%)',
+              'radial-gradient(circle, rgba(233,164,38,0.55) 0%, rgba(14,107,92,0) 70%)',
           }}
         />
 
-        <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
-          {/* Left: Small breathing orb + title + honest real active count */}
-          <div className="flex items-center gap-4 min-w-0">
-            <div className="shrink-0">
-              <VoiceOrb size="sm" mode="active" showWaveform={false} />
-            </div>
-            <div className="min-w-0">
-              <h1 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0] leading-tight">
-                আপনার AI-কে শেখান
-              </h1>
-              <p className="mt-1 text-sm text-[#355952] dark:text-[#B9CFC9]">
-                {loading
-                  ? 'তথ্য লোড হচ্ছে...'
-                  : activeCount === 0
-                    ? 'এখনো কিছু শেখানো হয়নি'
-                    : `${toBanglaNumber(activeCount)}টি তথ্য সক্রিয় আছে`}
-              </p>
-            </div>
+        <div className="relative z-10 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+          <div className="min-w-0">
+            <h1 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#FAF6F0] leading-tight">
+              জ্ঞানভাণ্ডার
+            </h1>
+            <p className="mt-1 text-xs sm:text-sm text-[#CBE3DC]">
+              ব্যবসার সঠিক তথ্য সাজিয়ে রাখুন — AI ঠিক এখান থেকেই কাস্টমারকে উত্তর দেবে।
+            </p>
           </div>
 
-          {/* Right: Real 6-Category Completeness Ring + Desktop Add Button + Mobile Preview Button */}
-          <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
-            <div className="flex items-center gap-3">
-              <div
-                className="relative h-14 w-14 flex items-center justify-center shrink-0"
-                title={
-                  loading
-                    ? 'লোড হচ্ছে...'
-                    : `৬টি মূল বিভাগের মধ্যে ${toBanglaNumber(coveredCoreCategories)}টি পূর্ণ`
-                }
-              >
-                <svg viewBox="0 0 60 60" className="h-14 w-14 -rotate-90" aria-hidden="true">
-                  <circle
-                    cx="30"
-                    cy="30"
-                    r={ringRadius}
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="5"
-                    className="text-[#0E6B5C]/15 dark:text-[#FAF6F0]/12"
-                  />
-                  {!loading && completenessPercent > 0 && (
-                    <circle
-                      cx="30"
-                      cy="30"
-                      r={ringRadius}
-                      fill="none"
-                      stroke="#E9A426"
-                      strokeWidth="5"
-                      strokeLinecap="round"
-                      strokeDasharray={ringCirc}
-                      strokeDashoffset={ringOffset}
-                      className="transition-all duration-500"
-                    />
-                  )}
-                </svg>
-                <span className="absolute text-xs font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
-                  {loading ? '—' : <><CountUpNumber value={completenessPercent} />%</>}
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setImportOpen(true)}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-[#FAF6F0]/22 bg-[#FAF6F0]/10 hover:bg-[#FAF6F0]/18 px-3.5 py-2 text-xs font-semibold text-[#FAF6F0] transition-colors cursor-pointer"
+              title="CSV, TXT বা ওয়েবসাইট থেকে ইম্পোর্ট"
+            >
+              <Upload className="h-3.5 w-3.5" strokeWidth={2} />
+              <span>ইম্পোর্ট</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(true)}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-[#FAF6F0]/22 bg-[#FAF6F0]/10 hover:bg-[#FAF6F0]/18 px-3.5 py-2 text-xs font-semibold text-[#FAF6F0] transition-colors cursor-pointer"
+              title="সংস্করণ ইতিহাস"
+            >
+              <History className="h-3.5 w-3.5" strokeWidth={2} />
+              <span>ইতিহাস</span>
+              {versions.length > 0 && (
+                <span className="xona-digits opacity-80">
+                  ({toBanglaNumber(versions.length)})
                 </span>
-              </div>
-              <div className="text-left">
-                <p className="text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
-                  {loading ? 'লোড হচ্ছে...' : `${toBanglaNumber(coveredCoreCategories)}/৬ বিভাগ`}
-                </p>
-                <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">সম্পূর্ণতা</p>
-              </div>
-            </div>
+              )}
+            </button>
 
-            {/* Import & History Quick Buttons */}
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setImportOpen(true)}
-                className="xona-btn-secondary px-3 py-2 text-xs cursor-pointer"
-                title="CSV, TXT, PDF বা ওয়েবসাইট URL ইম্পোর্ট"
-              >
-                <Upload className="h-3.5 w-3.5" strokeWidth={2} />
-                <span className="hidden sm:inline">ইম্পোর্ট</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setHistoryOpen(true)}
-                className="xona-btn-secondary px-3 py-2 text-xs cursor-pointer"
-                title="সংস্করণ ইতিহাস"
-              >
-                <History className="h-3.5 w-3.5" strokeWidth={2} />
-                <span className="hidden sm:inline">ইতিহাস</span>
-                {versions.length > 0 && (
-                  <span className="xona-digits text-[11px] opacity-80">
-                    ({toBanglaNumber(versions.length)})
-                  </span>
-                )}
-              </button>
-
-              {/* Mobile/Tablet Preview Trigger (< xl) */}
-              <button
-                type="button"
-                onClick={() => setMobilePreviewOpen(true)}
-                className="xl:hidden xona-btn-secondary px-3 py-2 text-xs cursor-pointer"
-              >
-                <Smartphone className="h-3.5 w-3.5" strokeWidth={1.9} />
-                <span>টেস্ট</span>
-              </button>
-
-              {/* Desktop Prominent Add Button */}
-              <button
-                type="button"
-                onClick={() => openAddModal()}
-                className="hidden lg:inline-flex xona-btn-primary px-5 py-2.5 text-sm cursor-pointer"
-              >
-                <Plus className="h-4 w-4" strokeWidth={2.3} />
-                <span>নতুন তথ্য যোগ করুন</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => openAddModal()}
+              className="hidden sm:inline-flex min-h-[42px] items-center gap-1.5 rounded-full bg-[#E9A426] hover:bg-[#f0b33e] px-5 py-2 text-xs sm:text-sm font-bold text-[#06231E] shadow-lg transition-colors cursor-pointer"
+            >
+              <Plus className="h-4 w-4" strokeWidth={2.5} />
+              <span>তথ্য যোগ করুন</span>
+            </button>
           </div>
         </div>
 
-        {/* URL-backed Knowledge Sub-tabs */}
-        <nav
-          aria-label="জ্ঞানভাণ্ডার বিভাগ"
-          className="relative z-10 mt-5 pt-4 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex items-center gap-2 overflow-x-auto pb-0.5"
-        >
-          {(
-            [
-              { id: 'library', label: 'জ্ঞানভাণ্ডার' },
-              {
-                id: 'unanswered',
-                label: `অজানা প্রশ্ন${unansweredGroups.length > 0 ? ` (${toBanglaNumber(unansweredGroups.length)})` : ''}`,
-              },
-              { id: 'live-data', label: 'লাইভ ডেটা' },
-              { id: 'preview', label: 'টেস্ট চ্যাট প্রিভিউ' },
-              { id: 'rules', label: 'AI নিয়ম' },
-            ] as { id: KnowledgeSubtab; label: string }[]
-          ).map((tab) => {
-            const isActive = activeSubtab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setSubtab(tab.id)}
-                className={`rounded-xl px-4 py-2 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer border ${
-                  isActive
-                    ? 'border-[#0E6B5C] bg-[#0E6B5C] text-[#FAF6F0] dark:border-[#E9A426] dark:bg-[#E9A426] dark:text-[#06231E]'
-                    : 'border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 text-[#2C4E47] dark:text-[#B9CFC9] hover:border-[#0E6B5C]/35 dark:hover:border-[#FAF6F0]/28'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </nav>
+        {/* 3 Real Hero Stats */}
+        <div className="relative z-10 mt-5 grid grid-cols-3 gap-2.5 sm:gap-4">
+          <div className="rounded-2xl bg-[#FAF6F0]/10 border border-[#FAF6F0]/14 px-3.5 py-3 backdrop-blur-sm">
+            <p className="text-[11px] text-[#CBE3DC]">মোট তথ্য</p>
+            <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#FAF6F0] xona-digits">
+              {loading ? '—' : <CountUpNumber value={totalCount} />}
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-[#FAF6F0]/10 border border-[#FAF6F0]/14 px-3.5 py-3 backdrop-blur-sm">
+            <p className="text-[11px] text-[#CBE3DC]">সক্রিয়</p>
+            <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#6CE7A4] xona-digits">
+              {loading ? '—' : <CountUpNumber value={activeCount} />}
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-[#FAF6F0]/10 border border-[#FAF6F0]/14 px-3.5 py-3 backdrop-blur-sm">
+            <p className="text-[11px] text-[#CBE3DC]">AI শিখেছে</p>
+            <p className="mt-0.5 text-xl sm:text-2xl font-bold text-[#F6CB73] xona-digits">
+              {loading ? '—' : `${toBanglaNumber(coveredCoreCategories)}/৬`}
+            </p>
+            <p className="text-[10px] text-[#CBE3DC]/85 xona-digits">
+              {loading ? 'লোড হচ্ছে...' : `${toBanglaNumber(completenessPercent)}% বিভাগ পূর্ণ`}
+            </p>
+          </div>
+        </div>
+
+        {/* Clean thin progress bar */}
+        <div className="relative z-10 mt-3.5 h-1.5 w-full overflow-hidden rounded-full bg-[#FAF6F0]/15">
+          <div
+            className="h-full rounded-full bg-gradient-to-r from-[#2FBF71] to-[#E9A426] transition-all duration-500"
+            style={{ width: `${loading ? 0 : completenessPercent}%` }}
+          />
+        </div>
       </header>
+
+      {/* URL-backed Sub-tabs */}
+      <nav
+        aria-label="জ্ঞানভাণ্ডার বিভাগ"
+        className="flex items-center gap-2 overflow-x-auto xona-scroll-clean pb-1"
+      >
+        {(
+          [
+            { id: 'library', label: 'জ্ঞানভাণ্ডার' },
+            {
+              id: 'unanswered',
+              label: `অজানা প্রশ্ন${unansweredGroups.length > 0 ? ` (${toBanglaNumber(unansweredGroups.length)})` : ''}`,
+            },
+            { id: 'live-data', label: 'লাইভ ডেটা' },
+            { id: 'preview', label: 'টেস্ট চ্যাট প্রিভিউ' },
+            { id: 'rules', label: 'AI নিয়ম' },
+          ] as { id: KnowledgeSubtab; label: string }[]
+        ).map((tab) => {
+          const isActive = activeSubtab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSubtab(tab.id)}
+              className={`min-h-[42px] rounded-full px-4 py-2 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer border ${
+                isActive
+                  ? 'border-[#0E6B5C] bg-[#0E6B5C] text-[#FAF6F0] dark:border-[#E9A426] dark:bg-[#E9A426] dark:text-[#06231E]'
+                  : 'border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 bg-white/60 dark:bg-[#0A2E27]/60 text-[#2C4E47] dark:text-[#B9CFC9] hover:border-[#0E6B5C]/40'
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </nav>
 
       {activeSubtab === 'unanswered' && (
         <UnansweredTeachBoard
@@ -908,19 +998,19 @@ export function KnowledgeTabView({
               <button
                 type="button"
                 onClick={() => openAddModal()}
-                className="xona-btn-primary px-5 py-2.5 text-xs sm:text-sm cursor-pointer"
+                className="xona-btn-primary min-h-[44px] px-5 py-2.5 text-xs sm:text-sm cursor-pointer"
               >
                 <Plus className="h-4 w-4" strokeWidth={2.2} />
-                <span>প্রথম তথ্য যোগ করুন</span>
+                <span>তথ্য যোগ করুন</span>
               </button>
             ) : (
-              <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+              <div className="space-y-2 max-h-[340px] overflow-y-auto xona-scroll-clean pr-1">
                 {activeItems.slice(0, 8).map((item) => (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => setSelectedPreviewFaqId(item.id)}
-                    className="w-full text-left rounded-xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 px-3.5 py-2.5 text-xs font-medium text-[#06231E] dark:text-[#FAF6F0] hover:border-[#E9A426] transition-colors cursor-pointer"
+                    className="w-full min-h-[44px] text-left rounded-xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 px-3.5 py-2.5 text-xs font-medium text-[#06231E] dark:text-[#FAF6F0] hover:border-[#E9A426] transition-colors cursor-pointer"
                   >
                     {item.title}
                   </button>
@@ -932,349 +1022,341 @@ export function KnowledgeTabView({
       )}
 
       {activeSubtab === 'library' && (
-        <>
+        <div className="space-y-5">
+          {/* INLINE AI TEST BOX */}
+          <KnowledgeQuickTestBox
+            activeItems={activeItems}
+            onAddMissingQuestion={(q) => openAddModal({ type: 'faq', title: q })}
+            onOpenFullPreview={() => setMobilePreviewOpen(true)}
+          />
 
-      {/* COVERAGE GAPS PANEL: Missing Core-6 Categories + Top Unanswered Questions */}
-      {!loading && (missingCoreCategories.length > 0 || unansweredGaps.length > 0) && (
-        <section
-          aria-label="কভারেজ গ্যাপ বিশ্লেষণ"
-          className="xona-glass p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-2 gap-4"
-        >
-          {missingCoreCategories.length > 0 && (
-            <div className="space-y-2.5">
-              <div className="flex items-center gap-2">
-                <AlertCircle className="h-4 w-4 text-[#E9A426] shrink-0" />
-                <h2 className="text-xs sm:text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                  অপূর্ণ মূল বিভাগ ({toBanglaNumber(missingCoreCategories.length)}টি বাকি)
-                </h2>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {missingCoreCategories.map((cat) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => openAddModal({ type: 'faq', category: cat.id })}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#E9A426]/35 bg-[#E9A426]/10 px-3 py-1.5 text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0] hover:border-[#E9A426] cursor-pointer transition-colors"
-                  >
-                    <Plus className="h-3 w-3 text-[#E9A426]" />
-                    <span>{cat.label} যোগ করুন</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {unansweredGaps.length > 0 && (
-            <div className="space-y-2.5">
-              <div className="flex items-center gap-2">
-                <HelpCircle className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426] shrink-0" />
-                <h2 className="text-xs sm:text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                  সাম্প্রতিক কলে উত্তর না থাকা প্রশ্ন
-                </h2>
-              </div>
-              <div className="space-y-1.5">
-                {unansweredGaps.map((gap) => (
-                  <div
-                    key={gap.question}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 px-3 py-2 text-xs"
-                  >
-                    <span className="text-[#06231E] dark:text-[#FAF6F0] truncate">
-                      {gap.question}{' '}
-                      <span className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-                        ({toBanglaNumber(gap.count)} বার)
-                      </span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        openAddModal({ type: 'faq', title: gap.question })
-                      }
-                      className="shrink-0 font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
-                    >
-                      + উত্তর দিন
-                    </button>
+          {/* COVERAGE GAPS (compact, honest, actionable) */}
+          {!loading &&
+            (missingCoreCategories.length > 0 || unansweredGaps.length > 0) && (
+              <section
+                aria-label="অপূর্ণ বিভাগ ও অজানা প্রশ্ন"
+                className="rounded-2xl border border-[#E9A426]/30 bg-[#E9A426]/[0.07] dark:bg-[#E9A426]/[0.08] p-4 space-y-3"
+              >
+                {missingCoreCategories.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2">
+                      <AlertCircle className="h-4 w-4 text-[#C2820A] dark:text-[#E9A426] shrink-0" />
+                      <h2 className="text-xs sm:text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                        বাকি থাকা মূল বিভাগ ({toBanglaNumber(missingCoreCategories.length)}টি)
+                      </h2>
+                    </div>
+                    <div className="flex items-center gap-2 overflow-x-auto xona-scroll-clean pb-0.5">
+                      {missingCoreCategories.map((cat) => (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => openAddModal({ type: 'faq', category: cat.id })}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-[#E9A426]/40 bg-[#FAF6F0] dark:bg-[#0A2E27] px-3 py-1.5 text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0] hover:border-[#E9A426] whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Plus className="h-3 w-3 text-[#C2820A] dark:text-[#E9A426]" />
+                          <span>{cat.label}</span>
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </section>
-      )}
+                )}
 
-      {/* SUGGESTED QUESTIONS HORIZONTAL STRIP (only shows chips not yet added as active FAQs) */}
-      {visibleSuggestedQuestions.length > 0 && (
-        <section aria-label="সাধারণ প্রশ্ন সাজেশন" className="space-y-2.5">
-          <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-            সাধারণ প্রশ্ন — ট্যাপ করে যোগ করুন
-          </p>
-          <div className="flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1">
-            {visibleSuggestedQuestions.map((chip) => (
-              <button
-                key={chip.question}
-                type="button"
-                onClick={() =>
-                  openAddModal({
-                    type: 'faq',
-                    category: chip.category,
-                    title: chip.question,
-                  })
-                }
-                className="inline-flex items-center gap-1.5 rounded-full border border-[#0E6B5C]/22 dark:border-[#FAF6F0]/16 bg-[#FAF6F0]/80 dark:bg-[#0A2E27]/75 px-3.5 py-2 text-xs font-medium text-[#06231E] dark:text-[#FAF6F0] transition-all hover:border-[#E9A426] hover:text-[#0E6B5C] dark:hover:text-[#E9A426] whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Plus className="h-3.5 w-3.5 text-[#E9A426] shrink-0" strokeWidth={2.2} />
-                <span>{chip.question}</span>
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* MOBILE HORIZONTALLY SCROLLABLE CATEGORY CHIP ROW */}
-      <div className="lg:hidden sticky top-16 z-10 -mx-4 px-4 py-2.5 bg-[#FAF6F0]/94 dark:bg-[#06231E]/94 backdrop-blur-lg border-y border-[#0E6B5C]/10 dark:border-[#FAF6F0]/8">
-        <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
-          <button
-            type="button"
-            onClick={() => setSelectedCategory('all')}
-            className={`inline-flex items-center gap-2 rounded-full px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
-              selectedCategory === 'all'
-                ? 'border-[#E9A426] bg-[#E9A426] text-[#06231E]'
-                : 'border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 text-[#2C4E47] dark:text-[#B9CFC9]'
-            }`}
-          >
-            <LayoutGrid className="h-3.5 w-3.5" strokeWidth={1.8} />
-            <span>সব</span>
-            <span className="tabular-nums opacity-85">({toBanglaNumber(activeCount)})</span>
-          </button>
-
-          {KNOWLEDGE_CATEGORIES.map((cat) => {
-            const Icon = CATEGORY_ICONS[cat.id];
-            const isSelected = selectedCategory === cat.id;
-            const catCount = activeCountByCategory[cat.id];
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => setSelectedCategory(cat.id)}
-                className={`inline-flex items-center gap-2 rounded-full px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
-                  isSelected
-                    ? 'border-[#E9A426] bg-[#E9A426]/18 text-[#06231E] dark:text-[#FAF6F0]'
-                    : 'border-[#0E6B5C]/16 dark:border-[#FAF6F0]/12 text-[#2C4E47] dark:text-[#B9CFC9]'
-                }`}
-              >
-                <Icon className={`h-3.5 w-3.5 ${cat.iconColorClass}`} strokeWidth={1.8} />
-                <span>{cat.label}</span>
-                <span className="tabular-nums text-[11px] opacity-80">
-                  {toBanglaNumber(catCount)}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* MAIN EDITORIAL WORKSPACE: Slim Category Rail (Left) + Masonry Library (Center) + Phone Preview (Right) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Desktop Slim Left Category Rail */}
-        <aside className="hidden lg:block lg:col-span-3 xl:col-span-3 sticky top-24 space-y-1.5">
-          <button
-            type="button"
-            onClick={() => setSelectedCategory('all')}
-            className={`w-full flex items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 text-sm transition-all cursor-pointer border ${
-              selectedCategory === 'all'
-                ? 'border-[#E9A426]/65 bg-[#E9A426]/14 text-[#06231E] dark:text-[#FAF6F0] font-semibold'
-                : 'border-transparent text-[#2C4E47] dark:text-[#B9CFC9] hover:bg-[#0E6B5C]/[0.07] dark:hover:bg-[#FAF6F0]/[0.05] font-medium'
-            }`}
-          >
-            <span className="inline-flex items-center gap-2.5 min-w-0">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10 text-[#0E6B5C] dark:text-[#E9A426]">
-                <LayoutGrid className="h-3.5 w-3.5" strokeWidth={1.8} />
-              </span>
-              <span className="truncate">সব</span>
-            </span>
-            <span className="text-xs font-bold tabular-nums opacity-80 shrink-0">
-              {toBanglaNumber(activeCount)}
-            </span>
-          </button>
-
-          {KNOWLEDGE_CATEGORIES.map((cat) => {
-            const Icon = CATEGORY_ICONS[cat.id];
-            const isSelected = selectedCategory === cat.id;
-            const catCount = activeCountByCategory[cat.id];
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => setSelectedCategory(cat.id)}
-                className={`w-full flex items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 text-sm transition-all cursor-pointer border ${
-                  isSelected
-                    ? 'border-[#E9A426]/65 bg-[#E9A426]/12 text-[#06231E] dark:text-[#FAF6F0] font-semibold'
-                    : 'border-transparent text-[#2C4E47] dark:text-[#B9CFC9] hover:bg-[#0E6B5C]/[0.07] dark:hover:bg-[#FAF6F0]/[0.05] font-medium'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5 min-w-0">
-                  <span
-                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-xl ${cat.tintClass} ${cat.iconColorClass}`}
-                  >
-                    <Icon className="h-3.5 w-3.5" strokeWidth={1.8} />
-                  </span>
-                  <span className="truncate">{cat.label}</span>
-                </span>
-                <span className="text-xs font-semibold tabular-nums opacity-80 shrink-0">
-                  {toBanglaNumber(catCount)}
-                </span>
-              </button>
-            );
-          })}
-        </aside>
-
-        {/* Center Knowledge Cards Column */}
-        <div className="lg:col-span-9 xl:col-span-6 space-y-5 min-w-0">
-          {/* Search Input Above Cards */}
-          <div className="relative">
-            <Search
-              className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-[#4C7169] dark:text-[#B9CFC9]"
-              strokeWidth={1.8}
-            />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="যেমন: প্রশ্ন, শিরোনাম বা উত্তর খুঁজুন..."
-              className="xona-input pl-11 pr-10 py-3 text-sm placeholder:italic"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="সার্চ মুছুন"
-                className="absolute right-3 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-full text-[#4C7169] hover:text-[#06231E] dark:text-[#B9CFC9] dark:hover:text-[#FAF6F0] cursor-pointer"
-              >
-                <X className="h-4 w-4" strokeWidth={2} />
-              </button>
+                {unansweredGaps.length > 0 && (
+                  <div className="space-y-2 pt-1 border-t border-[#E9A426]/20">
+                    <div className="flex items-center gap-2">
+                      <HelpCircle className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426] shrink-0" />
+                      <h2 className="text-xs sm:text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                        কলে উত্তর না পাওয়া প্রশ্ন
+                      </h2>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {unansweredGaps.map((gap) => (
+                        <div
+                          key={gap.question}
+                          className="flex items-center justify-between gap-2 rounded-xl bg-[#FAF6F0]/80 dark:bg-[#0A2E27]/80 border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 px-3 py-2 text-xs"
+                        >
+                          <span className="text-[#06231E] dark:text-[#FAF6F0] truncate">
+                            {gap.question}{' '}
+                            <span className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                              ({toBanglaNumber(gap.count)})
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openAddModal({ type: 'faq', title: gap.question })
+                            }
+                            className="shrink-0 font-bold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+                          >
+                            + উত্তর দিন
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
             )}
-          </div>
 
-          {loading ? (
-            <div className="xona-glass p-8 text-center">
-              <p className="text-sm font-medium text-[#355952] dark:text-[#B9CFC9]">
-                আপনার ব্যবসার জ্ঞানভাণ্ডার লোড হচ্ছে...
-              </p>
-            </div>
-          ) : items.length === 0 ? (
-            /* Clean Bangla Empty State */
-            <section className="xona-glass p-7 sm:p-10 text-center">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/35 text-[#0E6B5C] dark:text-[#E9A426]">
-                <BookOpen className="h-6 w-6" strokeWidth={1.8} />
-              </div>
-
-              <h2 className="mt-5 font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                AI এখনো আপনার ব্যবসা সম্পর্কে কিছু জানে না
-              </h2>
-              <p className="mt-2 text-sm text-[#355952] dark:text-[#B9CFC9] max-w-md mx-auto leading-relaxed">
-                উপরের সাধারণ প্রশ্নগুলো ট্যাপ করে অথবা নতুন তথ্য যোগ করে আপনার AI সহকারীকে শেখানো শুরু করুন।
-              </p>
-
-              <div className="mt-6">
+          {/* SEARCH + STATUS FILTER */}
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <div className="relative flex-1 min-w-0">
+              <Search
+                className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-[#4C7169] dark:text-[#B9CFC9]"
+                strokeWidth={1.9}
+              />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="যেমন: ডেলিভারি, রিটার্ন বা প্রোডাক্ট খুঁজুন..."
+                className="xona-input min-h-[46px] pl-11 pr-10 text-sm placeholder:italic"
+              />
+              {searchQuery && (
                 <button
                   type="button"
-                  onClick={() => openAddModal()}
-                  className="xona-btn-primary px-6 py-3 text-sm cursor-pointer"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="সার্চ মুছুন"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-9 w-9 items-center justify-center rounded-full text-[#4C7169] hover:text-[#06231E] dark:text-[#B9CFC9] dark:hover:text-[#FAF6F0] cursor-pointer"
                 >
-                  <Plus className="h-4 w-4" strokeWidth={2.2} />
-                  <span>নতুন তথ্য যোগ করুন</span>
+                  <X className="h-4 w-4" strokeWidth={2} />
                 </button>
-              </div>
-            </section>
-          ) : filteredItems.length === 0 ? (
-            /* DISTINCT EMPTY SEARCH / CATEGORY FILTER STATE */
-            <section className="xona-glass p-8 text-center">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/8 text-[#0E6B5C] dark:text-[#E9A426]">
-                <Search className="h-5 w-5" strokeWidth={1.8} />
-              </div>
-              <h2 className="mt-4 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                খুঁজে পাওয়া যায়নি
-              </h2>
-              <p className="mt-1.5 text-sm text-[#4C7169] dark:text-[#B9CFC9]">
-                {searchQuery
-                  ? `“${searchQuery}” এর সাথে কোনো তথ্য মেলেনি।`
-                  : 'এই বিভাগে এখনো কোনো তথ্য যোগ করা হয়নি।'}
-              </p>
-              <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-                {searchQuery && (
+              )}
+            </div>
+
+            {/* Compact Status Filter */}
+            <div
+              role="group"
+              aria-label="অবস্থা অনুযায়ী ফিল্টার"
+              className="grid grid-cols-3 sm:inline-flex rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 bg-white/70 dark:bg-[#0A2E27]/70 p-1 shrink-0"
+            >
+              {(
+                [
+                  { id: 'all', label: 'সব' },
+                  { id: 'active', label: `সক্রিয় (${toBanglaNumber(activeCount)})` },
+                  { id: 'inactive', label: `বন্ধ (${toBanglaNumber(inactiveCount)})` },
+                ] as { id: StatusFilterId; label: string }[]
+              ).map((opt) => {
+                const selected = statusFilter === opt.id;
+                return (
                   <button
+                    key={opt.id}
                     type="button"
-                    onClick={() => setSearchQuery('')}
-                    className="xona-btn-secondary px-5 py-2 text-xs sm:text-sm cursor-pointer"
+                    onClick={() => setStatusFilter(opt.id)}
+                    className={`min-h-[38px] rounded-xl px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer xona-digits ${
+                      selected
+                        ? 'bg-[#0E6B5C] text-[#FAF6F0] dark:bg-[#E9A426] dark:text-[#06231E]'
+                        : 'text-[#355952] dark:text-[#B9CFC9] hover:text-[#06231E] dark:hover:text-[#FAF6F0]'
+                    }`}
                   >
-                    সার্চ মুছুন
+                    {opt.label}
                   </button>
-                )}
-                {selectedCategory !== 'all' && (
+                );
+              })}
+            </div>
+          </div>
+
+          {/* HORIZONTALLY SCROLLABLE CATEGORY CHIPS (Mobile + Desktop) */}
+          <div
+            role="tablist"
+            aria-label="তথ্যের বিভাগ ফিল্টার"
+            className="flex items-center gap-2 overflow-x-auto xona-scroll-clean pb-1 -mx-1 px-1"
+          >
+            {FILTER_CHIPS.map((chip) => {
+              const Icon = chip.icon;
+              const isSelected = selectedChip === chip.id;
+              const count = chipCounts[chip.id] ?? 0;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => setSelectedChip(chip.id)}
+                  className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-full px-3.5 py-2 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 border transition-all cursor-pointer ${
+                    isSelected
+                      ? 'border-[#0E6B5C] bg-[#0E6B5C] text-[#FAF6F0] dark:border-[#E9A426] dark:bg-[#E9A426] dark:text-[#06231E] shadow-sm'
+                      : 'border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 bg-white/70 dark:bg-[#0A2E27]/65 text-[#2C4E47] dark:text-[#B9CFC9] hover:border-[#0E6B5C]/40'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+                  <span>{chip.label}</span>
+                  <span
+                    className={`xona-digits text-[11px] ${
+                      isSelected ? 'opacity-90' : 'opacity-70'
+                    }`}
+                  >
+                    {toBanglaNumber(count)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* SUGGESTED QUESTIONS STRIP */}
+          {visibleSuggestedQuestions.length > 0 && items.length < 6 && (
+            <section aria-label="সাধারণ প্রশ্ন সাজেশন" className="space-y-2">
+              <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                দ্রুত শুরু করুন — ট্যাপ করে যোগ করুন
+              </p>
+              <div className="flex items-center gap-2 overflow-x-auto xona-scroll-clean pb-1">
+                {visibleSuggestedQuestions.map((chip) => (
                   <button
+                    key={chip.question}
                     type="button"
                     onClick={() =>
                       openAddModal({
                         type: 'faq',
-                        category: selectedCategory,
+                        category: chip.category,
+                        title: chip.question,
                       })
                     }
-                    className="xona-btn-primary px-5 py-2 text-xs sm:text-sm cursor-pointer"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-dashed border-[#0E6B5C]/30 dark:border-[#E9A426]/35 bg-[#FAF6F0]/80 dark:bg-[#0A2E27]/75 px-3.5 py-2 text-xs font-medium text-[#06231E] dark:text-[#FAF6F0] hover:border-[#E9A426] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                   >
-                    <Plus className="h-4 w-4" strokeWidth={2} />
-                    <span>এই বিভাগে যোগ করুন</span>
+                    <Plus className="h-3.5 w-3.5 text-[#E9A426] shrink-0" strokeWidth={2.4} />
+                    <span>{chip.question}</span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* MAIN CONTENT: NO TABLE — MOBILE SINGLE-COLUMN / DESKTOP 2-COLUMN CARDS GRID */}
+          {loading ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {[0, 1, 2, 3].map((n) => (
+                <div
+                  key={n}
+                  className="h-44 rounded-[22px] border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-white/60 dark:bg-[#0A2E27]/60 animate-pulse p-5"
+                />
+              ))}
+            </div>
+          ) : items.length === 0 ? (
+            /* EMPTY STATE WITH CUSTOM ILLUSTRATION + CTA */
+            <section className="rounded-[26px] border border-dashed border-[#0E6B5C]/28 dark:border-[#FAF6F0]/20 bg-white/65 dark:bg-[#0A2E27]/55 p-8 sm:p-12 text-center">
+              <KnowledgeEmptyIllustration />
+              <h2 className="mt-4 font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                এখনো কোনো তথ্য যোগ করা হয়নি
+              </h2>
+              <p className="mt-2 text-sm text-[#355952] dark:text-[#B9CFC9] max-w-md mx-auto leading-relaxed">
+                ডেলিভারি চার্জ, পেমেন্ট নিয়ম, পণ্য ও সাধারণ প্রশ্ন যোগ করুন — তাহলেই AI কাস্টমারদের সাথে সাথে সঠিক উত্তর দিতে পারবে।
+              </p>
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => openAddModal()}
+                  className="xona-btn-primary min-h-[48px] px-6 py-3 text-sm cursor-pointer"
+                >
+                  <Plus className="h-4 w-4" strokeWidth={2.4} />
+                  <span>তথ্য যোগ করুন</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setImportOpen(true)}
+                  className="xona-btn-secondary min-h-[48px] px-5 py-3 text-sm cursor-pointer"
+                >
+                  <Upload className="h-4 w-4" strokeWidth={2} />
+                  <span>ফাইল ইম্পোর্ট</span>
+                </button>
+              </div>
+            </section>
+          ) : filteredItems.length === 0 ? (
+            /* NO SEARCH / FILTER MATCH STATE */
+            <section className="rounded-[24px] border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-white/70 dark:bg-[#0A2E27]/60 p-8 text-center">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/10 text-[#0E6B5C] dark:text-[#E9A426]">
+                <Search className="h-5 w-5" strokeWidth={2} />
+              </div>
+              <h2 className="mt-4 font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                কোনো তথ্য মেলেনি
+              </h2>
+              <p className="mt-1.5 text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+                {searchQuery.trim()
+                  ? `“${searchQuery.trim()}” এর সাথে কোনো তথ্য পাওয়া যায়নি।`
+                  : 'এই ফিল্টারে কোনো তথ্য নেই।'}
+              </p>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                {hasActiveFilter && (
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    className="xona-btn-secondary min-h-[44px] px-5 text-xs sm:text-sm cursor-pointer"
+                  >
+                    সব দেখান
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    openAddModal({
+                      type: activeChipMeta.defaultType ?? 'faq',
+                      category: activeChipMeta.defaultCategory ?? 'business',
+                      title: searchQuery.trim() || undefined,
+                    })
+                  }
+                  className="xona-btn-primary min-h-[44px] px-5 text-xs sm:text-sm cursor-pointer"
+                >
+                  <Plus className="h-4 w-4" strokeWidth={2.2} />
+                  <span>তথ্য যোগ করুন</span>
+                </button>
               </div>
             </section>
           ) : (
-            /* MASONRY 2-COLUMN DESKTOP / 1-COLUMN MOBILE KNOWLEDGE CARDS */
-            <div className="columns-1 md:columns-2 gap-4 space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-2 gap-3.5 sm:gap-4 items-stretch">
               {filteredItems.map((item) => {
                 const catMeta =
                   KNOWLEDGE_CATEGORIES.find((c) => c.id === item.category) ??
                   KNOWLEDGE_CATEGORIES[KNOWLEDGE_CATEGORIES.length - 1];
+                const CatIcon = CATEGORY_ICONS[item.category] ?? FolderOpen;
                 const isBlock = item.type === 'block';
-                const isExpanded = Boolean(expandedBlocks[item.id]);
-                const isPreviewSelected = selectedPreviewFaqId === item.id;
-                const isLongBlock = isBlock && item.body.length > 140;
+                const parsed = splitKnowledgeBody(item.body);
+                const isExpanded = Boolean(expandedCards[item.id]);
+                const isLong = parsed.answer.length > 150;
 
                 return (
                   <article
                     key={item.id}
-                    className={`break-inside-avoid relative overflow-hidden xona-glass xona-card-lift p-5 transition-all ${
-                      !item.active ? 'opacity-60' : ''
-                    } ${
-                      isPreviewSelected
-                        ? 'ring-2 ring-[#E9A426]/70 border-[#E9A426]/70'
-                        : ''
+                    className={`flex flex-col rounded-[22px] border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-white/85 dark:bg-[#0A2E27]/80 p-4 sm:p-5 shadow-sm transition-all hover:border-[#0E6B5C]/30 dark:hover:border-[#E9A426]/35 ${
+                      !item.active ? 'opacity-65' : ''
                     }`}
                   >
-                    {/* Top Meta Row: Category + Type/Inactive indicator + Active Switch */}
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold min-w-0">
-                        <span className={catMeta.iconColorClass}>{catMeta.label}</span>
-                        <span aria-hidden="true" className="opacity-40">·</span>
-                        <span className="inline-flex items-center gap-1 text-[#4C7169] dark:text-[#B9CFC9]">
-                          {isBlock ? (
-                            <>
-                              <FileText className="h-3 w-3" strokeWidth={1.8} />
-                              <span>তথ্য ব্লক</span>
-                            </>
-                          ) : (
-                            <>
-                              <HelpCircle className="h-3 w-3" strokeWidth={1.8} />
-                              <span>প্রশ্ন-উত্তর</span>
-                            </>
-                          )}
-                        </span>
-                        {!item.active && (
-                          <>
-                            <span aria-hidden="true" className="opacity-40">·</span>
-                            <span className="text-[#E4572E]">বন্ধ আছে</span>
-                          </>
-                        )}
+                    {/* Card Header: Category Icon + Title + Active Switch */}
+                    <div className="flex items-start gap-3">
+                      <div
+                        className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${catMeta.tintClass} ${catMeta.iconColorClass}`}
+                      >
+                        <CatIcon className="h-5 w-5" strokeWidth={1.9} />
                       </div>
 
+                      <div className="flex-1 min-w-0">
+                        <h3 className="font-serif-bn text-[17px] sm:text-lg font-bold text-[#06231E] dark:text-[#FAF6F0] leading-snug break-words">
+                          {item.title}
+                        </h3>
+                        <p className="mt-0.5 text-[11px] font-medium text-[#4C7169] dark:text-[#B9CFC9] flex flex-wrap items-center gap-x-1.5">
+                          <span className={catMeta.iconColorClass}>{catMeta.label}</span>
+                          <span aria-hidden="true" className="opacity-45">·</span>
+                          <span className="inline-flex items-center gap-1">
+                            {isBlock ? (
+                              <>
+                                <FileText className="h-3 w-3" strokeWidth={1.9} />
+                                <span>তথ্য ব্লক</span>
+                              </>
+                            ) : (
+                              <>
+                                <HelpCircle className="h-3 w-3" strokeWidth={1.9} />
+                                <span>FAQ</span>
+                              </>
+                            )}
+                          </span>
+                          {!item.active && (
+                            <>
+                              <span aria-hidden="true" className="opacity-45">·</span>
+                              <span className="text-[#E4572E] font-semibold">বন্ধ</span>
+                            </>
+                          )}
+                        </p>
+                      </div>
+
+                      {/* 44px touch-target wrapper around switch */}
                       <button
                         type="button"
                         role="switch"
@@ -1282,55 +1364,45 @@ export function KnowledgeTabView({
                         aria-label={item.active ? 'নিষ্ক্রিয় করুন' : 'সক্রিয় করুন'}
                         disabled={togglingId === item.id}
                         onClick={() => void handleToggleActive(item)}
-                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                          item.active
-                            ? 'bg-[#2FBF71]'
-                            : 'bg-[#0E6B5C]/25 dark:bg-[#FAF6F0]/20'
-                        }`}
+                        className="inline-flex h-10 w-12 -mr-1 -mt-1 shrink-0 items-center justify-center rounded-full cursor-pointer disabled:opacity-50"
                       >
                         <span
-                          className={`inline-block h-3.5 w-3.5 rounded-full bg-[#FAF6F0] shadow transition-transform ${
-                            item.active ? 'translate-x-4.5' : 'translate-x-0.5'
+                          className={`relative inline-flex h-6 w-10 items-center rounded-full transition-colors ${
+                            item.active
+                              ? 'bg-[#2FBF71]'
+                              : 'bg-[#0E6B5C]/25 dark:bg-[#FAF6F0]/22'
                           }`}
-                        />
+                        >
+                          <span
+                            className={`inline-block h-4 w-4 rounded-full bg-[#FAF6F0] shadow transition-transform ${
+                              item.active ? 'translate-x-5' : 'translate-x-1'
+                            }`}
+                          />
+                        </span>
                       </button>
                     </div>
 
-                    {/* Card Content */}
-                    <div
-                      onClick={() => {
-                        if (!isBlock && item.active) {
-                          setSelectedPreviewFaqId(item.id);
-                        }
-                      }}
-                      className={`mt-3.5 ${isBlock ? 'pl-2' : ''} ${
-                        !isBlock && item.active ? 'cursor-pointer' : ''
-                      }`}
-                    >
-                      <h3
-                        className={`font-serif-bn font-bold text-[#06231E] dark:text-[#FAF6F0] leading-snug break-words ${
-                          isBlock ? 'text-lg' : 'text-[19px]'
-                        }`}
-                      >
-                        {item.title}
-                      </h3>
-
+                    {/* Short Answer Preview + Optional Example */}
+                    <div className="mt-3.5 flex-1 space-y-2">
                       <p
-                        className={`mt-2.5 text-sm leading-relaxed text-[#355952] dark:text-[#B9CFC9] whitespace-pre-line break-words ${
-                          isBlock && !isExpanded ? 'line-clamp-3' : ''
+                        className={`text-sm leading-relaxed text-[#355952] dark:text-[#CBE3DC] whitespace-pre-line break-words ${
+                          !isExpanded ? 'line-clamp-3' : ''
                         }`}
                       >
-                        {item.body}
+                        {parsed.answer}
                       </p>
 
-                      {isLongBlock && (
+                      {parsed.example && (
+                        <p className="rounded-xl bg-[#0E6B5C]/[0.06] dark:bg-[#FAF6F0]/[0.05] px-3 py-2 text-xs text-[#355952] dark:text-[#B9CFC9] italic break-words">
+                          উদাহরণ: {parsed.example}
+                        </p>
+                      )}
+
+                      {isLong && (
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleBlockExpand(item.id);
-                          }}
-                          className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+                          onClick={() => toggleCardExpand(item.id)}
+                          className="inline-flex min-h-[32px] items-center gap-1 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
                         >
                           {isExpanded ? (
                             <>
@@ -1339,7 +1411,7 @@ export function KnowledgeTabView({
                             </>
                           ) : (
                             <>
-                              <span>আরো দেখুন</span>
+                              <span>পুরোটা দেখুন</span>
                               <ChevronDown className="h-3.5 w-3.5" strokeWidth={2} />
                             </>
                           )}
@@ -1347,48 +1419,42 @@ export function KnowledgeTabView({
                       )}
                     </div>
 
-                    {/* Bottom Actions Row */}
-                    <div
-                      className={`mt-4 pt-3 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 flex items-center justify-between gap-2 ${
-                        isBlock ? 'pl-2' : ''
-                      }`}
-                    >
-                      {!isBlock && item.active ? (
+                    {/* Bottom Action Bar */}
+                    <div className="mt-4 pt-3 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 flex items-center justify-between gap-2">
+                      {item.active ? (
                         <button
                           type="button"
                           onClick={() => {
                             setSelectedPreviewFaqId(item.id);
-                            if (window.innerWidth < 1280) {
-                              setMobilePreviewOpen(true);
-                            }
+                            setMobilePreviewOpen(true);
                           }}
-                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-2.5 -ml-2 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/8 dark:hover:bg-[#FAF6F0]/8 cursor-pointer transition-colors"
                         >
-                          <Eye className="h-3.5 w-3.5" strokeWidth={1.9} />
-                          <span>{isPreviewSelected ? 'প্রিভিউতে আছে' : 'প্রিভিউ দেখুন'}</span>
+                          <Eye className="h-3.5 w-3.5" strokeWidth={2} />
+                          <span>টেস্ট করুন</span>
                         </button>
                       ) : (
-                        <span className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]/70">
-                          {item.active ? 'AI-এর জ্ঞানে যুক্ত' : 'AI ব্যবহার করবে না'}
+                        <span className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]/75">
+                          AI এটি ব্যবহার করবে না
                         </span>
                       )}
 
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex items-center gap-1">
                         <button
                           type="button"
                           onClick={() => openEditModal(item)}
                           aria-label={`${item.title} এডিট করুন`}
-                          className="inline-flex h-8 w-8 items-center justify-center rounded-xl text-[#355952] hover:bg-[#0E6B5C]/10 hover:text-[#0E6B5C] dark:text-[#B9CFC9] dark:hover:bg-[#FAF6F0]/10 dark:hover:text-[#E9A426] transition-colors cursor-pointer"
+                          className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#355952] hover:bg-[#0E6B5C]/10 hover:text-[#0E6B5C] dark:text-[#B9CFC9] dark:hover:bg-[#FAF6F0]/10 dark:hover:text-[#E9A426] transition-colors cursor-pointer"
                         >
-                          <Pencil className="h-3.5 w-3.5" strokeWidth={1.8} />
+                          <Pencil className="h-4 w-4" strokeWidth={1.9} />
                         </button>
                         <button
                           type="button"
                           onClick={() => setDeleteTarget(item)}
                           aria-label={`${item.title} মুছে ফেলুন`}
-                          className="inline-flex h-8 w-8 items-center justify-center rounded-xl text-[#355952] hover:bg-[#E4572E]/12 hover:text-[#E4572E] dark:text-[#B9CFC9] dark:hover:bg-[#E4572E]/15 dark:hover:text-[#E4572E] transition-colors cursor-pointer"
+                          className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#355952] hover:bg-[#E4572E]/12 hover:text-[#E4572E] dark:text-[#B9CFC9] dark:hover:bg-[#E4572E]/15 dark:hover:text-[#E4572E] transition-colors cursor-pointer"
                         >
-                          <Trash2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+                          <Trash2 className="h-4 w-4" strokeWidth={1.9} />
                         </button>
                       </div>
                     </div>
@@ -1398,28 +1464,16 @@ export function KnowledgeTabView({
             </div>
           )}
         </div>
-
-        {/* Right Sticky Phone-Shaped Grounded Test Chat (Desktop xl+) */}
-        <div className="xl:col-span-3">
-          <AnswerPreviewDesktop
-            tenant={tenant}
-            activeItems={activeItems}
-            selectedFaq={selectedPreviewFaq}
-            onAddMissingQuestion={(q) => openAddModal({ type: 'faq', title: q })}
-          />
-        </div>
-      </div>
-        </>
       )}
 
-      {/* MOBILE FLOATING ACTION BUTTON (left-aligned above bottom nav, clear of support pill) */}
+      {/* MOBILE FAB (left-aligned above bottom nav, clear of floating support widget) */}
       <button
         type="button"
         onClick={() => openAddModal()}
-        className="lg:hidden fixed bottom-[76px] left-4 z-30 xona-btn-primary px-4 py-3 text-sm shadow-[0_14px_34px_-6px_rgba(233,164,38,0.65)] cursor-pointer"
+        className="sm:hidden fixed bottom-[76px] left-4 z-30 inline-flex min-h-[50px] items-center gap-2 rounded-full bg-[#E9A426] px-5 py-3 text-sm font-bold text-[#06231E] shadow-[0_14px_34px_-6px_rgba(233,164,38,0.65)] active:scale-[0.97] transition-transform cursor-pointer"
       >
-        <Plus className="h-4 w-4" strokeWidth={2.4} />
-        <span>নতুন তথ্য যোগ করুন</span>
+        <Plus className="h-4.5 w-4.5" strokeWidth={2.5} />
+        <span>তথ্য যোগ করুন</span>
       </button>
 
       {/* Modals & Sheets */}
@@ -1474,9 +1528,13 @@ export function KnowledgeTabView({
           role="dialog"
           aria-modal="true"
           aria-label="জ্ঞানভাণ্ডার সংস্করণ ইতিহাস"
+          onClick={() => setHistoryOpen(false)}
           className="fixed inset-0 z-50 flex justify-end bg-[#06231E]/65 backdrop-blur-sm"
         >
-          <div className="w-full max-w-md h-full flex flex-col bg-[#FAF6F0] dark:bg-[#0A2E27] border-l border-[#0E6B5C]/20 dark:border-[#FAF6F0]/12 shadow-2xl">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md h-full flex flex-col bg-[#FAF6F0] dark:bg-[#0A2E27] border-l border-[#0E6B5C]/20 dark:border-[#FAF6F0]/12 shadow-2xl"
+          >
             <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
               <div>
                 <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
@@ -1490,7 +1548,7 @@ export function KnowledgeTabView({
                 type="button"
                 onClick={() => setHistoryOpen(false)}
                 aria-label="বন্ধ করুন"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-xl text-[#4C7169] hover:bg-[#0E6B5C]/10 dark:text-[#B9CFC9] dark:hover:bg-[#FAF6F0]/10 cursor-pointer"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#4C7169] hover:bg-[#0E6B5C]/10 dark:text-[#B9CFC9] dark:hover:bg-[#FAF6F0]/10 cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -1522,12 +1580,12 @@ export function KnowledgeTabView({
                     >
                       <div className="flex items-center justify-between gap-2 text-[11px]">
                         <span
-                          className={`font-bold px-2 py-0.5 rounded ${
+                          className={`font-bold ${
                             ver.action === 'deleted'
-                              ? 'bg-[#E4572E]/15 text-[#B53714] dark:text-[#FFB09A]'
+                              ? 'text-[#B53714] dark:text-[#FFB09A]'
                               : ver.action === 'restored'
-                                ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
-                                : 'bg-[#E9A426]/15 text-[#9A650B] dark:text-[#F6CB73]'
+                                ? 'text-[#177442] dark:text-[#7CE8AB]'
+                                : 'text-[#9A650B] dark:text-[#F6CB73]'
                           }`}
                         >
                           {actionLabel}
@@ -1550,7 +1608,7 @@ export function KnowledgeTabView({
                           type="button"
                           disabled={restoringVersionId === ver.id}
                           onClick={() => void handleRestoreVersion(ver)}
-                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer disabled:opacity-50"
+                          className="inline-flex min-h-[36px] items-center gap-1 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer disabled:opacity-50"
                         >
                           <RotateCcw className="h-3.5 w-3.5" />
                           <span>

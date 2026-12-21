@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { ArrowLeft, CheckCircle2, Eye, EyeOff, KeyRound, Loader2, Lock, LogIn, Wrench } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Eye, EyeOff, KeyRound, Link2, Loader2, Lock, LogIn, Wrench } from 'lucide-react';
+import { GoogleAuthButton } from '../components/auth/GoogleAuthButton';
 import { AuthSplitShell } from '../components/AuthSplitShell';
 import { TotpChallengeScreen } from '../components/TotpChallengeScreen';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
+import { extractPendingGoogleLink, type PendingGoogleLink } from '../lib/authLinking';
 import { extractReturnTo } from '../lib/authRouting';
 import { translateAuthError } from '../lib/firebase';
 import {
@@ -19,6 +21,8 @@ export function LoginPage() {
   const { siteName, launchSettings } = useSiteSettings();
   const {
     signIn,
+    signInWithGoogle,
+    completeGoogleLinkWithPassword,
     sendPasswordReset,
     user,
     userLink,
@@ -44,6 +48,8 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
+  const [pendingGoogleLink, setPendingGoogleLink] = useState<PendingGoogleLink | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [lockout, setLockout] = useState<LockoutState>(() => getLockoutState('merchant'));
 
@@ -130,9 +136,17 @@ export function LoginPage() {
 
     setSubmitting(true);
     try {
-      const result = await signIn(email, password);
-      clearLoginFailures('merchant', email);
-      setLockout(getLockoutState('merchant', email));
+      const targetEmail = pendingGoogleLink ? pendingGoogleLink.email : email;
+      const result = pendingGoogleLink
+        ? await completeGoogleLinkWithPassword(
+            pendingGoogleLink.email,
+            password,
+            pendingGoogleLink.credential,
+          )
+        : await signIn(targetEmail, password);
+      setPendingGoogleLink(null);
+      clearLoginFailures('merchant', targetEmail);
+      setLockout(getLockoutState('merchant', targetEmail));
       if (!result.totpRequired) {
         if (result.needsProfileSetup) {
           const target =
@@ -156,6 +170,39 @@ export function LoginPage() {
       }
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setErrorMessage(null);
+    setPendingGoogleLink(null);
+    setGoogleSubmitting(true);
+    try {
+      const result = await signInWithGoogle();
+      if (!result.totpRequired) {
+        if (result.needsProfileSetup) {
+          const target =
+            returnTo !== '/app'
+              ? `/complete-profile?returnTo=${encodeURIComponent(returnTo)}`
+              : '/complete-profile';
+          navigate(target, { replace: true });
+        } else {
+          navigate(returnTo, { replace: true });
+        }
+      }
+    } catch (err) {
+      const pending = extractPendingGoogleLink(err);
+      if (pending) {
+        setPendingGoogleLink(pending);
+        setEmail(pending.email);
+        setErrorMessage(
+          `${pending.email} ইমেইলে আগেই পাসওয়ার্ড অ্যাকাউন্ট খোলা আছে। নিচে আপনার পাসওয়ার্ড দিয়ে লগইন করলে Google একই অ্যাকাউন্টে যুক্ত হবে।`,
+        );
+      } else {
+        setErrorMessage(translateAuthError(err));
+      }
+    } finally {
+      setGoogleSubmitting(false);
     }
   };
 
@@ -298,15 +345,34 @@ export function LoginPage() {
                 </div>
               </div>
 
+              {pendingGoogleLink && (
+                <div className="rounded-xl border border-[#0E6B5C]/25 dark:border-[#E9A426]/35 bg-[#0E6B5C]/[0.06] dark:bg-[#E9A426]/10 px-3.5 py-2.5 text-xs text-[#06231E] dark:text-[#FAF6F0] flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-semibold">
+                    <Link2 className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426] shrink-0" />
+                    <span>পাসওয়ার্ড যাচাই করে Google যুক্ত করুন</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPendingGoogleLink(null);
+                      setErrorMessage(null);
+                    }}
+                    className="text-[11px] font-bold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer shrink-0"
+                  >
+                    বাতিল
+                  </button>
+                </div>
+              )}
+
               <button
                 type="submit"
-                disabled={submitting || lockout.locked}
+                disabled={submitting || googleSubmitting || lockout.locked}
                 className="xona-btn-primary w-full py-3.5 text-sm mt-2 cursor-pointer"
               >
                 {submitting ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
-                    <span>প্রবেশ করা হচ্ছে...</span>
+                    <span>{pendingGoogleLink ? 'যুক্ত করা হচ্ছে...' : 'প্রবেশ করা হচ্ছে...'}</span>
                   </>
                 ) : lockout.locked ? (
                   <>
@@ -315,12 +381,28 @@ export function LoginPage() {
                   </>
                 ) : (
                   <>
-                    <LogIn className="h-4 w-4" strokeWidth={2} />
-                    <span>লগইন</span>
+                    {pendingGoogleLink ? (
+                      <Link2 className="h-4 w-4" strokeWidth={2} />
+                    ) : (
+                      <LogIn className="h-4 w-4" strokeWidth={2} />
+                    )}
+                    <span>{pendingGoogleLink ? 'লগইন ও Google যুক্ত করুন' : 'লগইন'}</span>
                   </>
                 )}
               </button>
             </form>
+
+            <div className="my-5 flex items-center gap-3 text-xs text-[#4C7169] dark:text-[#B9CFC9]/75">
+              <div className="h-px flex-1 bg-[#0E6B5C]/14 dark:bg-[#FAF6F0]/12" />
+              <span>অথবা</span>
+              <div className="h-px flex-1 bg-[#0E6B5C]/14 dark:bg-[#FAF6F0]/12" />
+            </div>
+
+            <GoogleAuthButton
+              onClick={() => void handleGoogleSignIn()}
+              loading={googleSubmitting}
+              disabled={submitting || lockout.locked}
+            />
 
             <p className="mt-6 text-center text-sm text-[#42665E] dark:text-[#B9CFC9]">
               নতুন অ্যাকাউন্ট খুলতে চান?{' '}

@@ -27,11 +27,6 @@ import {
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import {
-  EmailAuthProvider,
-  reauthenticateWithCredential,
-  updatePassword,
-} from 'firebase/auth';
-import {
   collection,
   doc,
   getDocs,
@@ -42,11 +37,12 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import { LoginSecurityMethodsCard } from './settings/LoginSecurityMethodsCard';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
 import { resolveAlertSettings } from '../lib/alertsUtils';
 import { deleteAccountAndAllCrmData } from '../lib/customerCrmUtils';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { syncPublicWidgetIfPresent } from '../lib/publicWidgetSync';
 import {
   buildOtpAuthUri,
@@ -172,7 +168,14 @@ export function TenantSettingsView({
   urlSubtab,
   onSelectSubtab,
 }: TenantSettingsViewProps) {
-  const { user, userLink, totpEnabled, markTotpVerifiedForSession } = useAuth();
+  const {
+    user,
+    userLink,
+    totpEnabled,
+    markTotpVerifiedForSession,
+    authVersion,
+    refreshAuthUser,
+  } = useAuth();
   const { siteName, siteSettingsDoc } = useSiteSettings();
   const defaultBotName = `${siteName} সহকারী`;
 
@@ -256,13 +259,6 @@ export function TenantSettingsView({
   const [totpSetupBusy, setTotpSetupBusy] = useState(false);
   const [totpSetupError, setTotpSetupError] = useState<string | null>(null);
   const [revealedBackupCodes, setRevealedBackupCodes] = useState<string[] | null>(null);
-
-  // Password Change state
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmNewPassword, setConfirmNewPassword] = useState('');
-  const [changingPassword, setChangingPassword] = useState(false);
-  const [passwordError, setPasswordError] = useState<string | null>(null);
 
   // Section 7: অপব্যবহার ও খরচ সুরক্ষা (Abuse & Cost Protection)
   const initialAbuse = normalizeAbuseSettings(tenant?.abuseSettings, {
@@ -656,7 +652,8 @@ export function TenantSettingsView({
   };
 
   const hasPasswordProvider = Boolean(
-    user?.providerData?.some((p) => p.providerId === 'password'),
+    authVersion >= 0 &&
+      (auth.currentUser ?? user)?.providerData?.some((p) => p.providerId === 'password'),
   );
   const deletePhraseValid =
     deleteConfirmInput.trim() === 'মুছে ফেলুন' ||
@@ -757,55 +754,6 @@ export function TenantSettingsView({
       setErrorBanner('2FA বন্ধ করা যায়নি। আবার চেষ্টা করুন।');
     } finally {
       setTotpSetupBusy(false);
-    }
-  };
-
-  const handleChangePassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user || !user.email) return;
-    setPasswordError(null);
-
-    if (!currentPassword.trim()) {
-      setPasswordError('আপনার বর্তমান পাসওয়ার্ড লিখুন।');
-      return;
-    }
-    if (newPassword.length < 6) {
-      setPasswordError('নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।');
-      return;
-    }
-    if (newPassword !== confirmNewPassword) {
-      setPasswordError('নতুন পাসওয়ার্ড ও নিশ্চিতকরণ পাসওয়ার্ড মেলেনি।');
-      return;
-    }
-    if (newPassword === currentPassword) {
-      setPasswordError('নতুন পাসওয়ার্ড বর্তমান পাসওয়ার্ড থেকে ভিন্ন হতে হবে।');
-      return;
-    }
-
-    setChangingPassword(true);
-    try {
-      const cred = EmailAuthProvider.credential(user.email, currentPassword);
-      await reauthenticateWithCredential(user, cred);
-      await updatePassword(user, newPassword);
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmNewPassword('');
-      showToast('পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে');
-    } catch (err) {
-      const code = (err as { code?: string })?.code ?? '';
-      if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
-        setPasswordError('বর্তমান পাসওয়ার্ড সঠিক নয়।');
-      } else if (code === 'auth/weak-password') {
-        setPasswordError('আরও শক্তিশালী পাসওয়ার্ড ব্যবহার করুন (কমপক্ষে ৬ অক্ষর)।');
-      } else if (code === 'auth/requires-recent-login') {
-        setPasswordError('নিরাপত্তার জন্য একবার লগআউট করে পুনরায় লগইন করার পর চেষ্টা করুন।');
-      } else if (code === 'auth/too-many-requests') {
-        setPasswordError('অনেকবার ভুল চেষ্টা হয়েছে — কিছুক্ষণ পর আবার চেষ্টা করুন।');
-      } else {
-        setPasswordError('পাসওয়ার্ড পরিবর্তন করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
-      }
-    } finally {
-      setChangingPassword(false);
     }
   };
 
@@ -1019,8 +967,8 @@ export function TenantSettingsView({
     },
     {
       id: 'security',
-      title: 'অ্যাকাউন্ট নিরাপত্তা',
-      subtitle: '2FA যাচাই ও সেশন টাইমআউট',
+      title: 'লগইন ও নিরাপত্তা',
+      subtitle: 'Google, পাসওয়ার্ড, 2FA ও সেশন সীমা',
       icon: KeyRound,
     },
     {
@@ -1993,7 +1941,7 @@ export function TenantSettingsView({
           </section>
           )}
 
-          {/* SECTION 5: অ্যাকাউন্ট নিরাপত্তা (TOTP 2FA, Password Change & Session Timeout) */}
+          {/* SECTION 5: লগইন ও নিরাপত্তা (Google/Password Linking, TOTP 2FA & Session Timeout) */}
           {activeSection === 'security' && (
           <section
             id="settings-section-security"
@@ -2003,13 +1951,13 @@ export function TenantSettingsView({
               <div>
                 <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
                   <KeyRound className="h-4 w-4" strokeWidth={1.8} />
-                  <span>০৫ · অ্যাকাউন্ট নিরাপত্তা</span>
+                  <span>০৫ · লগইন ও নিরাপত্তা</span>
                 </p>
                 <h2 className="mt-1 font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                  দুই-ধাপের যাচাই (2FA) ও সেশন সীমা
+                  লগইন পদ্ধতি, 2FA ও সেশন সীমা
                 </h2>
                 <p className="mt-1 text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9]">
-                  Authenticator অ্যাপ (Google Authenticator / Authy) দিয়ে আপনার অ্যাকাউন্ট সুরক্ষিত করুন।
+                  Google ও পাসওয়ার্ড লিংক, রিসেট ইমেইল এবং Authenticator 2FA দিয়ে আপনার অ্যাকাউন্ট সুরক্ষিত করুন।
                 </p>
               </div>
               <span
@@ -2022,6 +1970,15 @@ export function TenantSettingsView({
                 {totpEnabled ? '2FA চালু আছে' : '2FA বন্ধ আছে'}
               </span>
             </div>
+
+            <LoginSecurityMethodsCard
+              user={user}
+              authInstance={auth}
+              authVersion={authVersion}
+              onRefreshUser={refreshAuthUser}
+              onSuccess={(msg) => showToast(msg)}
+              scope="merchant"
+            />
 
             <div className="rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 p-4 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2209,102 +2166,6 @@ export function TenantSettingsView({
                     <>
                       <Save className="h-4 w-4" strokeWidth={2} />
                       <span>সেশন সীমা সেভ করুন</span>
-                    </>
-                  )}
-                </button>
-              </form>
-            )}
-            {hasPasswordProvider && (
-              <form
-                onSubmit={(e) => void handleChangePassword(e)}
-                className="pt-5 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 space-y-4"
-              >
-                <div>
-                  <h3 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                    পাসওয়ার্ড পরিবর্তন
-                  </h3>
-                  <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] mt-0.5">
-                    বর্তমান পাসওয়ার্ড যাচাই করে নতুন পাসওয়ার্ড সেট করুন।
-                  </p>
-                </div>
-
-                {passwordError && (
-                  <p
-                    role="alert"
-                    className="rounded-xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-3.5 py-2.5 text-xs font-semibold text-[#B53714] dark:text-[#FFB09A]"
-                  >
-                    {passwordError}
-                  </p>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                  <div>
-                    <label
-                      htmlFor="settings-cur-password"
-                      className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1"
-                    >
-                      বর্তমান পাসওয়ার্ড
-                    </label>
-                    <input
-                      id="settings-cur-password"
-                      type="password"
-                      autoComplete="current-password"
-                      value={currentPassword}
-                      onChange={(e) => setCurrentPassword(e.target.value)}
-                      placeholder="বর্তমান পাসওয়ার্ড লিখুন"
-                      className="xona-input text-sm placeholder:italic"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="settings-new-password"
-                      className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1"
-                    >
-                      নতুন পাসওয়ার্ড
-                    </label>
-                    <input
-                      id="settings-new-password"
-                      type="password"
-                      autoComplete="new-password"
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="কমপক্ষে ৬ অক্ষর"
-                      className="xona-input text-sm placeholder:italic"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="settings-confirm-password"
-                      className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1"
-                    >
-                      নতুন পাসওয়ার্ড নিশ্চিত করুন
-                    </label>
-                    <input
-                      id="settings-confirm-password"
-                      type="password"
-                      autoComplete="new-password"
-                      value={confirmNewPassword}
-                      onChange={(e) => setConfirmNewPassword(e.target.value)}
-                      placeholder="পুনরায় লিখুন"
-                      className="xona-input text-sm placeholder:italic"
-                    />
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={changingPassword}
-                  className="xona-btn-secondary px-5 py-2 text-xs sm:text-sm cursor-pointer disabled:opacity-55"
-                >
-                  {changingPassword ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
-                      <span>আপডেট হচ্ছে...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Lock className="h-4 w-4" strokeWidth={2} />
-                      <span>পাসওয়ার্ড পরিবর্তন করুন</span>
                     </>
                   )}
                 </button>

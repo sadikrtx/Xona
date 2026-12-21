@@ -1272,7 +1272,7 @@ export function TenantSettingsView({
                       htmlFor="settings-business-phone"
                       className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
                     >
-                      ফোন নাম্বার
+                      ফোন নম্বর
                     </label>
                     <input
                       id="settings-business-phone"
@@ -1280,8 +1280,8 @@ export function TenantSettingsView({
                       maxLength={30}
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
-                      placeholder="01XXXXXXXXX"
-                      className="xona-input"
+                      placeholder="যেমন: 017XXXXXXXX"
+                      className="xona-input xona-digits placeholder:italic"
                     />
                   </div>
                 </div>
@@ -1300,7 +1300,7 @@ export function TenantSettingsView({
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
                     placeholder="যেমন: বাড়ি ১২, রোড ৫, বনানী, ঢাকা"
-                    className="xona-input"
+                    className="xona-input placeholder:italic"
                   />
                 </div>
 
@@ -1317,8 +1317,8 @@ export function TenantSettingsView({
                     maxLength={200}
                     value={websiteUrl}
                     onChange={(e) => setWebsiteUrl(e.target.value)}
-                    placeholder="https://yourbusiness.com.bd"
-                    className="xona-input"
+                    placeholder="যেমন: https://yourshop.com.bd"
+                    className="xona-input placeholder:italic"
                   />
                 </div>
 
@@ -1431,7 +1431,7 @@ export function TenantSettingsView({
                   value={botName}
                   onChange={(e) => setBotName(e.target.value)}
                   placeholder={defaultBotName}
-                  className="xona-input"
+                  className="xona-input placeholder:italic"
                 />
               </div>
 
@@ -1448,8 +1448,8 @@ export function TenantSettingsView({
                   maxLength={300}
                   value={greeting}
                   onChange={(e) => setGreeting(e.target.value)}
-                  placeholder="আসসালামু আলাইকুম! আমি আপনার ব্যবসার AI সহকারী..."
-                  className="xona-input resize-none"
+                  placeholder="যেমন: আসসালামু আলাইকুম! আমি আপনার ব্যবসার AI সহকারী..."
+                  className="xona-input resize-none placeholder:italic"
                 />
                 <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9]/75">
                   কল রিসিভ করার সাথে সাথে AI প্রথমেই এই বাক্যটি বলবে।
@@ -1735,30 +1735,56 @@ export function TenantSettingsView({
                   জরুরি ঘটনায় প্যানেল নোটিফিকেশন চালু রাখুন — কুলডাউন থাকায় কখনোই স্প্যাম হবে না।
                 </p>
               </div>
-              <label className="inline-flex items-center gap-2 text-xs font-bold text-[#06231E] dark:text-[#FAF6F0] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={alertsEnabled}
-                  onChange={(e) => setAlertsEnabled(e.target.checked)}
-                  className="h-4 w-4 accent-[#E9A426] cursor-pointer"
-                />
-                <span>অ্যালার্ট চালু</span>
-              </label>
+              <div className="inline-flex items-center gap-2.5">
+                <span className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  অ্যালার্ট চালু
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={alertsEnabled}
+                  aria-label="অ্যালার্ট চালু"
+                  onClick={() => setAlertsEnabled((prev) => !prev)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    alertsEnabled
+                      ? 'bg-[#0E6B5C] dark:bg-[#E9A426]'
+                      : 'bg-[#0E6B5C]/22 dark:bg-[#FAF6F0]/18'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                      alertsEnabled ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
             </div>
 
             <form onSubmit={handleSaveAlerts} className="space-y-5">
               {/* Alert Rules */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-4 space-y-2.5">
-                  <label className="flex items-center justify-between gap-2 text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0] cursor-pointer">
+                  <div className="flex items-center justify-between gap-2 text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
                     <span>মিসড-কল স্পাইক অ্যালার্ট</span>
-                    <input
-                      type="checkbox"
-                      checked={missedSpikeEnabled}
-                      onChange={(e) => setMissedSpikeEnabled(e.target.checked)}
-                      className="h-4 w-4 accent-[#E9A426] cursor-pointer"
-                    />
-                  </label>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={missedSpikeEnabled}
+                      aria-label="মিসড-কল স্পাইক অ্যালার্ট"
+                      onClick={() => setMissedSpikeEnabled((prev) => !prev)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                        missedSpikeEnabled
+                          ? 'bg-[#0E6B5C] dark:bg-[#E9A426]'
+                          : 'bg-[#0E6B5C]/22 dark:bg-[#FAF6F0]/18'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                          missedSpikeEnabled ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
                   <div className="flex items-center gap-2 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
                     <span>১ ঘণ্টায় কমপক্ষে</span>
                     <input
@@ -1767,22 +1793,34 @@ export function TenantSettingsView({
                       max={100}
                       value={missedThreshold}
                       onChange={(e) => setMissedThreshold(Number(e.target.value))}
-                      className="xona-input py-1.5 px-2.5 w-20 text-xs tabular-nums"
+                      className="xona-input py-1.5 px-2.5 w-20 text-xs tabular-nums xona-digits"
                     />
                     <span>টি মিসড কল</span>
                   </div>
                 </div>
 
                 <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-4 space-y-2.5">
-                  <label className="flex items-center justify-between gap-2 text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0] cursor-pointer">
+                  <div className="flex items-center justify-between gap-2 text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
                     <span>লো ব্যালান্স অ্যালার্ট</span>
-                    <input
-                      type="checkbox"
-                      checked={lowBalanceAlertEnabled}
-                      onChange={(e) => setLowBalanceAlertEnabled(e.target.checked)}
-                      className="h-4 w-4 accent-[#E9A426] cursor-pointer"
-                    />
-                  </label>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={lowBalanceAlertEnabled}
+                      aria-label="লো ব্যালান্স অ্যালার্ট"
+                      onClick={() => setLowBalanceAlertEnabled((prev) => !prev)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                        lowBalanceAlertEnabled
+                          ? 'bg-[#0E6B5C] dark:bg-[#E9A426]'
+                          : 'bg-[#0E6B5C]/22 dark:bg-[#FAF6F0]/18'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                          lowBalanceAlertEnabled ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
                   <div className="flex items-center gap-2 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
                     <span>ব্যালান্স</span>
                     <input
@@ -1791,31 +1829,55 @@ export function TenantSettingsView({
                       max={10000}
                       value={lowBalanceThreshold}
                       onChange={(e) => setLowBalanceThreshold(Number(e.target.value))}
-                      className="xona-input py-1.5 px-2.5 w-20 text-xs tabular-nums"
+                      className="xona-input py-1.5 px-2.5 w-20 text-xs tabular-nums xona-digits"
                     />
                     <span>মিনিট বা কম হলে</span>
                   </div>
                 </div>
 
-                <label className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-4 flex items-center justify-between gap-2 text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0] cursor-pointer">
-                  <span>অফিস সময়ে সব স্টাফ অফলাইন</span>
-                  <input
-                    type="checkbox"
-                    checked={allStaffOfflineEnabled}
-                    onChange={(e) => setAllStaffOfflineEnabled(e.target.checked)}
-                    className="h-4 w-4 accent-[#E9A426] cursor-pointer"
-                  />
-                </label>
+                <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-4 flex items-center justify-between gap-2 text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                  <span>অফিস সময়ে কোনো স্টাফ উপলব্ধ নেই</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={allStaffOfflineEnabled}
+                    aria-label="অফিস সময়ে কোনো স্টাফ উপলব্ধ নেই"
+                    onClick={() => setAllStaffOfflineEnabled((prev) => !prev)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                      allStaffOfflineEnabled
+                        ? 'bg-[#0E6B5C] dark:bg-[#E9A426]'
+                        : 'bg-[#0E6B5C]/22 dark:bg-[#FAF6F0]/18'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                        allStaffOfflineEnabled ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
 
-                <label className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-4 flex items-center justify-between gap-2 text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0] cursor-pointer">
+                <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-4 flex items-center justify-between gap-2 text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
                   <span>ক্যাম্পেইন শেষ হলে অ্যালার্ট</span>
-                  <input
-                    type="checkbox"
-                    checked={campaignFinishedEnabled}
-                    onChange={(e) => setCampaignFinishedEnabled(e.target.checked)}
-                    className="h-4 w-4 accent-[#E9A426] cursor-pointer"
-                  />
-                </label>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={campaignFinishedEnabled}
+                    aria-label="ক্যাম্পেইন শেষ হলে অ্যালার্ট"
+                    onClick={() => setCampaignFinishedEnabled((prev) => !prev)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                      campaignFinishedEnabled
+                        ? 'bg-[#0E6B5C] dark:bg-[#E9A426]'
+                        : 'bg-[#0E6B5C]/22 dark:bg-[#FAF6F0]/18'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                        campaignFinishedEnabled ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
               </div>
 
               {/* Cooldown + Optional WhatsApp & Email */}
@@ -1834,7 +1896,7 @@ export function TenantSettingsView({
                     max={1440}
                     value={cooldownMinutes}
                     onChange={(e) => setCooldownMinutes(Number(e.target.value))}
-                    className="xona-input tabular-nums"
+                    className="xona-input tabular-nums xona-digits"
                   />
                 </div>
 
@@ -1843,7 +1905,7 @@ export function TenantSettingsView({
                     htmlFor="settings-alert-wa"
                     className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
                   >
-                    WhatsApp নাম্বার (ঐচ্ছিক)
+                    WhatsApp নম্বর (ঐচ্ছিক)
                   </label>
                   <input
                     id="settings-alert-wa"
@@ -1851,8 +1913,8 @@ export function TenantSettingsView({
                     maxLength={30}
                     value={alertWhatsapp}
                     onChange={(e) => setAlertWhatsapp(e.target.value)}
-                    placeholder="017XXXXXXXX"
-                    className="xona-input tabular-nums"
+                    placeholder="যেমন: 017XXXXXXXX"
+                    className="xona-input tabular-nums xona-digits placeholder:italic"
                   />
                 </div>
 
@@ -1869,8 +1931,8 @@ export function TenantSettingsView({
                     maxLength={254}
                     value={alertEmail}
                     onChange={(e) => setAlertEmail(e.target.value)}
-                    placeholder="owner@business.com"
-                    className="xona-input"
+                    placeholder="যেমন: owner@yourshop.com.bd"
+                    className="xona-input placeholder:italic"
                   />
                 </div>
               </div>
@@ -1888,13 +1950,24 @@ export function TenantSettingsView({
                     </p>
                   </div>
                 </div>
-                <input
-                  type="checkbox"
-                  checked={recordingConsentEnabled}
-                  onChange={(e) => setRecordingConsentEnabled(e.target.checked)}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={recordingConsentEnabled}
                   aria-label="সুপারভাইজার নীরব শ্রবণ সম্মতি নীতি"
-                  className="h-4 w-4 mt-1 accent-[#E9A426] cursor-pointer shrink-0"
-                />
+                  onClick={() => setRecordingConsentEnabled((prev) => !prev)}
+                  className={`relative mt-1 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    recordingConsentEnabled
+                      ? 'bg-[#0E6B5C] dark:bg-[#E9A426]'
+                      : 'bg-[#0E6B5C]/22 dark:bg-[#FAF6F0]/18'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                      recordingConsentEnabled ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
               </div>
 
               <div className="pt-1">
@@ -2030,8 +2103,8 @@ export function TenantSettingsView({
                         required
                         value={totpVerifyInput}
                         onChange={(e) => setTotpVerifyInput(e.target.value)}
-                        placeholder="123456"
-                        className="xona-input font-mono text-base tracking-widest"
+                        placeholder="যেমন: 123456"
+                        className="xona-input font-mono text-base tracking-widest xona-digits placeholder:italic"
                       />
                     </div>
 
@@ -2114,7 +2187,7 @@ export function TenantSettingsView({
                       max={1440}
                       value={sessionIdleMinutes}
                       onChange={(e) => setSessionIdleMinutes(Number(e.target.value))}
-                      className="xona-input w-36 tabular-nums"
+                      className="xona-input w-36 tabular-nums xona-digits"
                     />
                     <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
                       সর্বনিম্ন {toBanglaNumber(5)} থেকে সর্বোচ্চ {toBanglaNumber(1440)} মিনিট (২৪ ঘণ্টা)
@@ -2178,8 +2251,8 @@ export function TenantSettingsView({
                       autoComplete="current-password"
                       value={currentPassword}
                       onChange={(e) => setCurrentPassword(e.target.value)}
-                      placeholder="••••••••"
-                      className="xona-input text-sm"
+                      placeholder="বর্তমান পাসওয়ার্ড লিখুন"
+                      className="xona-input text-sm placeholder:italic"
                     />
                   </div>
                   <div>
@@ -2196,7 +2269,7 @@ export function TenantSettingsView({
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
                       placeholder="কমপক্ষে ৬ অক্ষর"
-                      className="xona-input text-sm"
+                      className="xona-input text-sm placeholder:italic"
                     />
                   </div>
                   <div>
@@ -2213,7 +2286,7 @@ export function TenantSettingsView({
                       value={confirmNewPassword}
                       onChange={(e) => setConfirmNewPassword(e.target.value)}
                       placeholder="পুনরায় লিখুন"
-                      className="xona-input text-sm"
+                      className="xona-input text-sm placeholder:italic"
                     />
                   </div>
                 </div>
@@ -2280,7 +2353,7 @@ export function TenantSettingsView({
                     disabled={!isOwnerAccount}
                     value={widgetRateLimitPerMinute}
                     onChange={(e) => setWidgetRateLimitPerMinute(Number(e.target.value))}
-                    className="xona-input tabular-nums disabled:opacity-60"
+                    className="xona-input tabular-nums xona-digits disabled:opacity-60"
                   />
                 </div>
 
@@ -2299,7 +2372,7 @@ export function TenantSettingsView({
                     disabled={!isOwnerAccount}
                     value={maxCallDurationMinutes}
                     onChange={(e) => setMaxCallDurationMinutes(Number(e.target.value))}
-                    className="xona-input tabular-nums disabled:opacity-60"
+                    className="xona-input tabular-nums xona-digits disabled:opacity-60"
                   />
                 </div>
 
@@ -2318,7 +2391,7 @@ export function TenantSettingsView({
                     disabled={!isOwnerAccount}
                     value={dailyMinuteCap}
                     onChange={(e) => setDailyMinuteCap(Number(e.target.value))}
-                    className="xona-input tabular-nums disabled:opacity-60"
+                    className="xona-input tabular-nums xona-digits disabled:opacity-60"
                   />
                 </div>
               </div>
@@ -2329,7 +2402,7 @@ export function TenantSettingsView({
                     htmlFor="abuse-blocked-phones"
                     className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
                   >
-                    ব্লকড ফোন নাম্বার (প্রতি লাইনে একটি)
+                    ব্লকড ফোন নম্বর (প্রতি লাইনে একটি)
                   </label>
                   <textarea
                     id="abuse-blocked-phones"
@@ -2337,8 +2410,8 @@ export function TenantSettingsView({
                     disabled={!isOwnerAccount}
                     value={blockedPhonesText}
                     onChange={(e) => setBlockedPhonesText(e.target.value)}
-                    placeholder={'01700000000\n01800000000'}
-                    className="xona-input font-mono text-xs resize-none disabled:opacity-60"
+                    placeholder={'যেমন:\n01700000000\n01800000000'}
+                    className="xona-input font-mono text-xs resize-none disabled:opacity-60 xona-digits placeholder:italic"
                   />
                 </div>
 
@@ -2355,8 +2428,8 @@ export function TenantSettingsView({
                     disabled={!isOwnerAccount}
                     value={blockedOriginsText}
                     onChange={(e) => setBlockedOriginsText(e.target.value)}
-                    placeholder={'spam-site.example\nhttps://bad-origin.com'}
-                    className="xona-input font-mono text-xs resize-none disabled:opacity-60"
+                    placeholder={'যেমন:\nspam-site.com.bd\nhttps://bad-origin.com.bd'}
+                    className="xona-input font-mono text-xs resize-none disabled:opacity-60 placeholder:italic"
                   />
                 </div>
               </div>
@@ -2408,7 +2481,7 @@ export function TenantSettingsView({
             </div>
 
             <form onSubmit={handleSavePrivacy} className="space-y-4">
-              <label className="rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 p-4 flex items-start justify-between gap-4 cursor-pointer">
+              <div className="rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 p-4 flex items-start justify-between gap-4">
                 <div>
                   <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
                     AI অভিবাদনে পরিচিত কাস্টমারের নাম ব্যবহার করুন
@@ -2417,15 +2490,27 @@ export function TenantSettingsView({
                     চালু থাকলে কাস্টমার বইয়ে সংরক্ষিত নাম অনুযায়ী কল ধরার সাথে সাথে AI কাস্টমারকে নাম ধরে সম্বোধন করবে।
                   </p>
                 </div>
-                <input
-                  type="checkbox"
-                  checked={useCallerNameInAiGreeting}
-                  onChange={(e) => setUseCallerNameInAiGreeting(e.target.checked)}
-                  className="h-4 w-4 mt-1 accent-[#0E6B5C] cursor-pointer shrink-0"
-                />
-              </label>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={useCallerNameInAiGreeting}
+                  aria-label="AI অভিবাদনে পরিচিত কাস্টমারের নাম ব্যবহার করুন"
+                  onClick={() => setUseCallerNameInAiGreeting((prev) => !prev)}
+                  className={`relative mt-1 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    useCallerNameInAiGreeting
+                      ? 'bg-[#0E6B5C] dark:bg-[#E9A426]'
+                      : 'bg-[#0E6B5C]/22 dark:bg-[#FAF6F0]/18'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                      useCallerNameInAiGreeting ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
 
-              <label className="rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 p-4 flex items-start justify-between gap-4 cursor-pointer">
+              <div className="rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 p-4 flex items-start justify-between gap-4">
                 <div>
                   <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
                     কাস্টমার মুছলে কল হিস্ট্রির নাম গোপন করুন
@@ -2434,13 +2519,25 @@ export function TenantSettingsView({
                     চালু থাকলে কোনো কাস্টমার কার্ড মুছলে বিলিং ও অডিট কল হিস্ট্রি থেকে যায়, তবে কাস্টমারের নাম “অজ্ঞাত কাস্টমার” হয়ে যায়।
                   </p>
                 </div>
-                <input
-                  type="checkbox"
-                  checked={anonymiseCallsOnCustomerDelete}
-                  onChange={(e) => setAnonymiseCallsOnCustomerDelete(e.target.checked)}
-                  className="h-4 w-4 mt-1 accent-[#0E6B5C] cursor-pointer shrink-0"
-                />
-              </label>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={anonymiseCallsOnCustomerDelete}
+                  aria-label="কাস্টমার মুছলে কল হিস্ট্রির নাম গোপন করুন"
+                  onClick={() => setAnonymiseCallsOnCustomerDelete((prev) => !prev)}
+                  className={`relative mt-1 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    anonymiseCallsOnCustomerDelete
+                      ? 'bg-[#0E6B5C] dark:bg-[#E9A426]'
+                      : 'bg-[#0E6B5C]/22 dark:bg-[#FAF6F0]/18'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                      anonymiseCallsOnCustomerDelete ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
 
               <div className="pt-1">
                 <button
@@ -2584,7 +2681,7 @@ export function TenantSettingsView({
                       if (deleteError) setDeleteError(null);
                     }}
                     placeholder="DELETE"
-                    className="xona-input text-sm"
+                    className="xona-input text-sm placeholder:italic"
                   />
                 </div>
 
@@ -2604,8 +2701,8 @@ export function TenantSettingsView({
                         setDeletePassword(e.target.value);
                         if (deleteError) setDeleteError(null);
                       }}
-                      placeholder="আপনার অ্যাকাউন্টের পাসওয়ার্ড"
-                      className="xona-input text-sm"
+                      placeholder="বর্তমান পাসওয়ার্ড লিখুন"
+                      className="xona-input text-sm placeholder:italic"
                     />
                   </div>
                 )}

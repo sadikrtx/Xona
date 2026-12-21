@@ -74,7 +74,7 @@ import { CallStage } from './CallStage';
 import { SoftphoneDialerStage } from './SoftphoneDialerStage';
 import { SupervisorLiveView } from './SupervisorLiveView';
 
-export type LiveCallSubTab = 'live' | 'supervisor' | 'callback' | 'dialer';
+export type LiveCallSubTab = 'live' | 'callback' | 'dialer';
 
 interface TenantLiveCallTabProps {
   tenant: TenantRecord | null;
@@ -98,9 +98,8 @@ interface TenantLiveCallTabProps {
 function normalizeLiveSubTab(raw?: string | null): LiveCallSubTab | null {
   if (!raw) return null;
   const lower = raw.toLowerCase();
-  if (lower === 'live') return 'live';
+  if (lower === 'live' || lower === 'supervisor') return 'live';
   if (lower === 'callback' || lower === 'callbacks') return 'callback';
-  if (lower === 'supervisor') return 'supervisor';
   if (lower === 'dialer') return 'dialer';
   return null;
 }
@@ -614,12 +613,12 @@ export function TenantLiveCallTab({
 
   return (
     <div className="space-y-5 max-w-6xl mx-auto">
-      {/* Top 4-Way Mode Switcher ("লাইভ" / "কলব্যাক" / "সুপারভাইজার" / "ডায়ালার") */}
+      {/* Top 3-Way Mode Switcher ("লাইভ মনিটরিং" / "কলব্যাক" / "ডায়ালার") */}
       <div className="flex justify-center">
         <div
           role="tablist"
           aria-label="লাইভ কল বিভাগ"
-          className="grid grid-cols-2 sm:inline-flex w-full sm:w-auto items-center rounded-2xl sm:rounded-full border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.05] dark:bg-[#0A2E27]/85 p-1 gap-1 sm:gap-0.5"
+          className="grid grid-cols-3 sm:inline-flex w-full sm:w-auto items-center rounded-2xl sm:rounded-full border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.05] dark:bg-[#0A2E27]/85 p-1 gap-1 sm:gap-0.5"
         >
           <button
             type="button"
@@ -633,7 +632,12 @@ export function TenantLiveCallTab({
             }`}
           >
             <Radio className="h-3.5 w-3.5 shrink-0" strokeWidth={1.9} />
-            <span>লাইভ</span>
+            <span>লাইভ মনিটরিং</span>
+            {liveConcurrentCalls.length > 0 && (
+              <span className="rounded-full bg-[#2FBF71] text-[#06231E] px-1.5 py-0.5 text-[10px] font-bold leading-none xona-digits tabular-nums">
+                {toBanglaNumber(liveConcurrentCalls.length)}
+              </span>
+            )}
           </button>
 
           <button
@@ -652,28 +656,6 @@ export function TenantLiveCallTab({
             {pendingCallbacksCount > 0 && (
               <span className="rounded-full bg-[#E9A426] text-[#06231E] px-1.5 py-0.5 text-[10px] font-bold leading-none xona-digits">
                 {toBanglaNumber(pendingCallbacksCount)}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subTab === 'supervisor'}
-            onClick={() => selectSubTab('supervisor')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-xl sm:rounded-full px-3 sm:px-5 py-2 text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-              subTab === 'supervisor'
-                ? 'bg-[#0E6B5C] text-[#FAF6F0] shadow-sm'
-                : 'text-[#355952] dark:text-[#B9CFC9] hover:text-[#06231E] dark:hover:text-[#FAF6F0]'
-            }`}
-          >
-            <Headphones className="h-3.5 w-3.5 shrink-0" strokeWidth={1.9} />
-            <span>সুপারভাইজার</span>
-            {incomingCalls.filter((c) => c.status === 'ringing' || c.status === 'answered').length > 0 && (
-              <span className="rounded-full bg-[#2FBF71] text-[#06231E] px-1.5 py-0.5 text-[10px] font-bold leading-none tabular-nums">
-                {toBanglaNumber(
-                  incomingCalls.filter((c) => c.status === 'ringing' || c.status === 'answered').length,
-                )}
               </span>
             )}
           </button>
@@ -712,17 +694,13 @@ export function TenantLiveCallTab({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="rounded-lg border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 px-2.5 py-1 font-semibold text-[#355952] dark:text-[#B9CFC9] xona-digits">
-                  অনলাইন স্টাফ: {toBanglaNumber(staffList.filter((s) => getEffectivePresence(s, liveSecTick).isOnline).length)}
+                <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 px-2.5 py-1 font-semibold text-[#355952] dark:text-[#B9CFC9] xona-digits">
+                  <Headphones className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
+                  <span>
+                    উপলব্ধ স্টাফ:{' '}
+                    {toBanglaNumber(staffList.filter((s) => getEffectivePresence(s, liveSecTick).isOnline).length)}
+                  </span>
                 </span>
-                <button
-                  type="button"
-                  onClick={() => selectSubTab('supervisor')}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/35 px-3 py-1 font-semibold text-[#0E6B5C] dark:text-[#7CEAD0] hover:brightness-110 cursor-pointer"
-                >
-                  <Headphones className="h-3.5 w-3.5" />
-                  <span>সুপারভাইজার প্যানেল</span>
-                </button>
               </div>
             </div>
 
@@ -809,8 +787,8 @@ export function TenantLiveCallTab({
                 </h1>
                 <p className="mt-3 text-sm sm:text-base text-[#B9CFC9] leading-relaxed">
                   {isStaff
-                    ? 'ব্যবসার মালিক নাম্বার ও ওয়েবসাইট উইজেট চালু করলে এখান থেকে টেস্ট কল করতে পারবেন। 096 নাম্বার সেটআপ করা থাকলে ডায়ালার ট্যাব থেকে আউটবাউন্ড কল করতে পারবেন।'
-                    : 'আপনার AI-এর সাথে সরাসরি কথা বলে টেস্ট করতে নাম্বার ট্যাব থেকে ওয়েবসাইট উইজেট চালু করুন।'}
+                    ? 'ব্যবসার মালিক চ্যানেল ও ওয়েবসাইট উইজেট চালু করলে এখান থেকে টেস্ট কল করতে পারবেন। ০৯৬ চ্যানেল সেটআপ করা থাকলে ডায়ালার ট্যাব থেকে আউটবাউন্ড কল করতে পারবেন।'
+                    : 'আপনার AI-এর সাথে সরাসরি কথা বলে টেস্ট করতে চ্যানেল ট্যাব থেকে ওয়েবসাইট উইজেট চালু করুন।'}
                 </p>
 
                 <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
@@ -821,7 +799,7 @@ export function TenantLiveCallTab({
                       className="xona-btn-primary px-6 py-3 text-sm cursor-pointer"
                     >
                       <Globe className="h-4 w-4" strokeWidth={2} />
-                      <span>নাম্বার ও উইজেট সেটআপে যান</span>
+                      <span>চ্যানেল সেটআপে যান</span>
                       <ArrowUpRight className="h-4 w-4" strokeWidth={2} />
                     </button>
                   )}
@@ -926,16 +904,16 @@ export function TenantLiveCallTab({
                       inputMode="tel"
                       value={testCallerPhone}
                       onChange={(e) => setTestCallerPhone(e.target.value)}
-                      placeholder="টেস্ট কলারের মোবাইল (01XXXXXXXXX)"
-                      className="xona-input font-mono text-xs sm:text-sm py-2"
+                      placeholder="যেমন: 017XXXXXXXX"
+                      className="xona-input font-mono text-xs sm:text-sm py-2 placeholder:italic"
                     />
                     <input
                       type="text"
                       maxLength={100}
                       value={testCallerName}
                       onChange={(e) => setTestCallerName(e.target.value)}
-                      placeholder="নাম (ঐচ্ছিক)"
-                      className="xona-input text-xs sm:text-sm py-2"
+                      placeholder="যেমন: তানভীর আহমেদ (ঐচ্ছিক)"
+                      className="xona-input text-xs sm:text-sm py-2 placeholder:italic"
                     />
                   </div>
                 )}
@@ -1006,6 +984,18 @@ export function TenantLiveCallTab({
               />
             </div>
           )}
+
+          {/* Embedded Supervisor Live View inside লাইভ মনিটরিং */}
+          <div className="pt-2">
+            <SupervisorLiveView
+              tenant={tenant}
+              staffList={staffList}
+              incomingCalls={incomingCalls}
+              simGatewayLink={simGatewayLink}
+              isStaff={isStaff}
+              onNavigateTab={onNavigateTab}
+            />
+          </div>
         </>
       )}
 
@@ -1047,8 +1037,8 @@ export function TenantLiveCallTab({
                     type="search"
                     value={callbackSearch}
                     onChange={(e) => setCallbackSearch(e.target.value)}
-                    placeholder="নাম, মোবাইল বা কারণ খুঁজুন..."
-                    className="xona-input pl-9 py-2 text-xs"
+                    placeholder="যেমন: নাম, মোবাইল বা কারণ"
+                    className="xona-input pl-9 py-2 text-xs placeholder:italic"
                   />
                 </div>
                 <select
@@ -1337,19 +1327,7 @@ export function TenantLiveCallTab({
         </section>
       )}
 
-      {/* TAB 3: SUPERVISOR LIVE VIEW */}
-      {subTab === 'supervisor' && (
-        <SupervisorLiveView
-          tenant={tenant}
-          staffList={staffList}
-          incomingCalls={incomingCalls}
-          simGatewayLink={simGatewayLink}
-          isStaff={isStaff}
-          onNavigateTab={onNavigateTab}
-        />
-      )}
-
-      {/* TAB 4: SOFTPHONE DIALER */}
+      {/* TAB 3: SOFTPHONE DIALER */}
       {subTab === 'dialer' && (
         <SoftphoneDialerStage
           tenant={tenant}

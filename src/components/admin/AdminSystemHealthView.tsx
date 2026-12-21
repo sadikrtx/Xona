@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Activity,
@@ -15,12 +15,11 @@ import {
   RefreshCw,
   Server,
   ShieldAlert,
+  X,
 } from 'lucide-react';
 import {
   collection,
   doc,
-  getDoc,
-  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -31,17 +30,11 @@ import {
 } from 'firebase/firestore';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSiteSettings } from '../../contexts/SiteSettingsContext';
-import {
-  logAdminAudit,
-  resolveDemoStatusMeta,
-  resolvePayVerifyStatusMeta,
-  SYSTEM_HEALTH_SCOPE_LABELS,
-} from '../../lib/adminOpsUtils';
+import { useAdminHealthProbes } from '../../hooks/useAdminHealthProbes';
+import { logAdminAudit, SYSTEM_HEALTH_SCOPE_LABELS } from '../../lib/adminOpsUtils';
 import { formatBnNumber } from '../../lib/billingUtils';
 import { ACTIVE_FIREBASE_PROJECT_ID } from '../../lib/environment';
 import { adminDb as db } from '../../lib/firebase';
-import { evaluatePublicDemoAvailability } from '../../lib/launchDefaults';
-import { parseDateValue } from '../../lib/callHistoryUtils';
 import {
   formatBanglaDateTime,
   type SystemIncidentRecord,
@@ -72,26 +65,9 @@ const SEVERITY_LABELS: Record<SystemIncidentSeverity, string> = {
 };
 
 export function AdminSystemHealthView() {
-  const { adminUser, adminTotpEnabled } = useAuth();
-  const { workerUrl, launchSettings, demoUsage, lastBackupAt, platformSecurity } = useSiteSettings();
-
-  const [checking, setChecking] = useState(false);
-  const [workerProbe, setWorkerProbe] = useState<{
-    ok: boolean;
-    latencyMs: number;
-    detail: string;
-  } | null>(null);
-  const [firestoreProbe, setFirestoreProbe] = useState<{
-    ok: boolean;
-    latencyMs: number;
-    detail: string;
-  } | null>(null);
-  const [widgetProbe, setWidgetProbe] = useState<{
-    ok: boolean;
-    detail: string;
-  } | null>(null);
-  const [privatePayverify, setPrivatePayverify] = useState<Record<string, unknown> | null>(null);
-  const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
+  const { adminUser } = useAuth();
+  const { lastBackupAt } = useSiteSettings();
+  const health = useAdminHealthProbes(true);
 
   const [incidents, setIncidents] = useState<SystemIncidentRecord[]>([]);
   const [loadingIncidents, setLoadingIncidents] = useState(true);
@@ -103,111 +79,6 @@ export function AdminSystemHealthView() {
   const [savingIncident, setSavingIncident] = useState(false);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
-
-  const demoAvailability = evaluatePublicDemoAvailability({
-    launchSettings,
-    workerUrl,
-    demoUsage,
-  });
-  const demoStatusMeta = resolveDemoStatusMeta(demoAvailability.available);
-
-  useEffect(() => {
-    const unsub = onSnapshot(
-      doc(db, 'settings', 'privatePayverify'),
-      (snap) => {
-        setPrivatePayverify(snap.exists() ? (snap.data() as Record<string, unknown>) : null);
-      },
-      () => setPrivatePayverify(null),
-    );
-    return () => unsub();
-  }, []);
-
-  const payVerifyStatusMeta = resolvePayVerifyStatusMeta({
-    enabled: privatePayverify?.enabled === true,
-    storeId: typeof privatePayverify?.storeId === 'string' ? privatePayverify.storeId : '',
-    storeKey: typeof privatePayverify?.storeKey === 'string' ? privatePayverify.storeKey : '',
-    webhookSecret:
-      typeof privatePayverify?.webhookSecret === 'string' ? privatePayverify.webhookSecret : '',
-  });
-
-  const runLiveProbes = useCallback(async () => {
-    setChecking(true);
-    const fsStart = performance.now();
-    try {
-      await getDoc(doc(db, 'settings', 'site'));
-      const fsLatency = Math.max(1, Math.round(performance.now() - fsStart));
-      setFirestoreProbe({
-        ok: true,
-        latencyMs: fsLatency,
-        detail: `Firestore (${ACTIVE_FIREBASE_PROJECT_ID}) সফল · ${formatBnNumber(fsLatency)} ms`,
-      });
-    } catch (err) {
-      setFirestoreProbe({
-        ok: false,
-        latencyMs: Math.round(performance.now() - fsStart),
-        detail: err instanceof Error ? err.message : 'Firestore পড়া যায়নি',
-      });
-    }
-
-    try {
-      const widgetSnap = await getDocs(query(collection(db, 'publicWidgets'), limit(5)));
-      setWidgetProbe({
-        ok: widgetSnap.size > 0,
-        detail:
-          widgetSnap.size > 0
-            ? `${formatBnNumber(widgetSnap.size)}+টি পাবলিক উইজেট সক্রিয়`
-            : 'কোনো পাবলিক উইজেট পাওয়া যায়নি',
-      });
-    } catch (err) {
-      setWidgetProbe({
-        ok: false,
-        detail: err instanceof Error ? err.message : 'উইজেট তালিকা পড়া যায়নি',
-      });
-    }
-
-    const cleanWorker = workerUrl.trim().replace(/\/+$/, '');
-    if (!cleanWorker) {
-      setWorkerProbe({
-        ok: false,
-        latencyMs: 0,
-        detail: 'Worker URL সেট করা নেই',
-      });
-    } else {
-      const wStart = performance.now();
-      try {
-        const res = await fetch(`${cleanWorker}/health`, { method: 'GET' });
-        const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
-        const wLatency = Math.max(1, Math.round(performance.now() - wStart));
-        const ok = Boolean(res.ok && data?.ok !== false);
-        setWorkerProbe({
-          ok,
-          latencyMs: wLatency,
-          detail: ok
-            ? `HTTP ${res.status} · ${formatBnNumber(wLatency)} ms`
-            : `HTTP ${res.status} — অকার্যকর সাড়া`,
-        });
-      } catch {
-        setWorkerProbe({
-          ok: false,
-          latencyMs: Math.round(performance.now() - wStart),
-          detail: 'Worker /health সংযোগ ব্যর্থ',
-        });
-      }
-    }
-
-    setLastCheckedAt(
-      new Intl.DateTimeFormat('bn-BD', {
-        hour: 'numeric',
-        minute: '2-digit',
-        second: '2-digit',
-      }).format(new Date()),
-    );
-    setChecking(false);
-  }, [workerUrl]);
-
-  useEffect(() => {
-    void runLiveProbes();
-  }, [runLiveProbes]);
 
   useEffect(() => {
     const q = query(collection(db, 'systemIncidents'), orderBy('createdAt', 'desc'), limit(40));
@@ -299,220 +170,237 @@ export function AdminSystemHealthView() {
   };
 
   const openIncidentsCount = incidents.filter((i) => i.status !== 'resolved').length;
-  const lastBackupDate = parseDateValue(lastBackupAt);
-  const backupAgeDays = lastBackupDate
-    ? Math.floor((Date.now() - lastBackupDate.getTime()) / (24 * 60 * 60 * 1000))
-    : null;
-  const backupOk = Boolean(lastBackupDate && backupAgeDays !== null && backupAgeDays <= 30);
-  const has2fa = Boolean(adminTotpEnabled || platformSecurity.adminTotpEnabled);
-  const payverifyOk = payVerifyStatusMeta.state === 'active';
-  const scopeStatuses = [
-    Boolean(workerProbe?.ok),
-    Boolean(firestoreProbe?.ok),
-    payverifyOk,
-    Boolean(widgetProbe?.ok),
-    backupOk,
-    has2fa,
-  ];
-  const healthyCount = scopeStatuses.filter(Boolean).length;
+  const payverifyOk = health.payVerifyStatusMeta.state === 'active';
   const allNormal =
-    workerProbe !== null &&
-    firestoreProbe !== null &&
-    widgetProbe !== null &&
-    healthyCount === scopeStatuses.length &&
-    openIncidentsCount === 0;
+    !health.isPending && health.healthyCount === health.totalCount && openIncidentsCount === 0;
+
+  const serviceRows = [
+    {
+      id: 'worker',
+      name: 'Brain Worker (/health)',
+      icon: Server,
+      pending: health.workerProbe === null,
+      ok: Boolean(health.workerProbe?.ok),
+      statusText:
+        health.workerProbe === null
+          ? 'যাচাই হচ্ছে...'
+          : health.workerProbe.ok
+            ? 'সচল'
+            : 'সমস্যা শনাক্ত',
+      latency:
+        health.workerProbe && health.workerProbe.latencyMs > 0
+          ? `${formatBnNumber(health.workerProbe.latencyMs)} মি.সে.`
+          : '—',
+      detail: health.workerProbe?.detail || '—',
+      checkedAt: health.lastCheckedAt || '—',
+    },
+    {
+      id: 'firestore',
+      name: `Firestore (${ACTIVE_FIREBASE_PROJECT_ID})`,
+      icon: Database,
+      pending: health.firestoreProbe === null,
+      ok: Boolean(health.firestoreProbe?.ok),
+      statusText:
+        health.firestoreProbe === null
+          ? 'যাচাই হচ্ছে...'
+          : health.firestoreProbe.ok
+            ? 'সচল'
+            : 'সমস্যা শনাক্ত',
+      latency:
+        health.firestoreProbe && health.firestoreProbe.latencyMs > 0
+          ? `${formatBnNumber(health.firestoreProbe.latencyMs)} মি.সে.`
+          : '—',
+      detail: health.firestoreProbe?.detail || '—',
+      checkedAt: health.lastCheckedAt || '—',
+    },
+    {
+      id: 'payverify',
+      name: 'PayVerify গেটওয়ে',
+      icon: CreditCard,
+      pending: !health.payVerifyLoaded,
+      ok: payverifyOk,
+      statusText: health.payVerifyLoaded ? health.payVerifyStatusMeta.labelBn : 'যাচাই হচ্ছে...',
+      latency: '—',
+      detail: payverifyOk
+        ? 'স্বয়ংক্রিয় গেটওয়ে ও ওয়েবহুক সক্রিয়'
+        : health.payVerifyStatusMeta.state === 'configured'
+          ? 'কী সেট করা আছে, তবে চালু করা হয়নি'
+          : 'সেটিংস থেকে PayVerify কনফিগার করুন',
+      checkedAt: health.lastCheckedAt || '—',
+    },
+    {
+      id: 'widget',
+      name: 'ওয়েবসাইট উইজেট',
+      icon: Layers,
+      pending: health.widgetProbe === null,
+      ok: Boolean(health.widgetProbe?.ok),
+      statusText:
+        health.widgetProbe === null
+          ? 'যাচাই হচ্ছে...'
+          : health.widgetProbe.ok
+            ? 'সচল'
+            : 'অনুপস্থিত',
+      latency: '—',
+      detail: `${health.widgetProbe?.detail || '—'} · ডেমো: ${health.demoStatusMeta.labelBn}`,
+      checkedAt: health.lastCheckedAt || '—',
+    },
+    {
+      id: 'backup',
+      name: 'প্ল্যাটফর্ম ব্যাকআপ',
+      icon: Archive,
+      pending: false,
+      ok: health.backupOk,
+      statusText: health.backupOk
+        ? 'সুরক্ষিত'
+        : health.lastBackupDate
+          ? 'পুরনো ব্যাকআপ'
+          : 'ব্যাকআপ বাকি',
+      latency: '—',
+      detail: health.lastBackupDate
+        ? `সর্বশেষ: ${formatBanglaDateTime(lastBackupAt)}`
+        : 'সেটিংস থেকে প্রথম JSON ব্যাকআপ নিন',
+      checkedAt: health.lastCheckedAt || '—',
+    },
+    {
+      id: '2fa',
+      name: 'সুপার অ্যাডমিন 2FA',
+      icon: KeyRound,
+      pending: false,
+      ok: health.has2fa,
+      statusText: health.has2fa ? 'চালু' : 'বন্ধ',
+      latency: '—',
+      detail: health.has2fa ? 'TOTP সুরক্ষা সক্রিয়' : 'নিরাপত্তা সেটিংস থেকে 2FA চালু করুন',
+      checkedAt: health.lastCheckedAt || '—',
+    },
+  ];
 
   return (
     <div className="space-y-6">
+      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] xona-digits">
-            সক্রিয় ইনসিডেন্ট: {formatBnNumber(openIncidentsCount)}টি{lastCheckedAt ? ` · সর্বশেষ চেক: ${lastCheckedAt}` : ''}
-          </p>
-          <h1 className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            সিস্টেম হেলথ ও ইনসিডেন্ট ম্যানেজমেন্ট
+          <h1 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+            সিস্টেম স্বাস্থ্য
           </h1>
+          <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+            সক্রিয় ইনসিডেন্ট: {formatBnNumber(openIncidentsCount)}টি
+            {health.lastCheckedAt ? ` · সর্বশেষ যাচাই: ${health.lastCheckedAt}` : ''}
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            disabled={checking}
-            onClick={() => void runLiveProbes()}
+            disabled={health.checking}
+            onClick={() => void health.runLiveProbes()}
             className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer disabled:opacity-50"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`} />
-            <span>আবার পরীক্ষা করুন</span>
+            <RefreshCw className={`h-3.5 w-3.5 ${health.checking ? 'animate-spin' : ''}`} />
+            <span>আবার যাচাই করুন</span>
           </button>
           <Link to="/status" className="xona-btn-secondary px-4 py-2 text-xs">
             <ExternalLink className="h-3.5 w-3.5" />
-            <span>পাবলিক স্ট্যাটাস পেজ</span>
+            <span>পাবলিক স্ট্যাটাস</span>
           </Link>
         </div>
       </div>
 
-      {/* Overall System Health Scope Banner (never claims সব স্বাভাবিক unless all 6 pass + 0 open incidents) */}
+      {/* Verdict Banner Top (shared source with Dashboard) */}
       <div
         className={`xona-glass p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border ${
-          allNormal
-            ? 'border-[#2FBF71]/35 bg-[#2FBF71]/[0.06]'
-            : 'border-[#E9A426]/40 bg-[#E9A426]/[0.06]'
+          health.isPending
+            ? 'border-[#0E6B5C]/25 bg-[#0E6B5C]/[0.04]'
+            : allNormal
+              ? 'border-[#2FBF71]/40 bg-[#2FBF71]/[0.07]'
+              : 'border-[#E9A426]/45 bg-[#E9A426]/[0.07]'
         }`}
       >
         <div className="flex items-start gap-2.5">
-          {allNormal ? (
+          {health.isPending ? (
+            <Loader2 className="h-5 w-5 animate-spin text-[#0E6B5C] dark:text-[#E9A426] shrink-0 mt-0.5" />
+          ) : allNormal ? (
             <CheckCircle2 className="h-5 w-5 text-[#2FBF71] shrink-0 mt-0.5" />
           ) : (
             <AlertTriangle className="h-5 w-5 text-[#E9A426] shrink-0 mt-0.5" />
           )}
           <div>
-            <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              {workerProbe === null || firestoreProbe === null || widgetProbe === null
+            <p className="text-sm sm:text-base font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              {health.isPending
                 ? 'সিস্টেম স্বাস্থ্য যাচাই হচ্ছে...'
                 : allNormal
-                  ? 'সব স্বাভাবিক — পর্যবেক্ষণাধীন ৬টি সেবাই সচল'
-                  : `মনোযোগ প্রয়োজন (${formatBnNumber(healthyCount)}/${formatBnNumber(scopeStatuses.length)}টি স্বাভাবিক${openIncidentsCount > 0 ? ` · ${formatBnNumber(openIncidentsCount)}টি খোলা ইনসিডেন্ট` : ''})`}
+                  ? `সব স্বাভাবিক — ${formatBnNumber(health.healthyCount)}/${formatBnNumber(health.totalCount)}টি সেবা সচল`
+                  : `মনোযোগ প্রয়োজন — ${formatBnNumber(health.healthyCount)}/${formatBnNumber(health.totalCount)}টি স্বাভাবিক${openIncidentsCount > 0 ? ` · ${formatBnNumber(openIncidentsCount)}টি খোলা ইনসিডেন্ট` : ''}`}
             </p>
             <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] mt-0.5">
-              পর্যবেক্ষণ পরিসর: {SYSTEM_HEALTH_SCOPE_LABELS.join(' · ')}
+              পরিসর: {SYSTEM_HEALTH_SCOPE_LABELS.join(' · ')}
             </p>
           </div>
         </div>
         <span className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] shrink-0">
-          পাবলিক ডেমো: {demoStatusMeta.labelBn}
+          ডেমো: {health.demoStatusMeta.labelBn}
         </span>
       </div>
 
-      {/* Live Infrastructure Probe Strip (All 6 Scoped Components) */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        <div className="xona-glass p-5 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
-              <Server className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" />
-              <span>Brain Worker (/health)</span>
-            </span>
-            {workerProbe?.ok ? (
-              <CheckCircle2 className="h-4 w-4 text-[#2FBF71]" />
-            ) : (
-              <AlertTriangle className="h-4 w-4 text-[#E4572E]" />
-            )}
-          </div>
-          <p className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            {workerProbe === null ? 'যাচাই হচ্ছে...' : workerProbe.ok ? 'সচল' : 'সমস্যা শনাক্ত'}
-          </p>
-          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-            {workerProbe?.detail || workerUrl || '—'}
-          </p>
+      {/* Compact Service Status Table */}
+      <section className="xona-glass overflow-hidden">
+        <div className="overflow-x-auto xona-scroll-clean">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 text-[#4C7169] dark:text-[#B9CFC9]">
+                <th className="py-3 px-4 font-semibold">সেবা</th>
+                <th className="py-3 px-4 font-semibold">অবস্থা</th>
+                <th className="py-3 px-4 font-semibold">লেটেন্সি</th>
+                <th className="py-3 px-4 font-semibold">বিবরণ</th>
+                <th className="py-3 px-4 font-semibold whitespace-nowrap">শেষ যাচাই</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#0E6B5C]/10 dark:divide-[#FAF6F0]/8">
+              {serviceRows.map((row) => {
+                const Icon = row.icon;
+                return (
+                  <tr key={row.id} className="hover:bg-[#0E6B5C]/4 dark:hover:bg-[#FAF6F0]/4">
+                    <td className="py-3.5 px-4 whitespace-nowrap font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                      <span className="inline-flex items-center gap-2">
+                        <Icon className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" />
+                        {row.name}
+                      </span>
+                    </td>
+                    <td className="py-3.5 px-4 whitespace-nowrap">
+                      <span
+                        className={`inline-flex items-center gap-1.5 font-bold ${
+                          row.pending
+                            ? 'text-[#4C7169] dark:text-[#B9CFC9]'
+                            : row.ok
+                              ? 'text-[#177442] dark:text-[#7CE8AB]'
+                              : 'text-[#B53714] dark:text-[#FFB09A]'
+                        }`}
+                      >
+                        {row.pending ? (
+                          <Activity className="h-3.5 w-3.5" />
+                        ) : row.ok ? (
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                        ) : (
+                          <AlertTriangle className="h-3.5 w-3.5" />
+                        )}
+                        {row.statusText}
+                      </span>
+                    </td>
+                    <td className="py-3.5 px-4 whitespace-nowrap xona-digits tabular-nums text-[#355952] dark:text-[#B9CFC9]">
+                      {row.latency}
+                    </td>
+                    <td className="py-3.5 px-4 text-[#355952] dark:text-[#B9CFC9] min-w-[200px]">
+                      {row.detail}
+                    </td>
+                    <td className="py-3.5 px-4 whitespace-nowrap xona-digits text-[#4C7169] dark:text-[#B9CFC9]">
+                      {row.checkedAt}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
-
-        <div className="xona-glass p-5 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
-              <Database className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" />
-              <span>Firestore ({ACTIVE_FIREBASE_PROJECT_ID})</span>
-            </span>
-            {firestoreProbe?.ok ? (
-              <CheckCircle2 className="h-4 w-4 text-[#2FBF71]" />
-            ) : (
-              <AlertTriangle className="h-4 w-4 text-[#E4572E]" />
-            )}
-          </div>
-          <p className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            {firestoreProbe === null ? 'যাচাই হচ্ছে...' : firestoreProbe.ok ? 'সচল' : 'সমস্যা শনাক্ত'}
-          </p>
-          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-            {firestoreProbe?.detail || '—'}
-          </p>
-        </div>
-
-        <div className="xona-glass p-5 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
-              <CreditCard className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" />
-              <span>PayVerify ওয়েবহুক</span>
-            </span>
-            {payverifyOk ? (
-              <CheckCircle2 className="h-4 w-4 text-[#2FBF71]" />
-            ) : (
-              <AlertTriangle className="h-4 w-4 text-[#E9A426]" />
-            )}
-          </div>
-          <p className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            {payVerifyStatusMeta.labelBn}
-          </p>
-          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-            {payverifyOk
-              ? 'স্বয়ংক্রিয় গেটওয়ে ও ওয়েবহুক সক্রিয়'
-              : payVerifyStatusMeta.state === 'configured'
-                ? 'ক্রেডেনশিয়াল সেট করা আছে, তবে চালু করা হয়নি'
-                : 'পেমেন্ট সেটিংস থেকে PayVerify কনফিগার করুন'}
-          </p>
-        </div>
-
-        <div className="xona-glass p-5 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
-              <Layers className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" />
-              <span>উইজেট (Widget)</span>
-            </span>
-            {widgetProbe?.ok ? (
-              <CheckCircle2 className="h-4 w-4 text-[#2FBF71]" />
-            ) : (
-              <AlertTriangle className="h-4 w-4 text-[#E9A426]" />
-            )}
-          </div>
-          <p className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            {widgetProbe === null ? 'যাচাই হচ্ছে...' : widgetProbe.ok ? 'সচল' : 'উইজেট অনুপস্থিত'}
-          </p>
-          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-            {widgetProbe?.detail || '—'} · পাবলিক ডেমো: {demoStatusMeta.labelBn} (বাজেট বাকি: {formatBnNumber(Math.round(demoAvailability.budgetRemainingMinutes))} মিনিট)
-          </p>
-        </div>
-
-        <div className="xona-glass p-5 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
-              <Archive className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" />
-              <span>প্ল্যাটফর্ম ব্যাকআপ</span>
-            </span>
-            {backupOk ? (
-              <CheckCircle2 className="h-4 w-4 text-[#2FBF71]" />
-            ) : (
-              <AlertTriangle className="h-4 w-4 text-[#E9A426]" />
-            )}
-          </div>
-          <p className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            {backupOk ? 'সুরক্ষিত' : lastBackupDate ? 'পুরনো ব্যাকআপ' : 'ব্যাকআপ বাকি'}
-          </p>
-          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-            {lastBackupDate
-              ? `সর্বশেষ: ${formatBanglaDateTime(lastBackupAt)}`
-              : 'সেটিংস থেকে প্রথম JSON ব্যাকআপ ডাউনলোড করুন'}
-          </p>
-        </div>
-
-        <div className="xona-glass p-5 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
-              <KeyRound className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" />
-              <span>সুপার অ্যাডমিন 2FA</span>
-            </span>
-            {has2fa ? (
-              <CheckCircle2 className="h-4 w-4 text-[#2FBF71]" />
-            ) : (
-              <Activity className="h-4 w-4 text-[#E9A426]" />
-            )}
-          </div>
-          <p className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            {has2fa ? 'চালু' : 'বন্ধ'}
-          </p>
-          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-            {has2fa
-              ? 'অথেনটিকেটর TOTP সুরক্ষা সক্রিয় আছে'
-              : 'সুপার অ্যাডমিন সুরক্ষায় 2FA চালু করা সুপারিশকৃত'}
-          </p>
-        </div>
-      </div>
+      </section>
 
       {/* Incidents Section */}
       <section className="xona-glass p-5 sm:p-6 space-y-4">
@@ -520,17 +408,17 @@ export function AdminSystemHealthView() {
           <div className="flex items-center gap-2">
             <ShieldAlert className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426]" />
             <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              ইনসিডেন্ট ও সার্ভিস লগ
+              ইনসিডেন্ট লগ
             </h2>
           </div>
 
           <button
             type="button"
-            onClick={() => setShowCreateForm((v) => !v)}
+            onClick={() => setShowCreateForm(true)}
             className="xona-btn-primary px-4 py-2 text-xs cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" />
-            <span>{showCreateForm ? 'ফর্ম বন্ধ করুন' : 'নতুন ইনসিডেন্ট লগ'}</span>
+            <span>নতুন ইনসিডেন্ট</span>
           </button>
         </div>
 
@@ -538,93 +426,6 @@ export function AdminSystemHealthView() {
           <div className="rounded-xl border border-[#2FBF71]/40 bg-[#2FBF71]/10 px-3.5 py-2.5 text-xs font-semibold text-[#177442] dark:text-[#7CE8AB]">
             {feedback}
           </div>
-        )}
-
-        {showCreateForm && (
-          <form
-            onSubmit={handleCreateIncident}
-            className="rounded-2xl border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 p-4 space-y-3"
-          >
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <div className="md:col-span-1">
-                <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
-                  কম্পোনেন্ট
-                </label>
-                <select
-                  value={component}
-                  onChange={(e) => setComponent(e.target.value as SystemIncidentRecord['component'])}
-                  className="xona-input text-xs"
-                >
-                  {Object.entries(COMPONENT_LABELS).map(([k, v]) => (
-                    <option key={k} value={k}>
-                      {v}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
-                  গুরুত্ব
-                </label>
-                <select
-                  value={severity}
-                  onChange={(e) => setSeverity(e.target.value as SystemIncidentSeverity)}
-                  className="xona-input text-xs"
-                >
-                  <option value="minor">সাধারণ (Minor)</option>
-                  <option value="major">গুরুতর (Major)</option>
-                  <option value="critical">জরুরি (Critical)</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
-                  শিরোনাম
-                </label>
-                <input
-                  type="text"
-                  required
-                  maxLength={180}
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="যেমন: Worker ভয়েস কল লেটেন্সি বৃদ্ধি"
-                  className="xona-input text-xs"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
-                বিস্তারিত বিবরণ ও প্রভাব
-              </label>
-              <textarea
-                rows={2}
-                required
-                maxLength={1500}
-                value={details}
-                onChange={(e) => setDetails(e.target.value)}
-                placeholder="কোন সার্ভিসে কী সমস্যা হচ্ছে এবং সমাধানের পদক্ষেপ কী..."
-                className="xona-input text-xs"
-              />
-            </div>
-
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowCreateForm(false)}
-                className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
-              >
-                বাতিল
-              </button>
-              <button
-                type="submit"
-                disabled={savingIncident}
-                className="xona-btn-primary px-5 py-2 text-xs cursor-pointer disabled:opacity-50"
-              >
-                {savingIncident && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                <span>ইনসিডেন্ট যুক্ত করুন</span>
-              </button>
-            </div>
-          </form>
         )}
 
         {loadingIncidents ? (
@@ -639,7 +440,7 @@ export function AdminSystemHealthView() {
               কোনো সক্রিয় বা অতীত ইনসিডেন্ট নেই
             </p>
             <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-              সব সিস্টেম স্বাভাবিকভাবে চলছে। কোনো সমস্যা হলে উপর থেকে নতুন ইনসিডেন্ট লগ করতে পারবেন।
+              কোনো সার্ভিসে সমস্যা দেখা দিলে “নতুন ইনসিডেন্ট” থেকে লগ করতে পারবেন।
             </p>
           </div>
         ) : (
@@ -713,6 +514,126 @@ export function AdminSystemHealthView() {
           </div>
         )}
       </section>
+
+      {/* Slide-over Incident Form Drawer */}
+      {showCreateForm && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-[#06231E]/60 backdrop-blur-sm"
+          onClick={() => setShowCreateForm(false)}
+        >
+          <form
+            onSubmit={handleCreateIncident}
+            onClick={(e) => e.stopPropagation()}
+            className="h-full w-full max-w-md bg-[#FAF6F0] dark:bg-[#0A2E27] border-l border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 shadow-2xl flex flex-col"
+          >
+            <div className="px-6 py-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex items-center justify-between gap-2">
+              <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                নতুন ইনসিডেন্ট লগ
+              </h2>
+              <button
+                type="button"
+                aria-label="ড্রয়ার বন্ধ করুন"
+                onClick={() => setShowCreateForm(false)}
+                className="h-8 w-8 inline-flex items-center justify-center rounded-full border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/16 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto xona-scroll-clean p-6 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
+                  সেবা / কম্পোনেন্ট
+                </label>
+                <select
+                  value={component}
+                  onChange={(e) => setComponent(e.target.value as SystemIncidentRecord['component'])}
+                  className="xona-input text-xs"
+                >
+                  {Object.entries(COMPONENT_LABELS).map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
+                  গুরুত্ব
+                </label>
+                <select
+                  value={severity}
+                  onChange={(e) => setSeverity(e.target.value as SystemIncidentSeverity)}
+                  className="xona-input text-xs"
+                >
+                  <option value="minor">সাধারণ</option>
+                  <option value="major">গুরুতর</option>
+                  <option value="critical">জরুরি</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="flex items-center justify-between text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
+                  <span>শিরোনাম *</span>
+                  {!title.trim() && (
+                    <span className="rounded bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#9A650B] dark:text-[#F6CB73]">
+                      খালি
+                    </span>
+                  )}
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={180}
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="যেমন: Worker ভয়েস কল লেটেন্সি বৃদ্ধি"
+                  className="xona-input text-xs placeholder:italic"
+                />
+              </div>
+
+              <div>
+                <label className="flex items-center justify-between text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
+                  <span>বিস্তারিত বিবরণ ও প্রভাব *</span>
+                  {!details.trim() && (
+                    <span className="rounded bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#9A650B] dark:text-[#F6CB73]">
+                      খালি
+                    </span>
+                  )}
+                </label>
+                <textarea
+                  rows={5}
+                  required
+                  maxLength={1500}
+                  value={details}
+                  onChange={(e) => setDetails(e.target.value)}
+                  placeholder="যেমন: কোন সার্ভিসে কী সমস্যা হচ্ছে এবং সমাধানের পদক্ষেপ কী..."
+                  className="xona-input text-xs placeholder:italic"
+                />
+              </div>
+            </div>
+
+            <div className="px-6 py-4 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowCreateForm(false)}
+                className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="submit"
+                disabled={savingIncident}
+                className="xona-btn-primary px-5 py-2 text-xs cursor-pointer disabled:opacity-50"
+              >
+                {savingIncident && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>ইনসিডেন্ট যুক্ত করুন</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

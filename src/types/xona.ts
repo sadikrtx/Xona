@@ -1275,6 +1275,7 @@ export type AdminTabId =
   | 'calls'
   | 'billing'
   | 'plans'
+  | 'connections'
   | 'launch'
   | 'demo'
   | 'audit'
@@ -1425,7 +1426,7 @@ export function formatCallDuration(seconds: number): string {
 export function getPlanLabel(plan: TenantPlan): string {
   switch (plan) {
     case 'trial':
-      return 'Trial';
+      return 'ট্রায়াল';
     case 'starter':
       return 'Starter';
     case 'growth':

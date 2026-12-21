@@ -1367,7 +1367,7 @@ service cloud.firestore {
             resource == null && (
               isSuperAdmin() || (
                 incoming().siteName == 'Xona' &&
-                (!('workerUrl' in incoming()) || incoming().workerUrl in ['', 'https://xona.muktasadik8.workers.dev']) &&
+                (!('workerUrl' in incoming()) || incoming().workerUrl in ['', 'https://xona.muktasadik8.workers.dev', 'https://xona-test.muktasadik8.workers.dev']) &&
                 (!('trialMinutes' in incoming()) || incoming().trialMinutes == 5) &&
                 !incoming().keys().hasAny([
                   'lastBackupAt', 'lastBackupByEmail', 'defaultSessionIdleMinutes',

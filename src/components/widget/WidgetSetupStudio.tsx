@@ -13,6 +13,7 @@ import {
   Headphones,
   KeyRound,
   Loader2,
+  MessageCircle,
   Palette,
   Phone,
   Plus,
@@ -51,7 +52,7 @@ import { SelfServiceSetupWizard } from './SelfServiceSetupWizard';
 import { SimGatewayStudio } from './SimGatewayStudio';
 import { Sip096SetupStudio } from './Sip096SetupStudio';
 
-type NumbersSubtab = 'list' | 'widget' | '096' | 'sim';
+type NumbersSubtab = 'list' | 'widget' | '096' | 'sim' | 'whatsapp';
 
 interface WidgetSetupStudioProps {
   tenant: TenantRecord | null;
@@ -112,23 +113,25 @@ export function WidgetSetupStudio({
 }: WidgetSetupStudioProps) {
   const { workerUrl, siteName, settingsLoaded } = useSiteSettings();
   const cleanWorkerUrl = (workerUrl || '').trim().replace(/\/+$/, '');
-  const [localChannelView, setLocalChannelView] = useState<'list' | 'widget' | 'sip096' | 'sim'>(
-    initialOpenStudio ? 'widget' : 'list',
-  );
+  const [localChannelView, setLocalChannelView] = useState<
+    'list' | 'widget' | 'sip096' | 'sim' | 'whatsapp'
+  >(initialOpenStudio ? 'widget' : 'list');
 
-  const channelView: 'list' | 'widget' | 'sip096' | 'sim' = onSelectSubtab
+  const channelView: 'list' | 'widget' | 'sip096' | 'sim' | 'whatsapp' = onSelectSubtab
     ? urlSubtab === 'widget'
       ? 'widget'
       : urlSubtab === '096' || urlSubtab === 'sip096'
         ? 'sip096'
         : urlSubtab === 'sim'
           ? 'sim'
-          : initialOpenStudio
-            ? 'widget'
-            : 'list'
+          : urlSubtab === 'whatsapp'
+            ? 'whatsapp'
+            : initialOpenStudio
+              ? 'widget'
+              : 'list'
     : localChannelView;
 
-  const setChannelView = (next: 'list' | 'widget' | 'sip096' | 'sim') => {
+  const setChannelView = (next: 'list' | 'widget' | 'sip096' | 'sim' | 'whatsapp') => {
     if (onSelectSubtab) {
       if (next === 'list') {
         onSelectSubtab(undefined);
@@ -193,6 +196,10 @@ export function WidgetSetupStudio({
     error?: string;
   } | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [waPhoneInput, setWaPhoneInput] = useState('');
+  const [waGreetingInput, setWaGreetingInput] = useState('');
+  const [waQrDataUrl, setWaQrDataUrl] = useState('');
+  const [copiedWaLink, setCopiedWaLink] = useState(false);
 
   // Feedback
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -303,7 +310,7 @@ export function WidgetSetupStudio({
     }
 
     if (!raw.startsWith('https://')) {
-      setOriginError('অবশ্যই https:// দিয়ে শুরু হতে হবে (যেমন: https://example.com)।');
+      setOriginError('অবশ্যই https:// দিয়ে শুরু হতে হবে (যেমন: https://yourshop.com.bd)।');
       return;
     }
 
@@ -311,7 +318,7 @@ export function WidgetSetupStudio({
     try {
       parsed = new URL(raw);
     } catch {
-      setOriginError('সঠিক https:// অরিজিন লিখুন (যেমন: https://example.com)।');
+      setOriginError('সঠিক https:// অরিজিন লিখুন (যেমন: https://yourshop.com.bd)।');
       return;
     }
 
@@ -324,7 +331,7 @@ export function WidgetSetupStudio({
     const hasPath = parsed.pathname !== '/' && parsed.pathname !== '';
     const hadTrailingSlashOnly = raw.endsWith('/') && !hasPath;
     if (hasPath || parsed.search || parsed.hash || hadTrailingSlashOnly) {
-      setOriginError('শুধু মূল অরিজিন দিন, কোনো পাথ বা স্ল্যাশ নয় (যেমন: https://example.com)।');
+      setOriginError('শুধু মূল অরিজিন দিন, কোনো পাথ বা স্ল্যাশ নয় (যেমন: https://yourshop.com.bd)।');
       return;
     }
 
@@ -462,6 +469,39 @@ export function WidgetSetupStudio({
     };
   }, [widgetDirectUrl]);
 
+  const cleanWaDigits = waPhoneInput.replace(/[^\d]/g, '');
+  const normalizedWaPhone = cleanWaDigits.startsWith('880')
+    ? cleanWaDigits
+    : cleanWaDigits.startsWith('01')
+      ? `88${cleanWaDigits}`
+      : cleanWaDigits;
+  const waShareUrl =
+    normalizedWaPhone.length >= 10
+      ? `https://wa.me/${normalizedWaPhone}${waGreetingInput.trim() ? `?text=${encodeURIComponent(waGreetingInput.trim())}` : ''}`
+      : '';
+
+  useEffect(() => {
+    if (!waShareUrl) {
+      setWaQrDataUrl('');
+      return;
+    }
+    let active = true;
+    QRCode.toDataURL(waShareUrl, {
+      width: 280,
+      margin: 2,
+      color: { dark: '#06231E', light: '#FAF6F0' },
+    })
+      .then((url) => {
+        if (active) setWaQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setWaQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [waShareUrl]);
+
   const handleRunInstallCheck = async (overrideUrl?: string, expectedOverride?: string) => {
     const rawTarget = (overrideUrl ?? checkUrlInput).trim();
     const expectedKey = (expectedOverride ?? savedWidgetKey).trim();
@@ -486,7 +526,7 @@ export function WidgetSetupStudio({
         ok: false,
         state: 'error',
         checkedAtLabel,
-        error: 'সঠিক URL লিখুন (যেমন: https://yourshop.com)।',
+        error: 'সঠিক URL লিখুন (যেমন: https://yourshop.com.bd)।',
       });
       return;
     }
@@ -568,7 +608,7 @@ export function WidgetSetupStudio({
       // 1) Try Worker install checker if configured (works on static Firebase Hosting)
       const endpointsToTry: { url: string; via: string }[] = [];
       if (cleanWorkerUrl && !isRelative) {
-        endpointsToTry.push({ url: `${cleanWorkerUrl}/check-widget`, via: 'Worker স্ক্যানার' });
+        endpointsToTry.push({ url: `${cleanWorkerUrl}/check-widget`, via: 'এক্সটার্নাল স্ক্যানার' });
       }
       endpointsToTry.push({ url: '/api/check-widget', via: 'সার্ভার স্ক্যানার' });
 
@@ -729,6 +769,145 @@ export function WidgetSetupStudio({
     );
   }
 
+  if (channelView === 'whatsapp') {
+    return (
+      <div className="space-y-6">
+        <div>
+          <button
+            type="button"
+            onClick={() => setChannelView('list')}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer mb-2"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={2} />
+            <span>সব চ্যানেল</span>
+          </button>
+          <h1 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+            WhatsApp লিংক ও QR কোড
+          </h1>
+          <p className="mt-1 text-sm text-[#355952] dark:text-[#B9CFC9]">
+            কাস্টমার এক ক্লিকে আপনার WhatsApp-এ মেসেজ করতে পারবেন। এটি একটি ডাইরেক্ট লিংক ও QR টুল — স্বয়ংক্রিয় AI চ্যাট বট নয়।
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <section className="lg:col-span-7 xona-glass p-6 space-y-4">
+            <div>
+              <label
+                htmlFor="wa-channel-phone"
+                className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+              >
+                WhatsApp নম্বর *
+              </label>
+              <input
+                id="wa-channel-phone"
+                type="tel"
+                value={waPhoneInput}
+                onChange={(e) => setWaPhoneInput(e.target.value)}
+                placeholder="যেমন: 017XXXXXXXX"
+                className="xona-input font-mono text-sm placeholder:italic"
+              />
+              <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                বাংলাদেশি ১১ সংখ্যার নম্বর লিখলে স্বয়ংক্রিয়ভাবে ৮৮০ কোড যুক্ত হবে।
+              </p>
+            </div>
+
+            <div>
+              <label
+                htmlFor="wa-channel-greeting"
+                className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+              >
+                স্বাগতম বার্তা (ঐচ্ছিক)
+              </label>
+              <textarea
+                id="wa-channel-greeting"
+                rows={3}
+                maxLength={240}
+                value={waGreetingInput}
+                onChange={(e) => setWaGreetingInput(e.target.value)}
+                placeholder="যেমন: আসসালামু আলাইকুম, আমি একটি পণ্য সম্পর্কে জানতে চাই।"
+                className="xona-input text-sm placeholder:italic"
+              />
+            </div>
+
+            {waShareUrl ? (
+              <div className="space-y-3 pt-2">
+                <div className="rounded-xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/70 px-3.5 py-2.5 text-xs font-mono break-all text-[#06231E] dark:text-[#E9A426]">
+                  {waShareUrl}
+                </div>
+                <div className="flex flex-wrap gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(waShareUrl).then(() => {
+                        setCopiedWaLink(true);
+                        window.setTimeout(() => setCopiedWaLink(false), 2000);
+                        showToast('WhatsApp লিংক কপি হয়েছে');
+                      });
+                    }}
+                    className="xona-btn-primary px-5 py-2.5 text-xs sm:text-sm cursor-pointer"
+                  >
+                    {copiedWaLink ? (
+                      <>
+                        <Check className="h-4 w-4" strokeWidth={2.4} />
+                        <span>কপি হয়েছে</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-4 w-4" strokeWidth={2} />
+                        <span>লিংক কপি করুন</span>
+                      </>
+                    )}
+                  </button>
+                  {waQrDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const a = document.createElement('a');
+                        a.href = waQrDataUrl;
+                        a.download = `whatsapp-qr-${normalizedWaPhone}.png`;
+                        document.body.appendChild(a);
+                        a.click();
+                        document.body.removeChild(a);
+                        showToast('WhatsApp QR ডাউনলোড হয়েছে');
+                      }}
+                      className="xona-btn-secondary px-4 py-2.5 text-xs sm:text-sm cursor-pointer"
+                    >
+                      <Download className="h-4 w-4" strokeWidth={2} />
+                      <span>QR PNG ডাউনলোড</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-[#9A650B] dark:text-[#F6CB73]">
+                সঠিক WhatsApp নম্বর লিখলে লিংক ও QR কোড সাথে সাথে তৈরি হবে।
+              </p>
+            )}
+          </section>
+
+          <aside className="lg:col-span-5 xona-glass p-6 flex flex-col items-center text-center space-y-4">
+            <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              QR প্রিভিউ
+            </h2>
+            <div className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/15 bg-[#FAF6F0] p-4">
+              {waQrDataUrl ? (
+                <img src={waQrDataUrl} alt="WhatsApp QR কোড" className="h-44 w-44 object-contain" />
+              ) : (
+                <div className="h-44 w-44 flex flex-col items-center justify-center gap-2 text-xs text-[#4C7169]">
+                  <QrCode className="h-8 w-8 opacity-40" strokeWidth={1.6} />
+                  <span>নম্বর দিলে QR দেখাবে</span>
+                </div>
+              )}
+            </div>
+            <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
+              দোকানের কাউন্টার, ভিজিটিং কার্ড বা Facebook পেজে এই QR ও লিংক ব্যবহার করতে পারবেন।
+            </p>
+          </aside>
+        </div>
+      </div>
+    );
+  }
+
   if (channelView === 'list') {
     const websiteReady = Boolean(savedWidgetKey && savedOrigins.length > 0);
     const sipConfigured = Boolean(sipSettings?.sipNumber?.trim() && sipSettings?.wssUrl?.trim());
@@ -746,10 +925,10 @@ export function WidgetSetupStudio({
             <span className="text-xs font-semibold">কল চ্যানেল</span>
           </div>
           <h1 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            কল চ্যানেল ও নাম্বার সেটআপ
+            কল চ্যানেল সেটআপ
           </h1>
           <p className="mt-2 text-sm sm:text-base text-[#355952] dark:text-[#B9CFC9]">
-            ওয়েবসাইট কল উইজেট, 096 IPTSP নাম্বার এবং আপনার নিজের SIM গেটওয়ে এখান থেকে যুক্ত ও পরিচালনা করুন।
+            ওয়েবসাইট কল উইজেট, 096 IPTSP নাম্বার, নিজের SIM গেটওয়ে এবং WhatsApp লিংক এখান থেকে পরিচালনা করুন।
           </p>
         </div>
 
@@ -762,7 +941,7 @@ export function WidgetSetupStudio({
           onOpenSim={() => setChannelView('sim')}
         />
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
           {/* Card 1: ওয়েবসাইট কল উইজেট (LIVE & INTERACTIVE) */}
           <button
             type="button"
@@ -882,6 +1061,37 @@ export function WidgetSetupStudio({
             </div>
             <div className="mt-6 pt-4 border-t border-[#E9A426]/25 flex items-center justify-between text-sm font-bold text-[#0E6B5C] dark:text-[#E9A426]">
               <span>{simPaired ? 'SIM গেটওয়ে দেখুন' : 'ফোন পেয়ার করুন'}</span>
+              <ArrowUpRight
+                className="h-4 w-4 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+                strokeWidth={2.2}
+              />
+            </div>
+          </button>
+
+          {/* Card 4: WhatsApp লিংক ও QR */}
+          <button
+            type="button"
+            onClick={() => setChannelView('whatsapp')}
+            className="text-left xona-glass-elevated xona-card-lift p-6 sm:p-7 flex flex-col justify-between min-h-[260px] cursor-pointer group"
+          >
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-[#25D366]/18 text-[#15803D] dark:text-[#6EE7A8]">
+                  <MessageCircle className="h-5 w-5" strokeWidth={1.9} />
+                </div>
+                <span className="text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+                  লিংক ও QR
+                </span>
+              </div>
+              <h2 className="mt-6 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                WhatsApp চ্যানেল
+              </h2>
+              <p className="mt-2.5 text-sm leading-relaxed text-[#355952] dark:text-[#B9CFC9]">
+                কাস্টমারদের জন্য স্বাগতম বার্তাসহ ডাইরেক্ট WhatsApp লিংক ও প্রিন্টযোগ্য QR কোড তৈরি করুন।
+              </p>
+            </div>
+            <div className="mt-6 pt-4 border-t border-[#E9A426]/25 flex items-center justify-between text-sm font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+              <span>লিংক ও QR তৈরি করুন</span>
               <ArrowUpRight
                 className="h-4 w-4 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
                 strokeWidth={2.2}
@@ -1050,8 +1260,8 @@ export function WidgetSetupStudio({
                   setOriginInput(e.target.value);
                   if (originError) setOriginError(null);
                 }}
-                placeholder="https://example.com"
-                className="xona-input font-mono text-sm flex-1"
+                placeholder="যেমন: https://yourshop.com.bd"
+                className="xona-input font-mono text-sm flex-1 placeholder:italic"
               />
               <button
                 type="submit"
@@ -1191,8 +1401,8 @@ export function WidgetSetupStudio({
                   maxLength={160}
                   value={welcomeText}
                   onChange={(e) => setWelcomeText(e.target.value)}
-                  placeholder="কল করে কথা বলুন"
-                  className="xona-input"
+                  placeholder="যেমন: কল করে কথা বলুন"
+                  className="xona-input placeholder:italic"
                 />
               </div>
 
@@ -1399,8 +1609,8 @@ export function WidgetSetupStudio({
                 type="text"
                 value={checkUrlInput}
                 onChange={(e) => setCheckUrlInput(e.target.value)}
-                placeholder="https://yourwebsite.com"
-                className="xona-input font-mono text-sm flex-1"
+                placeholder="যেমন: https://yourshop.com.bd"
+                className="xona-input font-mono text-sm flex-1 placeholder:italic"
               />
               <button
                 type="submit"

@@ -11,6 +11,7 @@ import {
 import { formatBnBdt, formatBnNumber } from './billingUtils';
 import { ACTIVE_APP_ORIGIN, IS_TEST } from './environment';
 import { DEFAULT_DEMO_ALLOWED_ORIGINS, getDhakaDateKey, mergeLaunchSettings } from './launchDefaults';
+import { SUPPORT_TENANT_ID } from './supportKnowledge';
 import type {
   AdminAuditCategory,
   BillingPlanRecord,
@@ -844,8 +845,10 @@ export function computeChurnMetrics(
   tenants: TenantRecord[],
   lastCallMsByTenant: Record<string, number>,
   nowMs: number = Date.now(),
+  extraExcludeIds: string[] = [],
 ): PlatformChurnMetrics {
-  const merchants = tenants.filter((t) => t.tenantId !== DEMO_TENANT_ID);
+  const excludedIds = new Set([DEMO_TENANT_ID, SUPPORT_TENANT_ID, ...extraExcludeIds].filter(Boolean));
+  const merchants = tenants.filter((t) => !excludedIds.has(t.tenantId));
   const totalMerchants = merchants.length;
   let activeCount = 0;
   let pausedCount = 0;

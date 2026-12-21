@@ -6,7 +6,6 @@ import {
   Check,
   Clock,
   Copy,
-  Cpu,
   DatabaseBackup,
   Download,
   ExternalLink,
@@ -16,6 +15,7 @@ import {
   KeyRound,
   Loader2,
   MessageCircle,
+  Plug,
   Plus,
   QrCode,
   RotateCcw,
@@ -50,13 +50,7 @@ import {
   type BackupPreviewSummary,
 } from '../../lib/adminAuditUtils';
 import { logAdminAudit } from '../../lib/adminOpsUtils';
-import {
-  DEFAULT_PAYVERIFY_BASE_URL,
-  DEFAULT_PAYVERIFY_WEB_URL,
-  formatBnNumber,
-  translateFirestoreBillingError,
-} from '../../lib/billingUtils';
-import { APP_ENV, IS_TEST } from '../../lib/environment';
+import { formatBnNumber } from '../../lib/billingUtils';
 import { adminDb as db } from '../../lib/firebase';
 import {
   buildOtpAuthUri,
@@ -76,40 +70,41 @@ import {
 import {
   formatBanglaDateTime,
   toBanglaNumber,
+  type AdminTabId,
   type PaymentSettings,
   type TenantRecord,
 } from '../../types/xona';
-import { BrainWorkerCard } from './BrainWorkerCard';
-import { PayVerifyConnectionCard } from './PayVerifyConnectionCard';
-import { XadikConnectionCard } from './XadikConnectionCard';
 
 interface AdminSettingsViewProps {
   tenants: TenantRecord[];
   initialSection?: string | null;
   onSectionHandled?: () => void;
+  onNavigateTab?: (tab: AdminTabId, subtab?: string) => void;
 }
 
-type SettingsSectionId =
-  | 'settings-identity'
-  | 'settings-connections'
-  | 'settings-payment'
-  | 'settings-limits'
-  | 'settings-security'
-  | 'settings-backup';
+type SettingsSubTabId = 'identity' | 'limits' | 'security' | 'backup';
 
-const SETTINGS_NAV_SECTIONS: { id: SettingsSectionId; label: string }[] = [
-  { id: 'settings-identity', label: 'পরিচিতি' },
-  { id: 'settings-connections', label: 'কানেকশন' },
-  { id: 'settings-payment', label: 'পেমেন্ট' },
-  { id: 'settings-limits', label: 'ট্রায়াল ও সীমা' },
-  { id: 'settings-security', label: 'নিরাপত্তা' },
-  { id: 'settings-backup', label: 'ব্যাকআপ' },
+const SETTINGS_NAV_SECTIONS: { id: SettingsSubTabId; label: string }[] = [
+  { id: 'identity', label: 'পরিচিতি' },
+  { id: 'limits', label: 'ট্রায়াল ও সীমা' },
+  { id: 'security', label: 'নিরাপত্তা' },
+  { id: 'backup', label: 'ব্যাকআপ' },
 ];
+
+function mapSectionToSettingsSubTab(targetId: string): SettingsSubTabId {
+  if (targetId === 'limits' || targetId === 'settings-limits') return 'limits';
+  if (targetId === 'security' || targetId === 'settings-security' || targetId === 'settings-2fa') {
+    return 'security';
+  }
+  if (targetId === 'backup' || targetId === 'settings-backup') return 'backup';
+  return 'identity';
+}
 
 export function AdminSettingsView({
   tenants,
   initialSection,
   onSectionHandled,
+  onNavigateTab,
 }: AdminSettingsViewProps) {
   const {
     adminUser: user,
@@ -120,6 +115,8 @@ export function AdminSettingsView({
     siteName,
     workerUrl,
     trialMinutes,
+    launchSettings,
+    launchLoaded,
     siteSettingsDoc,
     platformSecurity,
     lastBackupAt,
@@ -128,19 +125,20 @@ export function AdminSettingsView({
     updateTrialMinutes,
     updateDefaultAbuseAndIdle,
     updatePlatformSecuritySettings,
+    updateLaunchSection,
     markBackupCompleted,
   } = useSiteSettings();
 
-  const [activeNavId, setActiveNavId] = useState<SettingsSectionId>('settings-identity');
+  const [activeNavId, setActiveNavId] = useState<SettingsSubTabId>('identity');
 
   // Card A: Branding
   const [draftSiteName, setDraftSiteName] = useState(siteName);
   const [savingBrand, setSavingBrand] = useState(false);
 
-  // Card B: Support WhatsApp (stored in settings/payment.supportWhatsApp without touching PayVerify credentials)
-  const [supportWhatsApp, setSupportWhatsApp] = useState('');
+  // Card B: Legacy Support WhatsApp fallback (canonical source is launch.contact.whatsapp)
+  const [legacySupportWhatsApp, setLegacySupportWhatsApp] = useState('');
   const [supportLoaded, setSupportLoaded] = useState(false);
-  const [savingSupport, setSavingSupport] = useState(false);
+  const [syncingSupport, setSyncingSupport] = useState(false);
 
   // Card F & G: Trial & Platform Default Limits
   const [draftTrialMinutes, setDraftTrialMinutes] = useState(trialMinutes);
@@ -211,9 +209,11 @@ export function AdminSettingsView({
       (snap) => {
         if (snap.exists()) {
           const data = snap.data() as PaymentSettings;
-          setSupportWhatsApp(typeof data.supportWhatsApp === 'string' ? data.supportWhatsApp : '');
+          setLegacySupportWhatsApp(
+            typeof data.supportWhatsApp === 'string' ? data.supportWhatsApp : '',
+          );
         } else {
-          setSupportWhatsApp('');
+          setLegacySupportWhatsApp('');
         }
         setSupportLoaded(true);
       },
@@ -295,14 +295,7 @@ export function AdminSettingsView({
   }, [user?.email]);
 
   const scrollToSection = (targetId: string) => {
-    const matchedNav = SETTINGS_NAV_SECTIONS.find((s) => s.id === targetId);
-    if (matchedNav) {
-      setActiveNavId(matchedNav.id);
-    } else if (targetId === 'settings-worker' || targetId === 'settings-xadik') {
-      setActiveNavId('settings-connections');
-    } else if (targetId === 'settings-2fa') {
-      setActiveNavId('settings-security');
-    }
+    setActiveNavId(mapSectionToSettingsSubTab(targetId));
     window.requestAnimationFrame(() => {
       const el = document.getElementById(targetId);
       if (el) {
@@ -355,60 +348,45 @@ export function AdminSettingsView({
     }
   };
 
-  const handleSaveSupportWhatsApp = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const launchWhatsapp = (launchSettings.contact?.whatsapp || '').trim();
+  const legacyWhatsapp = legacySupportWhatsApp.trim();
+  const displaySupportWhatsapp = launchWhatsapp || legacyWhatsapp;
+  const needsWhatsappSync = Boolean(!launchWhatsapp && legacyWhatsapp);
+
+  const handleSyncLegacyWhatsAppToLaunch = async () => {
+    if (!needsWhatsappSync || syncingSupport) return;
     setErrorMsg(null);
-    const cleanSupport = supportWhatsApp.trim().slice(0, 30);
-
-    setSavingSupport(true);
+    setSyncingSupport(true);
     try {
-      const paymentRef = doc(db, 'settings', 'payment');
-      const existingSnap = await getDoc(paymentRef);
-
-      if (existingSnap.exists()) {
-        await setDoc(
-          paymentRef,
-          {
-            supportWhatsApp: cleanSupport || null,
-            updatedAt: serverTimestamp(),
+      await updateLaunchSection(
+        'contact',
+        {
+          contact: {
+            ...launchSettings.contact,
+            whatsapp: legacyWhatsapp,
           },
-          { merge: true },
-        );
-      } else {
-        await setDoc(
-          paymentRef,
-          {
-            payVerifyEnabled: false,
-            payBaseUrl: IS_TEST ? '' : DEFAULT_PAYVERIFY_BASE_URL,
-            payWebUrl: IS_TEST ? '' : DEFAULT_PAYVERIFY_WEB_URL,
-            supportWhatsApp: cleanSupport || null,
-            environment: APP_ENV,
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true },
-        );
-      }
-
+        },
+        `সাপোর্ট WhatsApp লঞ্চ কন্ট্রোলের যোগাযোগ সেকশনে সিঙ্ক (${legacyWhatsapp})`,
+        user?.uid,
+        user?.email,
+      );
       if (user?.email) {
         void logAdminAudit(db, {
-          action: 'update_support_whatsapp',
+          action: 'sync_support_whatsapp_to_launch',
           category: 'settings',
           targetType: 'settings',
-          targetId: 'payment',
-          targetLabel: 'সাপোর্ট যোগাযোগ (WhatsApp)',
-          details: cleanSupport
-            ? `সাপোর্ট WhatsApp আপডেট: ${cleanSupport}`
-            : 'সাপোর্ট WhatsApp মুছে ফেলা হয়েছে',
+          targetId: 'launch',
+          targetLabel: 'সাপোর্ট WhatsApp সিঙ্ক',
+          details: `লিগ্যাসি মান লঞ্চ কন্ট্রোল → যোগাযোগে সিঙ্ক করা হয়েছে: ${legacyWhatsapp}`,
           actorUid: user.uid,
           actorEmail: user.email,
         });
       }
-
-      showToast('সাপোর্ট যোগাযোগ সংরক্ষিত হয়েছে');
-    } catch (err) {
-      setErrorMsg(translateFirestoreBillingError(err, 'payment'));
+      showToast('সাপোর্ট WhatsApp লঞ্চ কন্ট্রোলে সিঙ্ক হয়েছে');
+    } catch {
+      setErrorMsg('সাপোর্ট WhatsApp সিঙ্ক করা যায়নি। পুনরায় চেষ্টা করুন।');
     } finally {
-      setSavingSupport(false);
+      setSyncingSupport(false);
     }
   };
 
@@ -975,34 +953,67 @@ export function AdminSettingsView({
     }
   };
 
+  const savingAnyLimits = savingTrial || savingDefaults;
+
+  const handleSaveAllLimits = async () => {
+    if (savingAnyLimits) return;
+    setErrorMsg(null);
+    const prevTrial = trialMinutes;
+
+    setSavingTrial(true);
+    setSavingDefaults(true);
+    try {
+      await updateTrialMinutes(draftTrialMinutes);
+      await updateDefaultAbuseAndIdle({
+        defaultSessionIdleMinutes: defaultIdleMins,
+        defaultWidgetRateLimitPerMinute: defaultWidgetRate,
+        defaultMaxCallDurationMinutes: defaultMaxDuration,
+        defaultDailyMinuteCap: defaultDailyCap,
+      });
+      if (user?.email) {
+        void logAdminAudit(db, {
+          action: 'update_trial_and_limits',
+          category: 'settings',
+          targetType: 'settings',
+          targetId: 'site',
+          targetLabel: 'ট্রায়াল ও ডিফল্ট সীমা',
+          details: `ট্রায়াল: ${formatBnNumber(prevTrial)} → ${formatBnNumber(draftTrialMinutes)} মিনিট · সর্বোচ্চ কল: ${formatBnNumber(defaultMaxDuration)} মিনিট · দৈনিক ক্যাপ: ${formatBnNumber(defaultDailyCap)} মিনিট · রেট: ${formatBnNumber(defaultWidgetRate)}/মিনিট · সেশন: ${formatBnNumber(defaultIdleMins)} মিনিট`,
+          actorUid: user.uid,
+          actorEmail: user.email,
+        });
+      }
+      showToast('ট্রায়াল ও সীমা সফলভাবে সেভ হয়েছে');
+    } catch {
+      setErrorMsg('ট্রায়াল ও সীমা সংরক্ষণ করা যায়নি।');
+    } finally {
+      setSavingTrial(false);
+      setSavingDefaults(false);
+    }
+  };
+
   const has2fa = Boolean(totpEnabled || platformSecurity.adminTotpEnabled);
 
   return (
-    <div className="space-y-6">
-      {/* Page Header */}
+    <div className="space-y-5 pb-10">
+      {/* Compact Header Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="text-xs sm:text-sm font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-            সুপার অ্যাডমিন · প্ল্যাটফর্ম ও সংযোগ
-          </p>
-          <h1 className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            অ্যাডমিন সেটিংস
-          </h1>
-        </div>
+        <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+          পরিচিতি, ট্রায়াল ও সীমা, নিরাপত্তা ও ব্যাকআপ প্রতিটি ট্যাব আলাদাভাবে সাজানো।
+        </p>
 
         <Link
           to="/status"
           target="_blank"
           rel="noopener noreferrer"
-          className="xona-btn-secondary px-4 py-2 text-xs font-semibold whitespace-nowrap"
+          className="xona-btn-secondary px-3.5 py-2 text-xs font-semibold whitespace-nowrap"
         >
           <Activity className="h-3.5 w-3.5 text-[#2FBF71]" strokeWidth={2} />
-          <span>পাবলিক স্ট্যাটাস পেজ (/status)</span>
+          <span>পাবলিক স্ট্যাটাস (/status)</span>
           <ExternalLink className="h-3 w-3 opacity-70" />
         </Link>
       </div>
 
-      {/* Compact Top Status Strip (links directly to respective cards; replaces duplicate bottom checklist) */}
+      {/* Compact Top Status Strip */}
       <div
         aria-label="দ্রুত অবস্থা সংক্ষেপ"
         className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/80 dark:bg-[#0A2E27]/70 px-3.5 py-2.5 text-xs"
@@ -1033,8 +1044,8 @@ export function AdminSettingsView({
           <DatabaseBackup
             className={`h-3.5 w-3.5 shrink-0 ${lastBackupAt ? 'text-[#2FBF71]' : 'text-[#E9A426]'}`}
           />
-          <span className="text-[#4C7169] dark:text-[#B9CFC9]">সর্বশেষ ব্যাকআপ:</span>
-          <span className="text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+          <span className="text-[#4C7169] dark:text-[#B9CFC9]">ব্যাকআপ:</span>
+          <span className="text-[#06231E] dark:text-[#FAF6F0] xona-digits">
             {lastBackupAt ? formatBanglaDateTime(lastBackupAt) : 'নেওয়া হয়নি'}
           </span>
         </button>
@@ -1045,43 +1056,41 @@ export function AdminSettingsView({
 
         <button
           type="button"
-          onClick={() => scrollToSection('settings-worker')}
+          onClick={() => onNavigateTab?.('connections')}
           className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 font-semibold hover:bg-[#0E6B5C]/10 dark:hover:bg-[#FAF6F0]/10 transition-colors cursor-pointer"
         >
-          <Cpu
+          <Plug
             className={`h-3.5 w-3.5 shrink-0 ${workerUrl ? 'text-[#2FBF71]' : 'text-[#E9A426]'}`}
           />
-          <span className="text-[#4C7169] dark:text-[#B9CFC9]">Worker:</span>
+          <span className="text-[#4C7169] dark:text-[#B9CFC9]">কানেকশন:</span>
           <span className={workerUrl ? 'text-[#177442] dark:text-[#7CE8AB]' : 'text-[#8F5F09] dark:text-[#E9A426]'}>
-            {workerUrl ? 'কনফিগার করা' : 'সেট নেই'}
+            {workerUrl ? 'কানেকশন ট্যাব দেখুন' : 'সেটআপ বাকি'}
           </span>
         </button>
       </div>
 
-      {/* Sticky In-Page Section Nav Chips (single compact row, mobile sticky height safe) */}
+      {/* 4 Sub-Tabs: পরিচিতি / ট্রায়াল ও সীমা / নিরাপত্তা / ব্যাকআপ */}
       <nav
-        aria-label="সেটিংস সেকশন ন্যাভিগেশন"
-        className="sticky top-2 z-20 rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 bg-[#FAF6F0]/95 dark:bg-[#082A24]/95 backdrop-blur-md px-2 py-1.5 shadow-sm"
+        aria-label="সেটিংস সাব-ট্যাব"
+        className="flex flex-wrap items-center gap-2 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 pb-3"
       >
-        <div className="flex items-center gap-1.5 overflow-x-auto xona-scroll-clean">
-          {SETTINGS_NAV_SECTIONS.map((sec) => {
-            const isActive = activeNavId === sec.id;
-            return (
-              <button
-                key={sec.id}
-                type="button"
-                onClick={() => scrollToSection(sec.id)}
-                className={`rounded-xl px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  isActive
-                    ? 'bg-[#0E6B5C] text-[#FAF6F0] dark:bg-[#E9A426] dark:text-[#06231E]'
-                    : 'text-[#355952] dark:text-[#B9CFC9] hover:bg-[#0E6B5C]/10 dark:hover:bg-[#FAF6F0]/10'
-                }`}
-              >
-                {sec.label}
-              </button>
-            );
-          })}
-        </div>
+        {SETTINGS_NAV_SECTIONS.map((sec) => {
+          const isActive = activeNavId === sec.id;
+          return (
+            <button
+              key={sec.id}
+              type="button"
+              onClick={() => setActiveNavId(sec.id)}
+              className={`rounded-xl px-4 py-2 text-xs font-bold border whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                isActive
+                  ? 'border-[#0E6B5C] bg-[#0E6B5C] text-[#FAF6F0] dark:border-[#E9A426] dark:bg-[#E9A426] dark:text-[#06231E]'
+                  : 'border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9] hover:border-[#0E6B5C]/45'
+              }`}
+            >
+              {sec.label}
+            </button>
+          );
+        })}
       </nav>
 
       {errorMsg && (
@@ -1096,13 +1105,10 @@ export function AdminSettingsView({
         </div>
       )}
 
-      {/* ==================== SECTION 1: পরিচিতি ==================== */}
+      {/* ==================== TAB 1: পরিচিতি ==================== */}
+      {activeNavId === 'identity' && (
+      <div className="space-y-5">
       <section id="settings-identity" className="scroll-mt-24 space-y-4">
-        <div className="px-1">
-          <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            পরিচিতি
-          </h2>
-        </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Card A: সাইটের নাম ও ব্র্যান্ডিং */}
@@ -1167,122 +1173,123 @@ export function AdminSettingsView({
             </form>
           </section>
 
-          {/* Card B: সাপোর্ট যোগাযোগ */}
+          {/* Card B: সাপোর্ট WhatsApp (Read-only sync from লঞ্চ কন্ট্রোল → যোগাযোগ) */}
           <section className="lg:col-span-6 xona-glass p-6 sm:p-7 flex flex-col justify-between space-y-5">
             <div>
               <div className="flex items-start justify-between gap-3 pb-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
                 <div>
                   <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
                     <MessageCircle className="h-4 w-4" strokeWidth={1.8} />
-                    <span>পরিচিতি</span>
+                    <span>পরিচিতি · সিঙ্কড</span>
                   </p>
                   <h3 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                    সাপোর্ট যোগাযোগ
+                    সাপোর্ট WhatsApp
                   </h3>
                 </div>
                 <span
                   className={`rounded-full px-3 py-1 text-xs font-bold whitespace-nowrap shrink-0 ${
-                    supportWhatsApp.trim()
+                    launchWhatsapp
                       ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
-                      : 'bg-[#E9A426]/15 text-[#8F5F09] dark:text-[#E9A426]'
+                      : needsWhatsappSync
+                        ? 'bg-[#E9A426]/15 text-[#8F5F09] dark:text-[#E9A426]'
+                        : 'bg-[#0E6B5C]/10 text-[#4C7169] dark:bg-[#FAF6F0]/10 dark:text-[#B9CFC9]'
                   }`}
                 >
-                  {supportWhatsApp.trim() ? 'সেট করা' : 'সেট নেই'}
+                  {launchWhatsapp ? 'সিঙ্কড' : needsWhatsappSync ? 'সিঙ্ক বাকি' : 'খালি'}
                 </span>
               </div>
 
               <p className="mt-3 text-xs sm:text-sm text-[#355952] dark:text-[#B9CFC9] leading-relaxed">
-                মার্চেন্ট বিলিং ও পেমেন্ট সহায়তার জন্য প্রদর্শিত সাপোর্ট WhatsApp নাম্বার।
+                সাপোর্ট ও পাবলিক যোগাযোগের একমাত্র উৎস হলো <strong>লঞ্চ কন্ট্রোল → যোগাযোগ</strong>। এখান থেকে আলাদা ইনপুট সরিয়ে নেওয়া হয়েছে।
               </p>
             </div>
 
-            {!supportLoaded ? (
+            {!supportLoaded || !launchLoaded ? (
               <div className="h-24 rounded-2xl bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/8 animate-pulse" />
             ) : (
-              <form onSubmit={(e) => void handleSaveSupportWhatsApp(e)} className="space-y-4">
-                <div>
-                  <label
-                    htmlFor="admin-support-whatsapp"
-                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
-                  >
-                    সাপোর্ট WhatsApp নাম্বার (ঐচ্ছিক)
-                  </label>
-                  <div className="relative">
-                    <MessageCircle
-                      className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#4C7169] dark:text-[#B9CFC9]"
-                      strokeWidth={1.8}
-                    />
-                    <input
-                      id="admin-support-whatsapp"
-                      type="text"
-                      maxLength={30}
-                      value={supportWhatsApp}
-                      onChange={(e) => setSupportWhatsApp(e.target.value)}
-                      placeholder="01XXXXXXXXX"
-                      className="xona-input pl-10 font-mono text-sm"
-                    />
-                  </div>
+              <div className="space-y-4">
+                <div className="rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 px-4 py-3.5 space-y-1">
+                  <p className="text-[11px] font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+                    বর্তমান সাপোর্ট WhatsApp নম্বর
+                  </p>
+                  {displaySupportWhatsapp ? (
+                    <p className="font-mono text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                      {displaySupportWhatsapp}
+                    </p>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                        খালি
+                      </span>
+                      <span className="text-xs italic text-[#4C7169]/75 dark:text-[#B9CFC9]/75">
+                        যেমন: ০১৭১২-৩৪৫৬৭৮ (যোগাযোগ ট্যাব থেকে যোগ করুন)
+                      </span>
+                    </div>
+                  )}
+                  {needsWhatsappSync && (
+                    <p className="text-[11px] text-[#8F5F09] dark:text-[#E9A426] pt-1">
+                      পুরোনো পেমেন্ট সেটিংস থেকে এই নম্বরটি পাওয়া গেছে — এক ক্লিকে লঞ্চ কন্ট্রোল → যোগাযোগে সিঙ্ক করুন।
+                    </p>
+                  )}
                 </div>
 
-                <button
-                  type="submit"
-                  disabled={savingSupport}
-                  className="xona-btn-primary px-5 py-2.5 text-xs sm:text-sm cursor-pointer disabled:opacity-55"
-                >
-                  {savingSupport ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
-                      <span>সংরক্ষণ হচ্ছে...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Save className="h-4 w-4" strokeWidth={2} />
-                      <span>সংরক্ষণ করুন</span>
-                    </>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {needsWhatsappSync && (
+                    <button
+                      type="button"
+                      disabled={syncingSupport}
+                      onClick={() => void handleSyncLegacyWhatsAppToLaunch()}
+                      className="xona-btn-primary px-4 py-2.5 text-xs font-bold cursor-pointer disabled:opacity-55"
+                    >
+                      {syncingSupport ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RotateCcw className="h-3.5 w-3.5" />
+                      )}
+                      <span>{syncingSupport ? 'সিঙ্ক হচ্ছে...' : 'লঞ্চ কন্ট্রোলে সিঙ্ক করুন'}</span>
+                    </button>
                   )}
-                </button>
-              </form>
+
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab?.('launch', 'contact')}
+                    className="xona-btn-secondary px-4 py-2.5 text-xs font-bold cursor-pointer"
+                  >
+                    <span>লঞ্চ কন্ট্রোল → যোগাযোগ</span>
+                    <ExternalLink className="h-3.5 w-3.5 opacity-75" />
+                  </button>
+                </div>
+              </div>
             )}
           </section>
         </div>
       </section>
 
-      {/* ==================== SECTION 2: কানেকশন ==================== */}
-      <section id="settings-connections" className="scroll-mt-24 space-y-4">
-        <div className="px-1">
-          <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            কানেকশন
-          </h2>
-        </div>
+      <div className="sticky bottom-3 z-20 rounded-2xl border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/14 bg-[#FAF6F0]/95 dark:bg-[#082A24]/95 backdrop-blur-md px-4 py-3 shadow-lg flex flex-wrap items-center justify-between gap-3">
+        <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+          শুধুমাত্র এই ট্যাবের পরিচিতি (সাইটের নাম) সেভ হবে।
+        </p>
+        <button
+          type="button"
+          disabled={savingBrand}
+          onClick={(e) => void handleSaveBrand(e)}
+          className="xona-btn-primary px-5 py-2.5 text-xs font-bold cursor-pointer disabled:opacity-55 shrink-0"
+        >
+          {savingBrand ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Save className="h-3.5 w-3.5" />
+          )}
+          <span>{savingBrand ? 'সেভ হচ্ছে...' : 'পরিচিতি সেভ করুন'}</span>
+        </button>
+      </div>
+      </div>
+      )}
 
-        <div className="space-y-5">
-          {/* Card C: Brain Worker */}
-          <BrainWorkerCard id="settings-worker" />
-          {/* Card D: XADIK AI সাপোর্ট সংযোগ */}
-          <XadikConnectionCard id="settings-xadik" />
-        </div>
-      </section>
-
-      {/* ==================== SECTION 3: পেমেন্ট ==================== */}
-      <section className="space-y-4">
-        <div className="px-1">
-          <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            পেমেন্ট
-          </h2>
-        </div>
-
-        {/* Card E: PayVerify সংযোগ */}
-        <PayVerifyConnectionCard id="settings-payment" />
-      </section>
-
-      {/* ==================== SECTION 4: ট্রায়াল ও সীমা ==================== */}
+      {/* ==================== TAB 2: ট্রায়াল ও সীমা ==================== */}
+      {activeNavId === 'limits' && (
+      <div className="space-y-5">
       <section id="settings-limits" className="scroll-mt-24 space-y-4">
-        <div className="px-1">
-          <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            ট্রায়াল ও সীমা
-          </h2>
-        </div>
-
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Card F: ফ্রি ট্রায়াল */}
           <section className="lg:col-span-5 xona-glass p-6 sm:p-7 space-y-5">
@@ -1460,14 +1467,30 @@ export function AdminSettingsView({
           </section>
         </div>
       </section>
+      <div className="sticky bottom-3 z-20 rounded-2xl border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/14 bg-[#FAF6F0]/95 dark:bg-[#082A24]/95 backdrop-blur-md px-4 py-3 shadow-lg flex flex-wrap items-center justify-between gap-3">
+        <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+          ফ্রি ট্রায়াল ও ডিফল্ট কল সীমা একসাথে সেভ হবে।
+        </p>
+        <button
+          type="button"
+          disabled={savingAnyLimits}
+          onClick={() => void handleSaveAllLimits()}
+          className="xona-btn-primary px-5 py-2.5 text-xs font-bold cursor-pointer disabled:opacity-55 shrink-0"
+        >
+          {savingAnyLimits ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Save className="h-3.5 w-3.5" />
+          )}
+          <span>{savingAnyLimits ? 'সেভ হচ্ছে...' : 'ট্রায়াল ও সীমা সেভ করুন'}</span>
+        </button>
+      </div>
+      </div>
+      )}
 
-      {/* ==================== SECTION 5: নিরাপত্তা ==================== */}
+      {/* ==================== TAB 4: নিরাপত্তা ==================== */}
+      {activeNavId === 'security' && (
       <section id="settings-security" className="scroll-mt-24 space-y-4">
-        <div className="px-1">
-          <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            নিরাপত্তা
-          </h2>
-        </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Card H: সুপার অ্যাডমিন 2FA */}
@@ -1703,8 +1726,8 @@ export function AdminSettingsView({
                 setNewSuperAdminEmail(e.target.value);
                 if (superAdminErr) setSuperAdminErr(null);
               }}
-              placeholder="নতুন সুপার অ্যাডমিন ইমেইল লিখুন (যেমন: admin@company.com)"
-              className="xona-input text-sm flex-1"
+              placeholder="যেমন: admin@company.com"
+              className="xona-input text-sm flex-1 placeholder:italic placeholder:opacity-60"
             />
             <button
               type="submit"
@@ -1774,14 +1797,11 @@ export function AdminSettingsView({
           )}
         </section>
       </section>
+      )}
 
-      {/* ==================== SECTION 6: ব্যাকআপ ==================== */}
+      {/* ==================== TAB 5: ব্যাকআপ ==================== */}
+      {activeNavId === 'backup' && (
       <section id="settings-backup" className="scroll-mt-24 space-y-4">
-        <div className="px-1">
-          <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            ব্যাকআপ
-          </h2>
-        </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Card K: ব্যাকআপ ডাউনলোড */}
@@ -1820,7 +1840,7 @@ export function AdminSettingsView({
             </div>
 
             <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
-              রপ্তানি করা JSON ব্যাকআপে সেটিংস, বিলিং প্ল্যান ও টেন্যান্ট রেকর্ড থাকে — এবং সব গোপন কী, পাসওয়ার্ড ও Webhook সিক্রেট স্বয়ংক্রিয়ভাবে বাদ দেওয়া হয়।
+              রপ্তানি করা JSON ব্যাকআপে সেটিংস, প্যাকেজ ও ব্যবসা রেকর্ড থাকে — এবং সব গোপন কী, পাসওয়ার্ড ও Webhook সিক্রেট স্বয়ংক্রিয়ভাবে বাদ দেওয়া হয়।
             </p>
 
             <div className="flex flex-wrap items-center gap-2.5">
@@ -1944,7 +1964,7 @@ export function AdminSettingsView({
                       </p>
                     </div>
                     <div className="rounded-xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-3">
-                      <p className="font-bold text-[#06231E] dark:text-[#FAF6F0]">বিলিং প্ল্যান</p>
+                      <p className="font-bold text-[#06231E] dark:text-[#FAF6F0]">প্যাকেজ</p>
                       <p className="mt-1 text-[#355952] dark:text-[#B9CFC9] tabular-nums">
                         যোগ {toBanglaNumber(restoreDiff.plans.add)} · আপডেট{' '}
                         {toBanglaNumber(restoreDiff.plans.update)} · মুছবে{' '}
@@ -1954,7 +1974,7 @@ export function AdminSettingsView({
                       </p>
                     </div>
                     <div className="rounded-xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 p-3">
-                      <p className="font-bold text-[#06231E] dark:text-[#FAF6F0]">টেন্যান্ট</p>
+                      <p className="font-bold text-[#06231E] dark:text-[#FAF6F0]">ব্যবসা</p>
                       <p className="mt-1 text-[#355952] dark:text-[#B9CFC9] tabular-nums">
                         যোগ {toBanglaNumber(restoreDiff.tenants.add)} · আপডেট{' '}
                         {toBanglaNumber(restoreDiff.tenants.update)} · মুছবে{' '}
@@ -2004,6 +2024,7 @@ export function AdminSettingsView({
           </section>
         </div>
       </section>
+      )}
 
       {/* Restore Confirmation Dialog */}
       {confirmRestoreOpen && restoreBundle && restoreDiff && (
@@ -2036,12 +2057,12 @@ export function AdminSettingsView({
             <div className="rounded-2xl border border-[#E4572E]/25 bg-[#E4572E]/8 p-3.5 text-xs text-[#355952] dark:text-[#B9CFC9] space-y-1 tabular-nums">
               <p>• সেটিংস সেকশন: {toBanglaNumber(restoreDiff.settingsKeysCount)}টি</p>
               <p>
-                • প্ল্যান: যোগ {toBanglaNumber(restoreDiff.plans.add)}, আপডেট{' '}
+                • প্যাকেজ: যোগ {toBanglaNumber(restoreDiff.plans.add)}, আপডেট{' '}
                 {toBanglaNumber(restoreDiff.plans.update)}, মুছবে{' '}
                 {toBanglaNumber(restoreDiff.plans.remove)}
               </p>
               <p>
-                • টেন্যান্ট: যোগ {toBanglaNumber(restoreDiff.tenants.add)}, আপডেট{' '}
+                • ব্যবসা: যোগ {toBanglaNumber(restoreDiff.tenants.add)}, আপডেট{' '}
                 {toBanglaNumber(restoreDiff.tenants.update)}, মুছবে{' '}
                 {toBanglaNumber(restoreDiff.tenants.remove)}
               </p>
@@ -2120,7 +2141,7 @@ export function AdminSettingsView({
                   </p>
                 </div>
                 <div className="rounded-xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 p-3">
-                  <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">ব্যবসা / টেন্যান্ট</p>
+                  <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">ব্যবসা</p>
                   <p className="mt-1 text-base font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
                     {formatBnNumber(backupPreview.tenantsCount)}টি
                   </p>

@@ -12,11 +12,8 @@ import {
   Clock,
   Download,
   Edit3,
-  Eye,
-  EyeOff,
   Globe,
   Loader2,
-  Lock,
   Megaphone,
   Play,
   Plus,
@@ -53,7 +50,6 @@ import {
   getEffectiveDailyAttemptCount,
   getLocalDateKey,
   getQueueStatusMeta,
-  isSafeHttpsWebhookUrl,
   isWithinCallingWindow,
 } from '../../lib/campaignUtils';
 import { fetchDoNotCallPhoneSet } from '../../lib/customerCrmUtils';
@@ -165,17 +161,10 @@ export function CampaignControlRoomTab({
   const [importingRows, setImportingRows] = useState(false);
   const [doNotCallPhones, setDoNotCallPhones] = useState<Set<string>>(new Set());
 
-  // Webhook settings (private doc, secret masked after save)
+  // Webhook settings (read-only status strip; managed in Integrations tab)
   const [webhookSettings, setWebhookSettings] = useState<CampaignWebhookSettings | null>(
     null,
   );
-  const [webhookEditing, setWebhookEditing] = useState(false);
-  const [webhookUrlInput, setWebhookUrlInput] = useState('');
-  const [webhookSecretInput, setWebhookSecretInput] = useState('');
-  const [showWebhookSecretInput, setShowWebhookSecretInput] = useState(false);
-  const [showSavedWebhookSecret, setShowSavedWebhookSecret] = useState(false);
-  const [webhookError, setWebhookError] = useState<string | null>(null);
-  const [savingWebhook, setSavingWebhook] = useState(false);
 
   // Call detail inspection
   const [inspectedCall, setInspectedCall] = useState<TenantCallRecord | null>(null);
@@ -236,7 +225,6 @@ export function CampaignControlRoomTab({
           setWebhookSettings(data);
         } else {
           setWebhookSettings(null);
-          setWebhookEditing(true);
         }
       },
       () => undefined,
@@ -458,7 +446,7 @@ export function CampaignControlRoomTab({
     if (!sipReady.ready) {
       return {
         reason: sipReady.reason,
-        actionLabel: 'নাম্বার সেটআপে যান',
+        actionLabel: 'চ্যানেল সেটআপে যান',
         targetTab: 'numbers',
       };
     }
@@ -734,56 +722,6 @@ export function CampaignControlRoomTab({
     }
   };
 
-  // Save Webhook Settings (secret masked/locked after save)
-  const handleSaveWebhook = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!tenantId || savingWebhook) return;
-    setWebhookError(null);
-
-    const url = webhookUrlInput.trim();
-    if (!isSafeHttpsWebhookUrl(url)) {
-      setWebhookError('সঠিক https:// ওয়েবসার্ভার ঠিকানা দিন');
-      return;
-    }
-
-    setSavingWebhook(true);
-    try {
-      await setDoc(doc(db, 'tenants', tenantId, 'private', 'campaignWebhook'), {
-        callbackUrl: url,
-        secretValue: webhookSecretInput.trim(),
-        lastStatus: webhookSettings?.lastStatus ?? null,
-        lastCode: webhookSettings?.lastCode ?? null,
-        lastError: webhookSettings?.lastError ?? null,
-        lastTestedAt: webhookSettings?.lastTestedAt ?? null,
-        updatedAt: serverTimestamp(),
-      });
-      setWebhookUrlInput('');
-      setWebhookSecretInput('');
-      setWebhookEditing(false);
-      showToast('ফলাফল ওয়েবহুক সেভ হয়েছে');
-    } catch {
-      setWebhookError('ওয়েবহুক সেভ করা যায়নি। আবার চেষ্টা করুন।');
-    } finally {
-      setSavingWebhook(false);
-    }
-  };
-
-  const handleRemoveWebhook = async () => {
-    if (!tenantId || savingWebhook) return;
-    setSavingWebhook(true);
-    try {
-      await deleteDoc(doc(db, 'tenants', tenantId, 'private', 'campaignWebhook'));
-      setWebhookUrlInput('');
-      setWebhookSecretInput('');
-      setWebhookEditing(true);
-      showToast('ওয়েবহুক সরানো হয়েছে');
-    } catch {
-      showToast('ওয়েবহুক সরানো যায়নি');
-    } finally {
-      setSavingWebhook(false);
-    }
-  };
-
   const startCampaignEligibility = useMemo(() => {
     if (!selectedCampaign) {
       return { canStart: false, reason: '', targetTab: null as TenantTabId | null, actionLabel: '' };
@@ -802,7 +740,7 @@ export function CampaignControlRoomTab({
         canStart: false,
         reason: sipReady.reason,
         targetTab: 'numbers' as TenantTabId,
-        actionLabel: 'নাম্বার সেটআপ দেখুন',
+        actionLabel: 'চ্যানেল সেটআপ দেখুন',
       };
     }
     if (!workerUrl || !tenant?.widgetKey) {
@@ -893,7 +831,7 @@ export function CampaignControlRoomTab({
               অর্ডার কনফার্মেশন ও ক্যাম্পেইন
             </h1>
             <p className="mt-1 text-xs sm:text-sm text-[#355952] dark:text-[#B9CFC9]">
-              আপনার 096 নাম্বার দিয়ে AI একে একে কাস্টমারদের কল করে বাংলায় অর্ডার কনফার্ম বা বাতিল নোট করবে।
+              আপনার ০৯৬ চ্যানেল দিয়ে AI একে একে কাস্টমারদের কল করে বাংলায় অর্ডার কনফার্ম বা বাতিল নোট করবে।
             </p>
           </div>
 
@@ -994,11 +932,10 @@ export function CampaignControlRoomTab({
         </header>
       )}
 
-      {/* VIEW A: CAMPAIGN LIST + WEBHOOK CARD */}
+      {/* VIEW A: CAMPAIGN LIST + COMPACT WEBHOOK STRIP */}
       {!selectedCampaign ? (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left 8 Cols: Campaign Flowing List */}
-          <section className="lg:col-span-8 space-y-4">
+        <div className="space-y-4">
+          <section className="space-y-4">
             {selectedCampaignId && !loadingCampaigns && (
               <div className="rounded-2xl border border-[#E9A426]/45 bg-[#E9A426]/12 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#8F5F09] dark:text-[#FFE09A]">
                 <span>অনুরোধকৃত ক্যাম্পেইনটি পাওয়া যায়নি বা মুছে ফেলা হয়েছে।</span>
@@ -1038,8 +975,8 @@ export function CampaignControlRoomTab({
                 <span>ক্যাম্পেইন তালিকা লোড হচ্ছে...</span>
               </div>
             ) : campaigns.length === 0 ? (
-              /* Clean Bangla Empty State */
-              <div className="xona-glass px-6 py-12 text-center space-y-5">
+              /* Clean Bangla Empty State with 3-Item Prerequisite Checklist */
+              <div className="xona-glass px-6 py-10 sm:py-12 text-center space-y-5">
                 <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/35 text-[#0E6B5C] dark:text-[#E9A426]">
                   <Megaphone className="h-6 w-6" strokeWidth={1.8} />
                 </div>
@@ -1051,6 +988,61 @@ export function CampaignControlRoomTab({
                     কাস্টমারদের তালিকা বা অর্ডার CSV আপলোড করে প্রথম AI অর্ডার কনফার্মেশন ক্যাম্পেইন তৈরি করুন।
                   </p>
                 </div>
+
+                {/* 3-Item Prerequisite Checklist */}
+                <div className="mx-auto max-w-md rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.03] dark:bg-[#06231E]/55 p-4 text-left space-y-2.5 text-xs">
+                  <p className="font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    শুরু করার আগে প্রস্তুতি যাচাই:
+                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-2 text-[#274640] dark:text-[#D5E6E1]">
+                      <CheckCircle2
+                        className={`h-4 w-4 shrink-0 ${sipReady.ready ? 'text-[#2FBF71]' : 'text-[#9CAEA9]'}`}
+                      />
+                      <span>০৯৬ SIP চ্যানেল</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab('numbers')}
+                      className={`font-semibold cursor-pointer ${sipReady.ready ? 'text-[#187A45] dark:text-[#6EE7A8]' : 'text-[#9A650B] dark:text-[#F6CB73] underline'}`}
+                    >
+                      {sipReady.ready ? 'প্রস্তুত' : 'সেটআপ বাকি'}
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-2 text-[#274640] dark:text-[#D5E6E1]">
+                      <CheckCircle2
+                        className={`h-4 w-4 shrink-0 ${(tenant?.minutesBalance ?? 0) > 0 ? 'text-[#2FBF71]' : 'text-[#9CAEA9]'}`}
+                      />
+                      <span>মিনিট ব্যালান্স</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab('billing')}
+                      className={`font-semibold xona-digits cursor-pointer ${(tenant?.minutesBalance ?? 0) > 0 ? 'text-[#187A45] dark:text-[#6EE7A8]' : 'text-[#9A650B] dark:text-[#F6CB73] underline'}`}
+                    >
+                      {(tenant?.minutesBalance ?? 0) > 0
+                        ? `${toBanglaNumber(tenant?.minutesBalance ?? 0)} মিনিট`
+                        : 'রিচার্জ বাকি'}
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-2 text-[#274640] dark:text-[#D5E6E1]">
+                      <CheckCircle2
+                        className={`h-4 w-4 shrink-0 ${tenant?.widgetKey ? 'text-[#2FBF71]' : 'text-[#9CAEA9]'}`}
+                      />
+                      <span>ওয়েব উইজেট</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab('numbers')}
+                      className={`font-semibold cursor-pointer ${tenant?.widgetKey ? 'text-[#187A45] dark:text-[#6EE7A8]' : 'text-[#9A650B] dark:text-[#F6CB73] underline'}`}
+                    >
+                      {tenant?.widgetKey ? 'সক্রিয়' : 'সংযোগ বাকি'}
+                    </button>
+                  </div>
+                </div>
+
                 <button
                   type="button"
                   disabled={Boolean(createCampaignBlocker)}
@@ -1119,184 +1111,36 @@ export function CampaignControlRoomTab({
             )}
           </section>
 
-          {/* Right 4 Cols: Optional Webhook Write-Back Card */}
-          <aside className="lg:col-span-4 xona-glass p-5 space-y-4">
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/35 text-[#0E6B5C] dark:text-[#E9A426]">
-                  <Webhook className="h-4 w-4" strokeWidth={1.9} />
-                </div>
-                <div>
-                  <h2 className="font-serif-bn text-base font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                    ফলাফল ওয়েবহুক (ঐচ্ছিক)
-                  </h2>
-                  <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
-                    প্রতিটি কল শেষে আপনার অর্ডার সিস্টেমে JSON পাঠাবে
-                  </p>
-                </div>
+          {/* Compact Webhook Status Strip (managed in Integrations) */}
+          <div className="xona-glass px-4 py-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/35 text-[#0E6B5C] dark:text-[#E9A426]">
+                <Webhook className="h-4 w-4" strokeWidth={1.9} />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  ফলাফল ওয়েবহুক (ঐচ্ছিক)
+                </p>
+                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] truncate">
+                  {webhookSettings?.callbackUrl ? (
+                    <span className="font-mono text-[#0E6B5C] dark:text-[#E9A426]">
+                      {webhookSettings.callbackUrl}
+                    </span>
+                  ) : (
+                    'সেট করা নেই — প্রতিটি কল শেষে ফলাফল পাঠাতে ইন্টিগ্রেশন ট্যাবে সংযোগ দিন।'
+                  )}
+                </p>
               </div>
             </div>
-
-            {webhookSettings && !webhookEditing ? (
-              <div className="space-y-3">
-                <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/60 p-3.5 space-y-2 text-xs">
-                  <div>
-                    <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">Webhook URL</p>
-                    <p className="font-mono font-semibold text-[#06231E] dark:text-[#FAF6F0] break-all">
-                      {webhookSettings.callbackUrl}
-                    </p>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
-                    <span className="text-[#4C7169] dark:text-[#B9CFC9] inline-flex items-center gap-1">
-                      <Lock className="h-3 w-3 opacity-70" strokeWidth={1.9} />
-                      <span>Secret Header</span>
-                    </span>
-                    {webhookSettings.secretValue ? (
-                      <div className="inline-flex items-center gap-2 min-w-0">
-                        <span className="font-mono text-[#06231E] dark:text-[#FAF6F0] truncate max-w-[140px]">
-                          {showSavedWebhookSecret ? webhookSettings.secretValue : '••••••••••••'}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setShowSavedWebhookSecret((prev) => !prev)}
-                          aria-label={
-                            showSavedWebhookSecret ? 'সিক্রেট কী লুকান' : 'সিক্রেট কী দেখুন'
-                          }
-                          className="p-1 text-[#0E6B5C] dark:text-[#E9A426] cursor-pointer shrink-0"
-                        >
-                          {showSavedWebhookSecret ? (
-                            <EyeOff className="h-3.5 w-3.5" strokeWidth={2} />
-                          ) : (
-                            <Eye className="h-3.5 w-3.5" strokeWidth={2} />
-                          )}
-                        </button>
-                      </div>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 font-semibold text-[#187A45] dark:text-[#6EE7A8]">
-                        <Check className="h-3.5 w-3.5" strokeWidth={2.2} />
-                        <span>সেট করা নেই</span>
-                      </span>
-                    )}
-                  </div>
-
-                  {webhookSettings.lastStatus && (
-                    <div className="pt-1 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 flex items-center justify-between gap-2">
-                      <span className="text-[#4C7169] dark:text-[#B9CFC9]">সর্বশেষ পাঠানো</span>
-                      <span
-                        className={`font-semibold ${
-                          webhookSettings.lastStatus === 'success'
-                            ? 'text-[#187A45] dark:text-[#6EE7A8]'
-                            : 'text-[#B53714] dark:text-[#FF9E82]'
-                        }`}
-                      >
-                        {webhookSettings.lastStatus === 'success'
-                          ? `সফল${webhookSettings.lastCode ? ` (${toBanglaNumber(webhookSettings.lastCode)})` : ''}`
-                          : webhookSettings.lastError || 'ব্যর্থ'}
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setWebhookUrlInput(webhookSettings.callbackUrl);
-                      setWebhookSecretInput('');
-                      setWebhookEditing(true);
-                    }}
-                    className="flex-1 xona-btn-secondary py-2 px-3 text-xs cursor-pointer"
-                  >
-                    পরিবর্তন করুন
-                  </button>
-                  <button
-                    type="button"
-                    disabled={savingWebhook}
-                    onClick={() => void handleRemoveWebhook()}
-                    aria-label="ওয়েবহুক মুছুন"
-                    className="rounded-full border border-[#E4572E]/35 px-3 py-2 text-xs font-semibold text-[#E4572E] hover:bg-[#E4572E]/10 cursor-pointer"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" strokeWidth={1.9} />
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <form onSubmit={(e) => void handleSaveWebhook(e)} className="space-y-3">
-                <div>
-                  <label htmlFor="wh-url" className="block text-xs font-medium text-[#274640] dark:text-[#FAF6F0] mb-1">
-                    Callback URL (HTTPS)
-                  </label>
-                  <input
-                    id="wh-url"
-                    type="url"
-                    value={webhookUrlInput}
-                    onChange={(e) => {
-                      setWebhookUrlInput(e.target.value);
-                      if (webhookError) setWebhookError(null);
-                    }}
-                    placeholder="https://yourstore.com/api/xona-outcome"
-                    className="xona-input font-mono text-xs"
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="wh-secret" className="block text-xs font-medium text-[#274640] dark:text-[#FAF6F0] mb-1">
-                    গোপন কী (X-Xona-Secret)
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="wh-secret"
-                      type={showWebhookSecretInput ? 'text' : 'password'}
-                      value={webhookSecretInput}
-                      onChange={(e) => setWebhookSecretInput(e.target.value)}
-                      placeholder="নতুন গোপন কী দিন"
-                      className="xona-input font-mono text-xs pr-10"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowWebhookSecretInput((prev) => !prev)}
-                      aria-label={showWebhookSecretInput ? 'গোপন কী লুকান' : 'গোপন কী দেখুন'}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-[#4C7169] hover:text-[#0E6B5C] dark:text-[#B9CFC9] dark:hover:text-[#E9A426] cursor-pointer"
-                    >
-                      {showWebhookSecretInput ? (
-                        <EyeOff className="h-4 w-4" strokeWidth={2} />
-                      ) : (
-                        <Eye className="h-4 w-4" strokeWidth={2} />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                {webhookError && (
-                  <p role="alert" className="text-xs font-semibold text-[#E4572E]">
-                    {webhookError}
-                  </p>
-                )}
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="submit"
-                    disabled={savingWebhook}
-                    className="flex-1 xona-btn-primary py-2 px-4 text-xs cursor-pointer disabled:opacity-50"
-                  >
-                    {savingWebhook ? 'সেভ হচ্ছে...' : 'ওয়েবহুক সেভ করুন'}
-                  </button>
-                  {webhookSettings && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setWebhookEditing(false);
-                        setWebhookError(null);
-                      }}
-                      className="xona-btn-secondary py-2 px-3 text-xs cursor-pointer"
-                    >
-                      বাতিল
-                    </button>
-                  )}
-                </div>
-              </form>
-            )}
-          </aside>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('integrations')}
+              className="xona-btn-secondary px-4 py-2 text-xs shrink-0 self-start sm:self-center cursor-pointer"
+            >
+              <span>ইন্টিগ্রেশনে সেট করুন</span>
+              <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
+            </button>
+          </div>
         </div>
       ) : (
         /* VIEW B: CAMPAIGN DETAIL CONTROL ROOM */
@@ -1745,7 +1589,7 @@ export function CampaignControlRoomTab({
                     value={campName}
                     onChange={(e) => setCampName(e.target.value)}
                     placeholder="যেমন: আজকের COD অর্ডার কনফার্মেশন"
-                    className="xona-input text-sm"
+                    className="xona-input text-sm placeholder:italic"
                   />
                 </div>
 

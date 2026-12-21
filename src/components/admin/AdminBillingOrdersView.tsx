@@ -187,9 +187,10 @@ export function AdminBillingOrdersView({
   const [submittingRefund, setSubmittingRefund] = useState(false);
   const [refundError, setRefundError] = useState<string | null>(null);
 
-  // Manual Tenant Balance Adjustment Studio (NEVER auto-select Xona Demo or tenants[0])
+  // Manual Tenant Balance Adjustment Drawer (NEVER auto-select business or mode)
+  const [adjustDrawerOpen, setAdjustDrawerOpen] = useState(false);
   const [adjustTenantId, setAdjustTenantId] = useState<string>('');
-  const [adjustMode, setAdjustMode] = useState<'grant' | 'deduct'>('grant');
+  const [adjustMode, setAdjustMode] = useState<'' | 'grant' | 'deduct'>('');
   const [adjustMinutes, setAdjustMinutes] = useState('');
   const [adjustReason, setAdjustReason] = useState('');
   const [adjustingBalance, setAdjustingBalance] = useState(false);
@@ -421,7 +422,7 @@ export function AdminBillingOrdersView({
     setLoadingOrders(true);
     setOrdersError(null);
 
-    const cgQuery = query(collectionGroup(db, 'billingOrders'), limit(200));
+    const cgQuery = query(collectionGroup(db, 'billingOrders'), limit(500));
     const unsub = onSnapshot(
       cgQuery,
       (snap) => {
@@ -782,6 +783,10 @@ export function AdminBillingOrdersView({
       setAdjustError('প্রথমে তালিকা থেকে নির্দিষ্ট ব্যবসা নির্বাচন করুন।');
       return;
     }
+    if (!adjustMode) {
+      setAdjustError('মিনিট যোগ অথবা কর্তন — ধরন নির্বাচন করুন।');
+      return;
+    }
     if (parsedAdjustMinutes <= 0) {
       setAdjustError('সঠিক মিনিটের সংখ্যা (১ বা তার বেশি) লিখুন।');
       return;
@@ -832,9 +837,12 @@ export function AdminBillingOrdersView({
       });
       setAdjustMinutes('');
       setAdjustReason('');
+      setAdjustTenantId('');
+      setAdjustMode('');
       setPendingAdjustConfirm(null);
+      setAdjustDrawerOpen(false);
       setAdjustSuccess(
-        `ম্যানুয়াল আপডেট সম্পন্ন: ${pendingAdjustConfirm.tenant.businessName} (${formatBnNumber(res.balanceBefore)} → ${formatBnNumber(res.balanceAfter)} মিনিট)`,
+        `ম্যানুয়াল সমন্বয় সম্পন্ন: ${pendingAdjustConfirm.tenant.businessName} (${formatBnNumber(res.balanceBefore)} → ${formatBnNumber(res.balanceAfter)} মিনিট)`,
       );
     } catch (err) {
       setAdjustError(
@@ -880,10 +888,42 @@ export function AdminBillingOrdersView({
             className="xona-btn-secondary px-4 py-2.5 text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer"
           >
             <Download className="h-3.5 w-3.5" />
-            <span>CSV রপ্তানি</span>
+            <span>CSV এক্সপোর্ট</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAdjustTenantId('');
+              setAdjustMode('');
+              setAdjustMinutes('');
+              setAdjustReason('');
+              setAdjustError(null);
+              setAdjustDrawerOpen(true);
+            }}
+            className="xona-btn-primary px-4 py-2.5 text-xs font-semibold shrink-0 cursor-pointer"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span>মিনিট সমন্বয়</span>
           </button>
         </div>
       </div>
+
+      {adjustSuccess && (
+        <div className="rounded-xl border border-[#2FBF71]/40 bg-[#2FBF71]/10 px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-[#177442] dark:text-[#7CE8AB]">
+          <span className="inline-flex items-center gap-2">
+            <Check className="h-4 w-4 shrink-0" />
+            <span>{adjustSuccess}</span>
+          </span>
+          <button
+            type="button"
+            aria-label="বার্তা বন্ধ করুন"
+            onClick={() => setAdjustSuccess(null)}
+            className="cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Payment Reconciliation Strip (honest pending & mismatch reporting) */}
       <div className="xona-glass p-4 flex flex-wrap items-center justify-between gap-3">
@@ -1021,16 +1061,16 @@ export function AdminBillingOrdersView({
             onClick={() => onNavigateTab('plans')}
             className="inline-flex items-center gap-1 font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer shrink-0"
           >
-            <span>প্ল্যান এডিটর</span>
+            <span>প্যাকেজ এডিটর</span>
             <ArrowUpRight className="h-3.5 w-3.5" />
           </button>
         )}
       </div>
 
-      {/* Top Layout: Orders Room (8 cols) + Manual Minute Adjustment Studio (4 cols) */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+      {/* Full-width Orders Approval Queue First */}
+      <div className="space-y-6">
         {/* ORDERS ROOM */}
-        <section className="xl:col-span-8 space-y-4">
+        <section className="space-y-4">
           {/* Stream Switcher: Merchant Recharge Orders vs Landing Demo Call Orders */}
           <div className="flex flex-wrap items-center gap-2 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/12 pb-3">
             <button
@@ -1314,7 +1354,7 @@ export function AdminBillingOrdersView({
                   সতর্কতা: একই ব্যবসা, প্যাকেজ ও অঙ্কের একাধিক অপেক্ষমাণ (pending) অর্ডার শনাক্ত হয়েছে
                 </p>
                 <p className="mt-0.5 opacity-90">
-                  ভুলবশত ডাবল মিনিট ক্রেডিট এড়াতে ম্যানুয়াল অনুমোদনের আগে TrxID, প্রেরকের নাম্বার ও মাধ্যম মিলিয়ে অতিরিক্ত ডুপ্লিকেট অর্ডার প্রত্যাখ্যান করুন।
+                  ভুলবশত ডাবল মিনিট ক্রেডিট এড়াতে ম্যানুয়াল অনুমোদনের আগে TrxID, প্রেরকের নম্বর ও মাধ্যম মিলিয়ে অতিরিক্ত ডুপ্লিকেট অর্ডার প্রত্যাখ্যান করুন।
                 </p>
               </div>
             </div>
@@ -1521,280 +1561,255 @@ export function AdminBillingOrdersView({
           )}
         </section>
 
-        {/* MANUAL TENANT MINUTE GRANT / DEDUCT STUDIO */}
-        <aside className="xl:col-span-4 space-y-6">
-          <section className="xona-glass p-6 space-y-5">
-            <div className="flex items-center gap-2.5 pb-4 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E9A426]/16 text-[#A36D0A] dark:text-[#E9A426]">
-                <SlidersHorizontal className="h-4 w-4" strokeWidth={1.9} />
-              </div>
-              <div>
-                <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                  ম্যানুয়াল মিনিট যোগ / কর্তন
-                </h2>
-                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                  প্রতিটি পরিবর্তনের অডিট লগ সংরক্ষিত হয়
-                </p>
-              </div>
-            </div>
-
-            {tenants.length === 0 ? (
-              <p className="text-sm text-[#4C7169] dark:text-[#B9CFC9]">
-                এখনো কোনো নিবন্ধিত ব্যবসা নেই।
-              </p>
-            ) : (
-              <form onSubmit={handleManualBalanceAdjust} className="space-y-4">
-                <div>
-                  <label
-                    htmlFor="adjust-tenant-select"
-                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
-                  >
-                    ব্যবসা নির্বাচন করুন
-                  </label>
-                  <select
-                    id="adjust-tenant-select"
-                    value={adjustTenantId}
-                    onChange={(e) => {
-                      setAdjustTenantId(e.target.value);
-                      setAdjustError(null);
-                      setAdjustSuccess(null);
-                    }}
-                    className="xona-input text-sm"
-                  >
-                    <option value="">— ব্যবসা নির্বাচন করুন —</option>
-                    {tenants.map((t) => (
-                      <option key={t.tenantId} value={t.tenantId}>
-                        {t.businessName} ({formatBnNumber(t.minutesBalance)} মিনিট)
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {selectedAdjustTenant && (
-                  <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.05] dark:bg-[#06231E]/65 px-4 py-3 flex items-center justify-between text-xs">
-                    <span className="text-[#4C7169] dark:text-[#B9CFC9]">বর্তমান ব্যালান্স</span>
-                    <span className="text-base font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits tabular-nums">
-                      {formatBnNumber(currentTenantBalance)} মিনিট
-                    </span>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setAdjustMode('grant')}
-                    className={`flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-semibold border transition-colors cursor-pointer ${
-                      adjustMode === 'grant'
-                        ? 'border-[#2FBF71] bg-[#2FBF71]/14 text-[#146C3B] dark:text-[#5BE096]'
-                        : 'border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 text-[#4C7169] dark:text-[#B9CFC9]'
-                    }`}
-                  >
-                    <Plus className="h-3.5 w-3.5" strokeWidth={2.2} />
-                    <span>মিনিট যোগ করুন</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAdjustMode('deduct')}
-                    className={`flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-semibold border transition-colors cursor-pointer ${
-                      adjustMode === 'deduct'
-                        ? 'border-[#E4572E] bg-[#E4572E]/14 text-[#B83914] dark:text-[#F48768]'
-                        : 'border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 text-[#4C7169] dark:text-[#B9CFC9]'
-                    }`}
-                  >
-                    <Minus className="h-3.5 w-3.5" strokeWidth={2.2} />
-                    <span>মিনিট কর্তন করুন</span>
-                  </button>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="adjust-minutes-input"
-                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
-                  >
-                    মিনিটের পরিমাণ *
-                  </label>
-                  <input
-                    id="adjust-minutes-input"
-                    type="number"
-                    min={1}
-                    max={1000000}
-                    value={adjustMinutes}
-                    onChange={(e) => setAdjustMinutes(e.target.value)}
-                    placeholder="100"
-                    className="xona-input font-mono tabular-nums text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="adjust-reason-input"
-                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
-                  >
-                    কারণ (বাধ্যতামূলক) *
-                  </label>
-                  <textarea
-                    id="adjust-reason-input"
-                    rows={2}
-                    maxLength={500}
-                    value={adjustReason}
-                    onChange={(e) => setAdjustReason(e.target.value)}
-                    placeholder="যেমন: ব্যাংক ট্রান্সফারে পেমেন্ট গৃহীত / ভুল ক্রেডিট সমন্বয়"
-                    className="xona-input text-sm resize-none"
-                  />
-                </div>
-
-                {parsedAdjustMinutes > 0 && selectedAdjustTenant && (
-                  <div className="rounded-xl border border-[#E9A426]/30 bg-[#E9A426]/[0.08] px-3.5 py-2.5 text-xs flex items-center justify-between">
-                    <span className="text-[#4C7169] dark:text-[#B9CFC9]">পরিবর্তন পর ব্যালান্স:</span>
-                    <span
-                      className={`font-bold xona-digits tabular-nums ${
-                        previewAfterBalance < 0
-                          ? 'text-[#E4572E]'
-                          : 'text-[#06231E] dark:text-[#FAF6F0]'
-                      }`}
-                    >
-                      {formatBnNumber(currentTenantBalance)} → {formatBnNumber(previewAfterBalance)} মিনিট
-                    </span>
-                  </div>
-                )}
-
-                {adjustError && (
-                  <p className="text-xs text-[#E4572E]" role="alert">
-                    {adjustError}
-                  </p>
-                )}
-                {adjustSuccess && (
-                  <p className="inline-flex items-start gap-1.5 text-xs text-[#2FBF71]">
-                    <Check className="h-4 w-4 shrink-0 mt-0.5" strokeWidth={2.2} />
-                    <span>{adjustSuccess}</span>
-                  </p>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={adjustingBalance || !selectedAdjustTenant}
-                  className="xona-btn-primary w-full py-2.5 text-sm cursor-pointer disabled:opacity-50"
-                >
-                  {adjustingBalance ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
-                      <span>আপডেট হচ্ছে...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Wallet className="h-4 w-4" strokeWidth={2} />
-                      <span>
-                        {adjustMode === 'grant' ? 'ম্যানুয়াল মিনিট যোগ করুন' : 'ম্যানুয়াল মিনিট কর্তন করুন'}
-                      </span>
-                    </>
-                  )}
-                </button>
-              </form>
-            )}
-          </section>
-        </aside>
       </div>
 
-      {/* IMMUTABLE MANUAL BILLING AUDIT LEDGER */}
-      <section className="xona-glass p-6 sm:p-7 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
-          <div className="flex items-center gap-2.5">
-            <History className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={1.8} />
-            <div>
-              <h2 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                ম্যানুয়াল অডিট লগ
-              </h2>
-              <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                সুপার অ্যাডমিনের প্রতিটি ম্যানুয়াল অনুমোদন, প্রত্যাখ্যান ও মিনিট সমন্বয়ের স্থায়ী রেকর্ড
-              </p>
-            </div>
+      {/* Compact Audit Log Link Bar (avoids duplicating full audit log here) */}
+      <section className="xona-glass px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <History className="h-5 w-5 text-[#0E6B5C] dark:text-[#E9A426] shrink-0" strokeWidth={1.8} />
+          <div className="min-w-0">
+            <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              মিনিট সমন্বয় ও বিলিং অডিট
+            </p>
+            <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+              {loadingAudits
+                ? 'অডিট সংখ্যা লোড হচ্ছে...'
+                : `সর্বশেষ ${formatBnNumber(audits.length)}টি ম্যানুয়াল রেকর্ড অডিট লগে সংরক্ষিত আছে`}
+            </p>
           </div>
-          <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits tabular-nums">
-            সর্বশেষ {formatBnNumber(audits.length)}টি রেকর্ড
-          </span>
         </div>
-
-        {loadingAudits ? (
-          <div className="py-8 flex items-center justify-center gap-2 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            <span>অডিট লগ লোড হচ্ছে...</span>
-          </div>
-        ) : audits.length === 0 ? (
-          <div className="py-8 text-center text-sm text-[#4C7169] dark:text-[#B9CFC9]">
-            এখনো কোনো ম্যানুয়াল বিলিং অ্যাকশন নেওয়া হয়নি।
-          </div>
-        ) : (
-          <div className="divide-y divide-[#0E6B5C]/10 dark:divide-[#FAF6F0]/10">
-            {audits.map((item) => {
-              const actionMeta = getAuditActionMeta(item.actionType);
-              return (
-                <div
-                  key={item.auditId}
-                  className="py-4 flex flex-col md:flex-row md:items-center justify-between gap-3"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="text-[11px] font-semibold text-[#D99117] dark:text-[#E9A426] border border-[#E9A426]/40 rounded-md px-1.5 py-0.5">
-                        ম্যানুয়াল
-                      </span>
-                      <span className="font-semibold text-[#06231E] dark:text-[#FAF6F0]">
-                        {actionMeta.label}
-                      </span>
-                      {item.orderId && (
-                        <>
-                          <span aria-hidden="true" className="text-[#4C7169]">·</span>
-                          <span className="font-mono text-[#0E6B5C] dark:text-[#E9A426]">
-                            {item.orderId}
-                          </span>
-                        </>
-                      )}
-                    </div>
-
-                    <p className="text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
-                      {item.tenantName}{' '}
-                      <span className="font-normal text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                        — {item.reason}
-                      </span>
-                    </p>
-
-                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
-                      <span className="inline-flex items-center gap-1">
-                        <UserCheck className="h-3.5 w-3.5" strokeWidth={1.8} />
-                        <span>{item.actorEmail}</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1 xona-digits">
-                        <Clock className="h-3.5 w-3.5" strokeWidth={1.8} />
-                        <span>{formatBnDateTime(item.createdAt)}</span>
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="md:text-right shrink-0 xona-digits tabular-nums space-y-0.5">
-                    <p
-                      className={`text-sm font-bold ${
-                        item.deltaMinutes > 0
-                          ? 'text-[#2FBF71]'
-                          : item.deltaMinutes < 0
-                            ? 'text-[#E4572E]'
-                            : 'text-[#5A7B74] dark:text-[#B9CFC9]'
-                      }`}
-                    >
-                      {item.deltaMinutes > 0
-                        ? `+${formatBnNumber(item.deltaMinutes)} মিনিট`
-                        : item.deltaMinutes < 0
-                          ? `${formatBnNumber(item.deltaMinutes)} মিনিট`
-                          : '০ মিনিট'}
-                    </p>
-                    <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                      {formatBnNumber(item.balanceBefore)} → {formatBnNumber(item.balanceAfter)} মিনিট
-                    </p>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+        {onNavigateTab && (
+          <button
+            type="button"
+            onClick={() => onNavigateTab('audit')}
+            className="xona-btn-secondary px-4 py-2 text-xs font-semibold shrink-0 cursor-pointer self-start sm:self-center"
+          >
+            <span>সম্পূর্ণ অডিট লগ দেখুন</span>
+            <ArrowUpRight className="h-3.5 w-3.5" />
+          </button>
         )}
       </section>
+
+      {/* Slide-over Manual Minute Adjustment Drawer (NO pre-selected business or mode) */}
+      {adjustDrawerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-[#06231E]/65 backdrop-blur-sm"
+          onClick={() => !adjustingBalance && setAdjustDrawerOpen(false)}
+        >
+          <form
+            onSubmit={handleManualBalanceAdjust}
+            onClick={(e) => e.stopPropagation()}
+            className="h-full w-full max-w-md bg-[#FAF6F0] dark:bg-[#0A2E27] border-l border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 shadow-2xl flex flex-col"
+          >
+            <div className="px-6 py-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <SlidersHorizontal className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" />
+                <div>
+                  <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    মিনিট সমন্বয়
+                  </h2>
+                  <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                    প্রতিটি পরিবর্তনের অডিট লগ সংরক্ষিত হয়
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="ড্রয়ার বন্ধ করুন"
+                onClick={() => !adjustingBalance && setAdjustDrawerOpen(false)}
+                className="h-8 w-8 inline-flex items-center justify-center rounded-full border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/16 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto xona-scroll-clean p-6 space-y-4">
+              {tenants.length === 0 ? (
+                <p className="text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+                  এখনো কোনো নিবন্ধিত ব্যবসা নেই।
+                </p>
+              ) : (
+                <>
+                  <div>
+                    <label
+                      htmlFor="adjust-tenant-select"
+                      className="flex items-center justify-between text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                    >
+                      <span>ব্যবসা নির্বাচন করুন *</span>
+                      {!adjustTenantId && (
+                        <span className="rounded bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#9A650B] dark:text-[#F6CB73]">
+                          খালি
+                        </span>
+                      )}
+                    </label>
+                    <select
+                      id="adjust-tenant-select"
+                      value={adjustTenantId}
+                      onChange={(e) => {
+                        setAdjustTenantId(e.target.value);
+                        setAdjustError(null);
+                      }}
+                      className="xona-input text-sm"
+                    >
+                      <option value="">— ব্যবসা নির্বাচন করুন —</option>
+                      {tenants.map((t) => (
+                        <option key={t.tenantId} value={t.tenantId}>
+                          {t.businessName} ({formatBnNumber(t.minutesBalance)} মিনিট)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {selectedAdjustTenant && (
+                    <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.05] dark:bg-[#06231E]/65 px-4 py-3 flex items-center justify-between text-xs">
+                      <span className="text-[#4C7169] dark:text-[#B9CFC9]">বর্তমান ব্যালান্স</span>
+                      <span className="text-base font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits tabular-nums">
+                        {formatBnNumber(currentTenantBalance)} মিনিট
+                      </span>
+                    </div>
+                  )}
+
+                  <div>
+                    <div className="flex items-center justify-between text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5">
+                      <span>সমন্বয়ের ধরন *</span>
+                      {!adjustMode && (
+                        <span className="rounded bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#9A650B] dark:text-[#F6CB73]">
+                          খালি
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdjustMode('grant');
+                          setAdjustError(null);
+                        }}
+                        className={`flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-semibold border transition-colors cursor-pointer ${
+                          adjustMode === 'grant'
+                            ? 'border-[#2FBF71] bg-[#2FBF71]/14 text-[#146C3B] dark:text-[#5BE096]'
+                            : 'border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 text-[#4C7169] dark:text-[#B9CFC9]'
+                        }`}
+                      >
+                        <Plus className="h-3.5 w-3.5" strokeWidth={2.2} />
+                        <span>মিনিট যোগ</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdjustMode('deduct');
+                          setAdjustError(null);
+                        }}
+                        className={`flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-semibold border transition-colors cursor-pointer ${
+                          adjustMode === 'deduct'
+                            ? 'border-[#E4572E] bg-[#E4572E]/14 text-[#B83914] dark:text-[#F48768]'
+                            : 'border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 text-[#4C7169] dark:text-[#B9CFC9]'
+                        }`}
+                      >
+                        <Minus className="h-3.5 w-3.5" strokeWidth={2.2} />
+                        <span>মিনিট কর্তন</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="adjust-minutes-input"
+                      className="flex items-center justify-between text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                    >
+                      <span>মিনিটের পরিমাণ *</span>
+                      {!adjustMinutes.trim() && (
+                        <span className="rounded bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#9A650B] dark:text-[#F6CB73]">
+                          খালি
+                        </span>
+                      )}
+                    </label>
+                    <input
+                      id="adjust-minutes-input"
+                      type="number"
+                      min={1}
+                      max={1000000}
+                      value={adjustMinutes}
+                      onChange={(e) => setAdjustMinutes(e.target.value)}
+                      placeholder="যেমন: ১০০"
+                      className="xona-input xona-digits tabular-nums text-sm placeholder:italic"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="adjust-reason-input"
+                      className="flex items-center justify-between text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                    >
+                      <span>কারণ (বাধ্যতামূলক) *</span>
+                      {!adjustReason.trim() && (
+                        <span className="rounded bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#9A650B] dark:text-[#F6CB73]">
+                          খালি
+                        </span>
+                      )}
+                    </label>
+                    <textarea
+                      id="adjust-reason-input"
+                      rows={3}
+                      maxLength={500}
+                      value={adjustReason}
+                      onChange={(e) => setAdjustReason(e.target.value)}
+                      placeholder="যেমন: ব্যাংক ট্রান্সফারে পেমেন্ট গৃহীত / ভুল ক্রেডিট সমন্বয়"
+                      className="xona-input text-sm resize-none placeholder:italic"
+                    />
+                  </div>
+
+                  {parsedAdjustMinutes > 0 && selectedAdjustTenant && adjustMode && (
+                    <div className="rounded-xl border border-[#E9A426]/30 bg-[#E9A426]/[0.08] px-3.5 py-2.5 text-xs flex items-center justify-between">
+                      <span className="text-[#4C7169] dark:text-[#B9CFC9]">সমন্বয় পর ব্যালান্স:</span>
+                      <span
+                        className={`font-bold xona-digits tabular-nums ${
+                          previewAfterBalance < 0
+                            ? 'text-[#E4572E]'
+                            : 'text-[#06231E] dark:text-[#FAF6F0]'
+                        }`}
+                      >
+                        {formatBnNumber(currentTenantBalance)} → {formatBnNumber(previewAfterBalance)} মিনিট
+                      </span>
+                    </div>
+                  )}
+
+                  {adjustError && (
+                    <p className="text-xs text-[#E4572E]" role="alert">
+                      {adjustError}
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="px-6 py-4 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={adjustingBalance}
+                onClick={() => setAdjustDrawerOpen(false)}
+                className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  adjustingBalance ||
+                  !selectedAdjustTenant ||
+                  !adjustMode ||
+                  parsedAdjustMinutes <= 0 ||
+                  adjustReason.trim().length < 3
+                }
+                className="xona-btn-primary px-5 py-2 text-xs cursor-pointer disabled:opacity-50"
+              >
+                <Wallet className="h-3.5 w-3.5" strokeWidth={2} />
+                <span>সারাংশ ও নিশ্চিত করুন</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Pending Order Manual Approve / Reject Modal */}
       {reviewAction && (
@@ -1881,7 +1896,7 @@ export function AdminBillingOrdersView({
                     className="mt-0.5 h-4 w-4 accent-[#0E6B5C] cursor-pointer shrink-0"
                   />
                   <span className="text-[#06231E] dark:text-[#FAF6F0] font-medium">
-                    আমি TrxID, প্রেরক নাম্বার ও টাকার পরিমাণ যাচাই করেছি এবং {formatBnNumber(reviewAction.order.planSnapshot.totalMinutes)} মিনিট ক্রেডিট করার অনুমতি দিচ্ছি।
+                    আমি TrxID, প্রেরক নম্বর ও টাকার পরিমাণ যাচাই করেছি এবং {formatBnNumber(reviewAction.order.planSnapshot.totalMinutes)} মিনিট ক্রেডিট করার অনুমতি দিচ্ছি।
                   </span>
                 </label>
               </>

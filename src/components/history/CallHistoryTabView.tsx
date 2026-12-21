@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowUpRight,
@@ -21,7 +20,6 @@ import {
   User,
 } from 'lucide-react';
 import {
-  addDoc,
   collection,
   deleteDoc,
   doc,
@@ -29,8 +27,6 @@ import {
   onSnapshot,
   orderBy,
   query,
-  serverTimestamp,
-  writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
@@ -60,7 +56,6 @@ import {
 import { CountUpNumber } from '../CountUpNumber';
 import { CallDetailPanel } from './CallDetailPanel';
 import { TeachAnswerModal } from './TeachAnswerModal';
-import { UnansweredTeachBoard } from './UnansweredTeachBoard';
 
 interface CallHistoryTabViewProps {
   tenant: TenantRecord | null;
@@ -74,7 +69,6 @@ interface CallHistoryTabViewProps {
 
 type DateFilterId = 'today' | '7d' | '30d' | 'all';
 type ChannelFilterId = 'all' | 'widget' | '096' | 'sim' | 'campaign';
-type HistorySubView = 'history' | 'teach';
 
 const DATE_FILTER_OPTIONS: { id: DateFilterId; label: string }[] = [
   { id: 'today', label: 'আজ' },
@@ -115,39 +109,11 @@ const PAGE_SIZE = 50;
 export function CallHistoryTabView({
   tenant,
   onNavigateTab,
-  urlSubtab,
-  onSelectSubtab,
   isStaff = false,
   canDialInApp = false,
   onDialInApp,
 }: CallHistoryTabViewProps) {
   const tenantId = tenant?.tenantId ?? '';
-  const [searchParams, setSearchParams] = useSearchParams();
-  const normalizedUrlSub = (urlSubtab || '').toLowerCase();
-  const subView: HistorySubView =
-    !isStaff && (normalizedUrlSub === 'teach' || searchParams.get('sub') === 'teach')
-      ? 'teach'
-      : 'history';
-
-  const selectSubView = (nextView: HistorySubView) => {
-    if (onSelectSubtab) {
-      onSelectSubtab(nextView);
-    } else {
-      setSearchParams(
-        (prev) => {
-          const next = new URLSearchParams(prev);
-          if (nextView === 'history') {
-            next.delete('sub');
-          } else {
-            next.set('sub', nextView);
-          }
-          return next;
-        },
-        { replace: true },
-      );
-    }
-    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
-  };
   const [workerCalls, setWorkerCalls] = useState<TenantCallRecord[]>([]);
   const [incomingCalls, setIncomingCalls] = useState<IncomingCallRecord[]>([]);
   const [supervisorLogs, setSupervisorLogs] = useState<SupervisorLogRecord[]>([]);
@@ -167,7 +133,6 @@ export function CallHistoryTabView({
   const [selectedCallId, setSelectedCallId] = useState<string | null>(null);
   const [teachQuestion, setTeachQuestion] = useState<string | null>(null);
   const [deletingCall, setDeletingCall] = useState(false);
-  const [dismissingQuestion, setDismissingQuestion] = useState<string | null>(null);
   const [showCsvTooltip, setShowCsvTooltip] = useState(false);
 
   // Toast & error
@@ -472,103 +437,6 @@ export function CallHistoryTabView({
     }
   };
 
-  const handleDismissQuestion = async (question: string) => {
-    if (!tenantId) return;
-    setDismissingQuestion(question);
-    setErrorBanner(null);
-    const target = question.trim();
-
-    try {
-      const matchingCalls = calls.filter(
-        (c) =>
-          Array.isArray(c.unanswered) &&
-          c.unanswered.some((q) => typeof q === 'string' && q.trim() === target),
-      );
-
-      for (let i = 0; i < matchingCalls.length; i += 400) {
-        const chunk = matchingCalls.slice(i, i + 400);
-        const batch = writeBatch(db);
-        for (const call of chunk) {
-          const nextUnanswered = (call.unanswered ?? []).filter(
-            (q) => typeof q !== 'string' || q.trim() !== target,
-          );
-          batch.update(doc(db, 'tenants', tenantId, 'calls', call.id), {
-            unanswered: nextUnanswered,
-          });
-        }
-        await batch.commit();
-      }
-      showToast('প্রশ্নটি তালিকা থেকে বাদ দেওয়া হয়েছে');
-    } catch (err) {
-      try {
-        handleFirestoreError(err, OperationType.UPDATE, `tenants/${tenantId}/calls`);
-      } catch {
-        setErrorBanner('প্রশ্নটি বাদ দেওয়া যায়নি। আবার চেষ্টা করুন।');
-      }
-    } finally {
-      setDismissingQuestion(null);
-    }
-  };
-
-  const handleBulkDismissQuestions = async (questions: string[]) => {
-    if (!tenantId || questions.length === 0) return;
-    setErrorBanner(null);
-    const targets = new Set(questions.map((q) => q.trim()).filter(Boolean));
-    try {
-      const matchingCalls = calls.filter(
-        (c) =>
-          Array.isArray(c.unanswered) &&
-          c.unanswered.some((q) => typeof q === 'string' && targets.has(q.trim())),
-      );
-      for (let i = 0; i < matchingCalls.length; i += 400) {
-        const chunk = matchingCalls.slice(i, i + 400);
-        const batch = writeBatch(db);
-        for (const call of chunk) {
-          const nextUnanswered = (call.unanswered ?? []).filter(
-            (q) => typeof q !== 'string' || !targets.has(q.trim()),
-          );
-          batch.update(doc(db, 'tenants', tenantId, 'calls', call.id), {
-            unanswered: nextUnanswered,
-          });
-        }
-        await batch.commit();
-      }
-      showToast(`${toBanglaNumber(targets.size)}টি প্রশ্ন একসাথে বাদ দেওয়া হয়েছে`);
-    } catch {
-      setErrorBanner('নির্বাচিত প্রশ্নগুলো বাদ দেওয়া যায়নি। পুনরায় চেষ্টা করুন।');
-    }
-  };
-
-  const handleBulkApproveDrafts = async (questions: string[], defaultAnswer: string) => {
-    if (!tenantId || questions.length === 0) return;
-    setErrorBanner(null);
-    const cleanAnswer =
-      defaultAnswer.trim() ||
-      'এই বিষয়ে বিস্তারিত জানতে অনুগ্রহ করে আমাদের সাপোর্ট টিমের সাথে কথা বলুন অথবা কলব্যাক অনুরোধ করুন।';
-    try {
-      const nowSort = Date.now();
-      for (let i = 0; i < questions.length; i += 1) {
-        const qText = questions[i].trim().slice(0, 220);
-        if (!qText) continue;
-        await addDoc(collection(db, 'tenants', tenantId, 'knowledgeItems'), {
-          tenantId,
-          type: 'faq',
-          category: 'other',
-          title: qText,
-          body: cleanAnswer.slice(0, 4000),
-          active: true,
-          sortOrder: nowSort + i,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-      await handleBulkDismissQuestions(questions);
-      showToast(`${toBanglaNumber(questions.length)}টি প্রশ্ন জ্ঞানভাণ্ডারে যুক্ত হয়েছে`);
-    } catch {
-      setErrorBanner('সব প্রশ্ন একসাথে সংরক্ষণ করা যায়নি। পুনরায় চেষ্টা করুন।');
-    }
-  };
-
   /* FIRST-RUN EMPTY STATE (Clean Bangla empty card + link to লাইভ কল) */
   const renderFirstRunEmpty = () => (
     <section className="xona-glass px-5 py-12 sm:px-10 sm:py-14 text-center space-y-5">
@@ -604,76 +472,30 @@ export function CallHistoryTabView({
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
           <div>
             <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-              {subView === 'teach' ? (
-                <>
-                  <BookOpen className="h-3.5 w-3.5" strokeWidth={1.9} />
-                  <span>অজানা প্রশ্ন প্রশিক্ষণ</span>
-                </>
-              ) : (
-                <>
-                  <History className="h-3.5 w-3.5" strokeWidth={1.9} />
-                  <span>কল টাইমলাইন ও আর্কাইভ</span>
-                </>
-              )}
+              <History className="h-3.5 w-3.5" strokeWidth={1.9} />
+              <span>কল টাইমলাইন ও আর্কাইভ</span>
             </p>
             <h1 className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              {subView === 'teach' ? 'উত্তর শেখান' : 'কল হিস্ট্রি'}
+              কল হিস্ট্রি
             </h1>
           </div>
 
-          {/* Right Controls: Owner-level Toggle ("হিস্ট্রি" / "উত্তর শেখান {count}") + CSV Export */}
+          {/* Right Controls: Direct link to Knowledge Unanswered Questions + CSV Export */}
           <div className="flex flex-wrap items-center gap-2.5">
-            {!isStaff && (
-              <div
-                role="tablist"
-                aria-label="কল হিস্ট্রি বিভাগ"
-                className="inline-flex items-center rounded-full border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.05] dark:bg-[#0A2E27]/85 p-1"
+            {!isStaff && unansweredGroups.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onNavigateTab('knowledge', 'unanswered')}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#E9A426]/55 bg-[#E9A426]/14 px-4 py-2 text-xs sm:text-sm font-bold text-[#7D5306] dark:text-[#F6CB73] hover:bg-[#E9A426]/24 transition-colors cursor-pointer"
               >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={subView === 'history'}
-                  onClick={() => selectSubView('history')}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                    subView === 'history'
-                      ? 'bg-[#0E6B5C] text-[#FAF6F0] shadow-sm'
-                      : 'text-[#355952] dark:text-[#B9CFC9] hover:text-[#06231E] dark:hover:text-[#FAF6F0]'
-                  }`}
-                >
-                  <History className="h-3.5 w-3.5" strokeWidth={1.9} />
-                  <span>হিস্ট্রি</span>
-                </button>
-
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={subView === 'teach'}
-                  onClick={() => selectSubView('teach')}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                    subView === 'teach'
-                      ? 'bg-[#E9A426] text-[#06231E] shadow-sm'
-                      : 'text-[#355952] dark:text-[#B9CFC9] hover:text-[#06231E] dark:hover:text-[#FAF6F0]'
-                  }`}
-                >
-                  <BookOpen className="h-3.5 w-3.5" strokeWidth={1.9} />
-                  <span>উত্তর শেখান</span>
-                  <span
-                    className={`ml-0.5 rounded-full px-1.5 py-0.5 text-[11px] font-bold xona-digits leading-none ${
-                      subView === 'teach'
-                        ? 'bg-[#06231E]/18 text-[#06231E]'
-                        : unansweredGroups.length > 0
-                          ? 'bg-[#E9A426]/22 text-[#9A650B] dark:text-[#E9A426]'
-                          : 'bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10 text-current'
-                    }`}
-                  >
-                    {toBanglaNumber(unansweredGroups.length)}
-                  </span>
-                </button>
-              </div>
+                <BookOpen className="h-3.5 w-3.5" strokeWidth={2} />
+                <span>অজানা প্রশ্ন শেখান ({toBanglaNumber(unansweredGroups.length)})</span>
+                <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
+              </button>
             )}
 
-            {/* CSV Export Button (History view only) */}
-            {subView === 'history' && (
+            {/* CSV Export Button */}
+            {(
               <div className="relative">
                 {showCsvTooltip && filteredCalls.length === 0 && (
                   <div
@@ -711,8 +533,8 @@ export function CallHistoryTabView({
           </div>
         </div>
 
-        {/* HISTORY KPI RIBBON (Only shown in History sub-view so Teach Answers has its own distinct design) */}
-        {subView === 'history' && (
+        {/* HISTORY KPI RIBBON */}
+        {(
           <div className="xona-glass px-5 py-4">
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-y-4 sm:gap-y-0 sm:divide-x divide-[#0E6B5C]/14 dark:divide-[#FAF6F0]/12">
               <div className="sm:pr-5">
@@ -776,28 +598,12 @@ export function CallHistoryTabView({
         </div>
       )}
 
-      {/* MAIN BODY: Teach Answers ALWAYS renders its own dedicated board (never duplicated History empty screen!) */}
+      {/* MAIN BODY */}
       {loading ? (
         <div className="xona-glass py-12 flex items-center justify-center gap-2.5 text-sm text-[#4C7169] dark:text-[#B9CFC9]">
           <Loader2 className="h-4 w-4 animate-spin text-[#0E6B5C] dark:text-[#E9A426]" />
-          <span>{subView === 'teach' ? 'প্রশ্ন তালিকা লোড হচ্ছে...' : 'কল হিস্ট্রি লোড হচ্ছে...'}</span>
+          <span>কল হিস্ট্রি লোড হচ্ছে...</span>
         </div>
-      ) : subView === 'teach' && !isStaff ? (
-        <UnansweredTeachBoard
-          groups={unansweredGroups}
-          totalCallsCount={calls.length}
-          dismissingQuestion={dismissingQuestion}
-          onTeach={(q) => setTeachQuestion(q)}
-          onDismiss={handleDismissQuestion}
-          onBulkDismiss={handleBulkDismissQuestions}
-          onBulkApprove={handleBulkApproveDrafts}
-          onInspectCall={(callId) => {
-            setSelectedCallId(callId);
-            selectSubView('history');
-          }}
-          onOpenKnowledge={() => onNavigateTab('knowledge')}
-          onStartTestCall={() => onNavigateTab('live-calls', 'live')}
-        />
       ) : calls.length === 0 ? (
         renderFirstRunEmpty()
       ) : (
@@ -815,8 +621,8 @@ export function CallHistoryTabView({
                   type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="সারাংশ, ট্রান্সক্রিপ্ট, কাস্টমারের নাম বা ফোন খুঁজুন..."
-                  className="xona-input pl-10 py-2.5 text-sm"
+                  placeholder="যেমন: কাস্টমারের নাম, ফোন বা সারাংশ"
+                  className="xona-input pl-10 py-2.5 text-sm placeholder:italic"
                 />
               </div>
 

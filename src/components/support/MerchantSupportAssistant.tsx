@@ -364,29 +364,25 @@ export function MerchantSupportAssistant({
 
   return (
     <>
-      {/* FLOATING LAUNCHER BUTTON (compact bottom-right, clears mobile bottom nav & desktop content) */}
-      <div className="fixed bottom-[76px] right-3 sm:right-4 lg:bottom-5 lg:right-5 z-40">
+      {/* FLOATING LAUNCHER BUTTON (compact icon-only circle clearing mobile bottom nav & desktop content) */}
+      <div className="fixed bottom-[76px] right-3 sm:right-4 lg:bottom-6 lg:right-6 z-40">
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
           aria-label={open ? 'সাপোর্ট বন্ধ করুন' : 'সাপোর্ট খুলুন'}
-          className="group relative inline-flex items-center gap-2 rounded-full bg-gradient-to-br from-[#06231E] via-[#0A3A31] to-[#0E6B5C] text-[#FAF6F0] border border-[#E9A426]/55 px-3.5 py-2.5 sm:px-4 sm:py-2.5 shadow-[0_14px_32px_-10px_rgba(6,35,30,0.68)] hover:border-[#E9A426] hover:scale-[1.02] active:scale-[0.98] transition-all cursor-pointer"
+          title={open ? 'সাপোর্ট বন্ধ করুন' : 'সাপোর্ট'}
+          className="group relative inline-flex h-12 w-12 items-center justify-center rounded-full bg-gradient-to-br from-[#06231E] via-[#0A3A31] to-[#0E6B5C] text-[#FAF6F0] border border-[#E9A426]/60 p-0 shadow-[0_14px_32px_-10px_rgba(6,35,30,0.72)] hover:border-[#E9A426] hover:scale-[1.04] active:scale-[0.97] transition-all cursor-pointer"
         >
           <span
             aria-hidden="true"
-            className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-[#E9A426] ring-2 ring-[#FAF6F0] dark:ring-[#06231E]"
+            className="absolute top-0 right-0 h-2.5 w-2.5 rounded-full bg-[#E9A426] ring-2 ring-[#FAF6F0] dark:ring-[#06231E]"
           />
-          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#E9A426]/18 text-[#E9A426]">
-            {open ? (
-              <X className="h-3.5 w-3.5" strokeWidth={2.4} />
-            ) : (
-              <Headphones className="h-3.5 w-3.5" strokeWidth={2.2} />
-            )}
-          </span>
-          <span className="text-xs sm:text-sm font-bold tracking-tight pr-0.5">
-            {open ? 'বন্ধ করুন' : 'সাপোর্ট'}
-          </span>
+          {open ? (
+            <X className="h-5 w-5 text-[#E9A426]" strokeWidth={2.4} />
+          ) : (
+            <Headphones className="h-5 w-5 text-[#E9A426]" strokeWidth={2.2} />
+          )}
         </button>
       </div>
 
@@ -511,14 +507,14 @@ export function MerchantSupportAssistant({
                         value={ticketSubject}
                         onChange={(e) => setTicketSubject(e.target.value)}
                         placeholder="বিষয় (যেমন: উইজেট সেটআপ বা বিলিং)"
-                        className="w-full rounded-xl border border-[#06231E]/15 dark:border-[#FAF6F0]/18 bg-[#FAF6F0] dark:bg-[#06231E] px-3 py-2 text-xs text-[#06231E] dark:text-[#FAF6F0] placeholder:text-[#6B867E] focus:outline-none focus:border-[#0E6B5C] dark:focus:border-[#E9A426]"
+                        className="w-full rounded-xl border border-[#06231E]/15 dark:border-[#FAF6F0]/18 bg-[#FAF6F0] dark:bg-[#06231E] px-3 py-2 text-xs text-[#06231E] dark:text-[#FAF6F0] placeholder:italic placeholder:text-[#6B867E] focus:outline-none focus:border-[#0E6B5C] dark:focus:border-[#E9A426]"
                       />
                       <textarea
                         rows={3}
                         value={ticketNote}
                         onChange={(e) => setTicketNote(e.target.value)}
                         placeholder="আপনার সমস্যা বা প্রশ্নটি সংক্ষেপে লিখুন…"
-                        className="w-full rounded-xl border border-[#06231E]/15 dark:border-[#FAF6F0]/18 bg-[#FAF6F0] dark:bg-[#06231E] px-3 py-2 text-xs text-[#06231E] dark:text-[#FAF6F0] placeholder:text-[#6B867E] focus:outline-none focus:border-[#0E6B5C] dark:focus:border-[#E9A426] resize-none"
+                        className="w-full rounded-xl border border-[#06231E]/15 dark:border-[#FAF6F0]/18 bg-[#FAF6F0] dark:bg-[#06231E] px-3 py-2 text-xs text-[#06231E] dark:text-[#FAF6F0] placeholder:italic placeholder:text-[#6B867E] focus:outline-none focus:border-[#0E6B5C] dark:focus:border-[#E9A426] resize-none"
                       />
                       {ticketError && (
                         <p className="text-[11px] font-medium text-[#E4572E]">{ticketError}</p>
@@ -635,15 +631,15 @@ export function MerchantSupportAssistant({
                             type="text"
                             value={ticketSubject}
                             onChange={(e) => setTicketSubject(e.target.value)}
-                            placeholder="বিষয় (ঐচ্ছিক)"
-                            className="w-full rounded-lg border border-[#06231E]/15 dark:border-[#FAF6F0]/18 bg-[#FAF6F0] dark:bg-[#06231E] px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#E9A426]"
+                            placeholder="যেমন: কল সংযোগ বা বিলিং"
+                            className="w-full rounded-lg border border-[#06231E]/15 dark:border-[#FAF6F0]/18 bg-[#FAF6F0] dark:bg-[#06231E] px-2.5 py-1.5 text-xs placeholder:italic focus:outline-none focus:border-[#E9A426]"
                           />
                           <textarea
                             rows={2}
                             value={ticketNote}
                             onChange={(e) => setTicketNote(e.target.value)}
                             placeholder="অতিরিক্ত কোনো তথ্য লিখতে চাইলে…"
-                            className="w-full rounded-lg border border-[#06231E]/15 dark:border-[#FAF6F0]/18 bg-[#FAF6F0] dark:bg-[#06231E] px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#E9A426] resize-none"
+                            className="w-full rounded-lg border border-[#06231E]/15 dark:border-[#FAF6F0]/18 bg-[#FAF6F0] dark:bg-[#06231E] px-2.5 py-1.5 text-xs placeholder:italic focus:outline-none focus:border-[#E9A426] resize-none"
                           />
                           {ticketError && (
                             <p className="text-[11px] text-[#E4572E]">{ticketError}</p>
@@ -680,7 +676,7 @@ export function MerchantSupportAssistant({
                           onChange={(e) => setInput(e.target.value)}
                           placeholder="আপনার প্রশ্ন লিখুন…"
                           disabled={sending}
-                          className="flex-1 min-w-0 rounded-xl border border-[#06231E]/15 dark:border-[#FAF6F0]/18 bg-[#FAF6F0] dark:bg-[#0A2E27] px-3 py-2 text-xs text-[#06231E] dark:text-[#FAF6F0] placeholder:text-[#6B867E] focus:outline-none focus:border-[#0E6B5C] dark:focus:border-[#E9A426]"
+                          className="flex-1 min-w-0 rounded-xl border border-[#06231E]/15 dark:border-[#FAF6F0]/18 bg-[#FAF6F0] dark:bg-[#0A2E27] px-3 py-2 text-xs text-[#06231E] dark:text-[#FAF6F0] placeholder:italic placeholder:text-[#6B867E] focus:outline-none focus:border-[#0E6B5C] dark:focus:border-[#E9A426]"
                         />
                         <button
                           type="submit"

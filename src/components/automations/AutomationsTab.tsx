@@ -117,7 +117,7 @@ export function AutomationsTab({ tenant, onSavedToast }: AutomationsTabProps) {
   const [name, setName] = useState('');
   const [trigger, setTrigger] = useState<AutomationTriggerId>('call_missed');
   const [action, setAction] = useState<AutomationActionId>('whatsapp_template');
-  const [delayMinutes, setDelayMinutes] = useState(0);
+  const [delayMinutes, setDelayMinutes] = useState('');
   const [channelTarget, setChannelTarget] = useState('');
   const [templateText, setTemplateText] = useState('');
   const [saving, setSaving] = useState(false);
@@ -160,14 +160,14 @@ export function AutomationsTab({ tenant, onSavedToast }: AutomationsTabProps) {
       setName(preset.name);
       setTrigger(preset.trigger);
       setAction(preset.action);
-      setDelayMinutes(preset.delayMinutes);
+      setDelayMinutes(String(preset.delayMinutes));
       setChannelTarget(preset.channelTarget);
       setTemplateText(preset.templateText);
     } else {
       setName('');
       setTrigger('call_missed');
       setAction('whatsapp_template');
-      setDelayMinutes(1);
+      setDelayMinutes('');
       setChannelTarget('');
       setTemplateText('');
     }
@@ -297,36 +297,7 @@ export function AutomationsTab({ tenant, onSavedToast }: AutomationsTabProps) {
         </div>
       )}
 
-      {/* Starter Blueprint Strip */}
-      <section className="space-y-2.5">
-        <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-          <Sparkles className="h-3.5 w-3.5" />
-          <span>জনপ্রিয় অটোমেশন ব্লুপ্রিন্ট — ট্যাপ করে চালু করুন</span>
-        </p>
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-          {STARTER_FLOWS.map((flow) => (
-            <button
-              key={flow.name}
-              type="button"
-              onClick={() => openBuilder(flow)}
-              className="text-left rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/75 dark:bg-[#0A2E27]/70 p-4 hover:border-[#E9A426] transition-all cursor-pointer space-y-2"
-            >
-              <p className="text-xs sm:text-sm font-bold text-[#06231E] dark:text-[#FAF6F0] leading-snug">
-                {flow.name}
-              </p>
-              <div className="flex items-center gap-1.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
-                <span className="truncate">{TRIGGER_LABELS[flow.trigger]}</span>
-                <ArrowRight className="h-3 w-3 shrink-0 text-[#E9A426]" />
-                <span className="truncate font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                  {flow.channelTarget}
-                </span>
-              </div>
-            </button>
-          ))}
-        </div>
-      </section>
-
-      {/* Active Rules Visual Flow Cards */}
+      {/* Active Rules Visual Flow Cards (FIRST) */}
       {loading ? (
         <div className="xona-glass p-10 flex items-center justify-center gap-2 text-sm text-[#4C7169] dark:text-[#B9CFC9]">
           <Loader2 className="h-5 w-5 animate-spin text-[#E9A426]" />
@@ -339,7 +310,7 @@ export function AutomationsTab({ tenant, onSavedToast }: AutomationsTabProps) {
             এখনো কোনো অটোমেশন চালু করা হয়নি
           </h2>
           <p className="text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9] max-w-md mx-auto">
-            উপরের যেকোনো ব্লুপ্রিন্ট বেছে নিন অথবা নিজের মতো ট্রিগার ও অ্যাকশন নিয়ম তৈরি করুন।
+            নিচের যেকোনো ব্লুপ্রিন্ট বেছে নিন অথবা নিজের মতো ট্রিগার ও অ্যাকশন নিয়ম তৈরি করুন।
           </p>
         </div>
       ) : (
@@ -449,15 +420,44 @@ export function AutomationsTab({ tenant, onSavedToast }: AutomationsTabProps) {
         </div>
       )}
 
+      {/* Starter Blueprint Strip (BELOW Active Rules) */}
+      <section className="space-y-2.5 pt-2">
+        <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+          <Sparkles className="h-3.5 w-3.5" />
+          <span>জনপ্রিয় অটোমেশন ব্লুপ্রিন্ট — ট্যাপ করে চালু করুন</span>
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+          {STARTER_FLOWS.map((flow) => (
+            <button
+              key={flow.name}
+              type="button"
+              onClick={() => openBuilder(flow)}
+              className="text-left rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/75 dark:bg-[#0A2E27]/70 p-4 hover:border-[#E9A426] transition-all cursor-pointer space-y-2"
+            >
+              <p className="text-xs sm:text-sm font-bold text-[#06231E] dark:text-[#FAF6F0] leading-snug">
+                {flow.name}
+              </p>
+              <div className="flex items-center gap-1.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                <span className="truncate">{TRIGGER_LABELS[flow.trigger]}</span>
+                <ArrowRight className="h-3 w-3 shrink-0 text-[#E9A426]" />
+                <span className="truncate font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                  {flow.channelTarget}
+                </span>
+              </div>
+            </button>
+          ))}
+        </div>
+      </section>
+
       {/* Rule Builder Modal */}
       {modalOpen && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="নতুন অটোমেশন ফর্ম"
-          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-[#06231E]/70 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-5 bg-[#06231E]/70 backdrop-blur-sm"
         >
-          <div className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-[26px] border border-[#0E6B5C]/25 dark:border-[#FAF6F0]/14 bg-[#FAF6F0] dark:bg-[#0A2E27] shadow-2xl overflow-hidden">
+          <div className="w-full max-w-xl max-h-[92vh] sm:max-h-[90vh] flex flex-col rounded-t-[26px] sm:rounded-[26px] border border-[#0E6B5C]/25 dark:border-[#FAF6F0]/14 bg-[#FAF6F0] dark:bg-[#0A2E27] shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
               <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
                 অটোমেশন নিয়ম তৈরি করুন
@@ -496,7 +496,7 @@ export function AutomationsTab({ tenant, onSavedToast }: AutomationsTabProps) {
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="যেমন: মিসড কল হলে WhatsApp ফলো-আপ"
-                  className="xona-input text-sm"
+                  className="xona-input text-sm placeholder:italic"
                 />
               </div>
 
@@ -546,8 +546,9 @@ export function AutomationsTab({ tenant, onSavedToast }: AutomationsTabProps) {
                     min={0}
                     max={1440}
                     value={delayMinutes}
-                    onChange={(e) => setDelayMinutes(Number(e.target.value))}
-                    className="xona-input text-sm tabular-nums"
+                    onChange={(e) => setDelayMinutes(e.target.value)}
+                    placeholder="যেমন: ০"
+                    className="xona-input text-sm xona-digits tabular-nums placeholder:italic"
                   />
                 </div>
                 <div>
@@ -559,8 +560,8 @@ export function AutomationsTab({ tenant, onSavedToast }: AutomationsTabProps) {
                     maxLength={200}
                     value={channelTarget}
                     onChange={(e) => setChannelTarget(e.target.value)}
-                    placeholder="WhatsApp / Pathao / Google Sheets"
-                    className="xona-input text-sm"
+                    placeholder="যেমন: WhatsApp / Pathao / Google Sheets"
+                    className="xona-input text-sm placeholder:italic"
                   />
                 </div>
               </div>
@@ -575,8 +576,8 @@ export function AutomationsTab({ tenant, onSavedToast }: AutomationsTabProps) {
                   maxLength={1000}
                   value={templateText}
                   onChange={(e) => setTemplateText(e.target.value)}
-                  placeholder="কাস্টমারের কাছে কোন বার্তা যাবে বা কোন তথ্য সিঙ্ক হবে তা লিখুন..."
-                  className="xona-input text-sm"
+                  placeholder="যেমন: কাস্টমারের কাছে কোন বার্তা যাবে বা কোন তথ্য সিঙ্ক হবে তা লিখুন..."
+                  className="xona-input text-sm placeholder:italic"
                 />
               </div>
 

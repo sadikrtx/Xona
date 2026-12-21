@@ -139,7 +139,7 @@ export function OrdersPipelineTab({
   const [itemsSummary, setItemsSummary] = useState('');
   const [amountBdt, setAmountBdt] = useState('');
   const [status, setStatus] = useState<TenantOrderStatus>('new');
-  const [source, setSource] = useState<TenantOrderSource>('ai_call');
+  const [source, setSource] = useState<TenantOrderSource>('manual');
   const [courier, setCourier] = useState<TenantOrderCourier>('manual');
   const [trackingCode, setTrackingCode] = useState('');
   const [note, setNote] = useState('');
@@ -215,7 +215,7 @@ export function OrdersPipelineTab({
     setItemsSummary('');
     setAmountBdt('');
     setStatus('new');
-    setSource('ai_call');
+    setSource('manual');
     setCourier('manual');
     setTrackingCode('');
     setNote('');
@@ -436,8 +436,8 @@ export function OrdersPipelineTab({
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="অর্ডার নং, নাম, ফোন বা ট্র্যাকিং খুঁজুন..."
-            className="xona-input pl-10 py-2.5 text-sm"
+            placeholder="যেমন: অর্ডার নং, নাম, ফোন বা ট্র্যাকিং খুঁজুন..."
+            className="xona-input pl-10 py-2.5 text-sm placeholder:italic"
           />
         </div>
 
@@ -642,70 +642,164 @@ export function OrdersPipelineTab({
               })}
             </div>
 
-            <div className="space-y-3">
-              {mobileFiltered.map((ord) => {
-                const st = ORDER_STAGES.find((s) => s.id === ord.status) ?? ORDER_STAGES[0];
-                return (
-                  <article key={ord.id} className="xona-glass p-4 space-y-2.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426]">
-                            {ord.orderNumber}
-                          </span>
-                          <span className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${st.accent}`}>
-                            {st.label}
-                          </span>
+            {mobileStage === 'all' ? (
+              <div className="space-y-5">
+                {ORDER_STAGES.map((stageGroup) => {
+                  const groupOrders = filteredOrders.filter((o) => o.status === stageGroup.id);
+                  if (groupOrders.length === 0) return null;
+                  return (
+                    <section key={stageGroup.id} className="space-y-2.5">
+                      <div className="flex items-center justify-between px-1 pb-1 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
+                        <h3 className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                          {stageGroup.label}
+                        </h3>
+                        <span
+                          className={`rounded-md border px-2 py-0.5 text-[10px] font-bold xona-digits ${stageGroup.accent}`}
+                        >
+                          {toBanglaNumber(groupOrders.length)}টি
+                        </span>
+                      </div>
+                      <div className="space-y-2.5">
+                        {groupOrders.map((ord) => (
+                          <article key={ord.id} className="xona-glass p-4 space-y-2.5">
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+                                    {ord.orderNumber}
+                                  </span>
+                                  <span className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                                    {SOURCE_LABELS[ord.source]}
+                                  </span>
+                                </div>
+                                <p className="mt-1 text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                                  {ord.customerName} ·{' '}
+                                  <span className="font-mono text-xs font-normal">
+                                    {ord.customerPhone}
+                                  </span>
+                                </p>
+                              </div>
+                              <p className="text-base font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+                                ৳{toBanglaNumber(ord.amountBdt)}
+                              </p>
+                            </div>
+                            <p className="text-xs text-[#355952] dark:text-[#C5DBD5]">
+                              {ord.itemsSummary}
+                            </p>
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 text-xs">
+                              <span className="text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                                {COURIER_LABELS[ord.courier]} · {formatBanglaDateTime(ord.createdAt)}
+                              </span>
+                              <div className="flex items-center gap-2">
+                                {onDialInApp && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onDialInApp(ord.customerPhone)}
+                                    aria-label="কল করুন"
+                                    className="p-1.5 rounded-lg border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/10 cursor-pointer"
+                                  >
+                                    <Phone className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                                {stageGroup.next && (
+                                  <button
+                                    type="button"
+                                    disabled={busyOrderId === ord.id}
+                                    onClick={() => void handleAdvanceStatus(ord, stageGroup.next!)}
+                                    className="rounded-lg bg-[#0E6B5C] dark:bg-[#E9A426] text-[#FAF6F0] dark:text-[#06231E] px-2.5 py-1 text-xs font-bold cursor-pointer"
+                                  >
+                                    {stageGroup.nextLabel}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModal(ord)}
+                                  aria-label="এডিট"
+                                  className="p-1.5 rounded-lg border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 cursor-pointer"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          </article>
+                        ))}
+                      </div>
+                    </section>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {mobileFiltered.map((ord) => {
+                  const st = ORDER_STAGES.find((s) => s.id === ord.status) ?? ORDER_STAGES[0];
+                  return (
+                    <article key={ord.id} className="xona-glass p-4 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+                              {ord.orderNumber}
+                            </span>
+                            <span
+                              className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${st.accent}`}
+                            >
+                              {st.label}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                            {ord.customerName} ·{' '}
+                            <span className="font-mono text-xs font-normal">
+                              {ord.customerPhone}
+                            </span>
+                          </p>
                         </div>
-                        <p className="mt-1 text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                          {ord.customerName} ·{' '}
-                          <span className="font-mono text-xs font-normal">{ord.customerPhone}</span>
+                        <p className="text-base font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+                          ৳{toBanglaNumber(ord.amountBdt)}
                         </p>
                       </div>
-                      <p className="text-base font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
-                        ৳{toBanglaNumber(ord.amountBdt)}
+                      <p className="text-xs text-[#355952] dark:text-[#C5DBD5]">
+                        {ord.itemsSummary}
                       </p>
-                    </div>
-                    <p className="text-xs text-[#355952] dark:text-[#C5DBD5]">{ord.itemsSummary}</p>
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 text-xs">
-                      <span className="text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-                        {COURIER_LABELS[ord.courier]} · {formatBanglaDateTime(ord.createdAt)}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        {onDialInApp && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 text-xs">
+                        <span className="text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                          {COURIER_LABELS[ord.courier]} · {formatBanglaDateTime(ord.createdAt)}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {onDialInApp && (
+                            <button
+                              type="button"
+                              onClick={() => onDialInApp(ord.customerPhone)}
+                              aria-label="কল করুন"
+                              className="p-1.5 rounded-lg border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/10 cursor-pointer"
+                            >
+                              <Phone className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          {st.next && (
+                            <button
+                              type="button"
+                              disabled={busyOrderId === ord.id}
+                              onClick={() => void handleAdvanceStatus(ord, st.next!)}
+                              className="rounded-lg bg-[#0E6B5C] dark:bg-[#E9A426] text-[#FAF6F0] dark:text-[#06231E] px-2.5 py-1 text-xs font-bold cursor-pointer"
+                            >
+                              {st.nextLabel}
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={() => onDialInApp(ord.customerPhone)}
-                            aria-label="কল করুন"
-                            className="p-1.5 rounded-lg border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/10 cursor-pointer"
+                            onClick={() => openEditModal(ord)}
+                            aria-label="এডিট"
+                            className="p-1.5 rounded-lg border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 cursor-pointer"
                           >
-                            <Phone className="h-3.5 w-3.5" />
+                            <Pencil className="h-3.5 w-3.5" />
                           </button>
-                        )}
-                        {st.next && (
-                          <button
-                            type="button"
-                            disabled={busyOrderId === ord.id}
-                            onClick={() => void handleAdvanceStatus(ord, st.next!)}
-                            className="rounded-lg bg-[#0E6B5C] dark:bg-[#E9A426] text-[#FAF6F0] dark:text-[#06231E] px-2.5 py-1 text-xs font-bold cursor-pointer"
-                          >
-                            {st.nextLabel}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(ord)}
-                          aria-label="এডিট"
-                          className="p-1.5 rounded-lg border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 cursor-pointer"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </button>
+                        </div>
                       </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </>
       )}
@@ -716,9 +810,9 @@ export function OrdersPipelineTab({
           role="dialog"
           aria-modal="true"
           aria-label="অর্ডার ফর্ম"
-          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-[#06231E]/70 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-5 bg-[#06231E]/70 backdrop-blur-sm"
         >
-          <div className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-[26px] border border-[#0E6B5C]/25 dark:border-[#FAF6F0]/14 bg-[#FAF6F0] dark:bg-[#0A2E27] shadow-2xl overflow-hidden">
+          <div className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-t-[26px] sm:rounded-[26px] border border-[#0E6B5C]/25 dark:border-[#FAF6F0]/14 bg-[#FAF6F0] dark:bg-[#0A2E27] shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
               <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
                 {editingOrder ? `অর্ডার এডিট — ${editingOrder.orderNumber}` : 'নতুন অর্ডার যোগ করুন'}
@@ -749,29 +843,36 @@ export function OrdersPipelineTab({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1">
-                    অর্ডার নাম্বার
+                    অর্ডার নম্বর
                   </label>
                   <input
                     type="text"
-                    maxLength={40}
+                    readOnly
                     value={orderNumber}
-                    onChange={(e) => setOrderNumber(e.target.value)}
-                    className="xona-input font-mono text-sm"
+                    className="xona-input font-mono text-sm bg-[#0E6B5C]/[0.05] dark:bg-[#06231E]/70 text-[#4C7169] dark:text-[#B9CFC9] cursor-default"
                   />
+                  <p className="mt-1 text-[11px] text-[#4C7169] dark:text-[#96B9B2]">
+                    স্বয়ংক্রিয়ভাবে তৈরি
+                  </p>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1">
-                    মোট টাকা (৳)
+                    মোট টাকা *
                   </label>
-                  <input
-                    type="number"
-                    min={0}
-                    required
-                    value={amountBdt}
-                    onChange={(e) => setAmountBdt(e.target.value)}
-                    placeholder="1250"
-                    className="xona-input text-sm tabular-nums"
-                  />
+                  <div className="relative">
+                    <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+                      ৳
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      required
+                      value={amountBdt}
+                      onChange={(e) => setAmountBdt(e.target.value)}
+                      placeholder="যেমন: ১২৫০"
+                      className="xona-input pl-8 text-sm tabular-nums xona-digits placeholder:italic"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -786,13 +887,13 @@ export function OrdersPipelineTab({
                     maxLength={120}
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="রাকিবুল ইসলাম"
-                    className="xona-input text-sm"
+                    placeholder="যেমন: রাকিবুল ইসলাম"
+                    className="xona-input text-sm placeholder:italic"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1">
-                    ফোন নাম্বার *
+                    ফোন নম্বর *
                   </label>
                   <input
                     type="tel"
@@ -800,8 +901,8 @@ export function OrdersPipelineTab({
                     maxLength={30}
                     value={customerPhone}
                     onChange={(e) => setCustomerPhone(e.target.value)}
-                    placeholder="017XXXXXXXX"
-                    className="xona-input font-mono text-sm"
+                    placeholder="যেমন: 017XXXXXXXX"
+                    className="xona-input font-mono text-sm placeholder:italic"
                   />
                 </div>
               </div>
@@ -817,21 +918,21 @@ export function OrdersPipelineTab({
                   value={itemsSummary}
                   onChange={(e) => setItemsSummary(e.target.value)}
                   placeholder="যেমন: ২টি কটন পাঞ্জাবি (সাইজ L) + ডেলিভারি চার্জ"
-                  className="xona-input text-sm"
+                  className="xona-input text-sm placeholder:italic"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1">
-                  ডেলিভারি ঠিকানা
+                  ডেলিভারি ঠিকানা (ঐচ্ছিক)
                 </label>
                 <input
                   type="text"
                   maxLength={300}
                   value={address}
                   onChange={(e) => setAddress(e.target.value)}
-                  placeholder="বাসা, রোড, এলাকা, জেলা"
-                  className="xona-input text-sm"
+                  placeholder="যেমন: বাসা ১২, রোড ৪, ধানমন্ডি, ঢাকা"
+                  className="xona-input text-sm placeholder:italic"
                 />
               </div>
 
@@ -894,7 +995,7 @@ export function OrdersPipelineTab({
                     value={trackingCode}
                     onChange={(e) => setTrackingCode(e.target.value)}
                     placeholder="যেমন: PT-998812"
-                    className="xona-input font-mono text-xs"
+                    className="xona-input font-mono text-xs placeholder:italic"
                   />
                 </div>
                 <div>
@@ -906,8 +1007,8 @@ export function OrdersPipelineTab({
                     maxLength={500}
                     value={note}
                     onChange={(e) => setNote(e.target.value)}
-                    placeholder="কাস্টমারের বিশেষ নির্দেশনা"
-                    className="xona-input text-xs"
+                    placeholder="যেমন: কাস্টমারের বিশেষ নির্দেশনা"
+                    className="xona-input text-xs placeholder:italic"
                   />
                 </div>
               </div>

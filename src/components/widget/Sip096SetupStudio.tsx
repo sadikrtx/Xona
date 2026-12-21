@@ -83,7 +83,7 @@ export function Sip096SetupStudio({
   const [sipPassword, setSipPassword] = useState('');
   const [showSavedPassword, setShowSavedPassword] = useState(false);
   const [showInputPassword, setShowInputPassword] = useState(false);
-  const [channelCount, setChannelCount] = useState('2');
+  const [channelCount, setChannelCount] = useState('');
   const [callerIdName, setCallerIdName] = useState('');
 
   const [saving, setSaving] = useState(false);
@@ -270,7 +270,7 @@ export function Sip096SetupStudio({
     setSipPassword('');
     setShowSavedPassword(false);
     setShowInputPassword(false);
-    setChannelCount('2');
+    setChannelCount('');
     setCallerIdName('');
     setIsEditing(true);
   };
@@ -285,7 +285,7 @@ export function Sip096SetupStudio({
     setSipPassword('');
     setShowSavedPassword(false);
     setShowInputPassword(false);
-    setChannelCount('2');
+    setChannelCount('');
     setCallerIdName('');
     setIsEditing(false);
   };
@@ -323,7 +323,7 @@ export function Sip096SetupStudio({
       return;
     }
     if (cleanWss && !isValidWssUrl(cleanWss)) {
-      setErrorMessage('WebSocket ঠিকানা অবশ্যই wss:// দিয়ে শুরু হতে হবে (যেমন: wss://sip.example.com:8089/ws)।');
+      setErrorMessage('WebSocket ঠিকানা অবশ্যই wss:// দিয়ে শুরু হতে হবে (যেমন: wss://sip.yourshop.com.bd:8089/ws)।');
       return;
     }
     if (!cleanUsername) {
@@ -369,7 +369,7 @@ export function Sip096SetupStudio({
       setWssUrl('');
       setSipUsername('');
       setSipPassword('');
-      setChannelCount('2');
+      setChannelCount('');
       setCallerIdName('');
       setIsEditing(false);
       setTestResult(null);
@@ -454,7 +454,7 @@ export function Sip096SetupStudio({
       setWssUrl('');
       setSipUsername('');
       setSipPassword('');
-      setChannelCount('2');
+      setChannelCount('');
       setCallerIdName('');
       showToast('096 নাম্বার সংযোগ বিচ্ছিন্ন করা হয়েছে');
     } catch (err) {
@@ -574,7 +574,7 @@ export function Sip096SetupStudio({
 
             {/* Channel Indicator Dots (Studio visualizer, NOT a stat card grid or table) */}
             <div className="pt-1 flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-1.5" aria-label={`সর্বোচ্চ ${displayedChannels}টি চ্যানেল`}>
+              <div className="flex items-center gap-1.5" aria-label={`সর্বোচ্চ ${toBanglaNumber(displayedChannels)}টি চ্যানেল`}>
                 {Array.from({ length: Math.min(displayedChannels, 10) }).map((_, idx) => (
                   <span
                     key={idx}
@@ -963,8 +963,8 @@ export function Sip096SetupStudio({
                   <label className="block text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9] mb-1.5">
                     Channel সংখ্যা
                   </label>
-                  <div className="xona-input bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/60 text-sm tabular-nums flex items-center justify-between gap-2 opacity-90">
-                    <span>{sipSettings.channelCount}</span>
+                  <div className="xona-input bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/60 text-sm xona-digits tabular-nums flex items-center justify-between gap-2 opacity-90">
+                    <span>{toBanglaNumber(sipSettings.channelCount)}</span>
                     <Lock className="h-3.5 w-3.5 shrink-0 opacity-50" strokeWidth={1.8} />
                   </div>
                 </div>
@@ -1003,8 +1003,8 @@ export function Sip096SetupStudio({
                     required
                     value={sipNumber}
                     onChange={(e) => setSipNumber(e.target.value)}
-                    placeholder="09612345678"
-                    className="xona-input font-mono text-sm"
+                    placeholder="যেমন: 096XXXXXXXX"
+                    className="xona-input font-mono text-sm placeholder:italic"
                   />
                 </div>
 
@@ -1021,8 +1021,8 @@ export function Sip096SetupStudio({
                     required
                     value={sipServer}
                     onChange={(e) => setSipServer(e.target.value)}
-                    placeholder="sip.iptsp.example.com"
-                    className="xona-input font-mono text-sm"
+                    placeholder="যেমন: sip.yourshop.com.bd"
+                    className="xona-input font-mono text-sm placeholder:italic"
                   />
                 </div>
               </div>
@@ -1039,8 +1039,8 @@ export function Sip096SetupStudio({
                   type="url"
                   value={wssUrl}
                   onChange={(e) => setWssUrl(e.target.value)}
-                  placeholder="wss://sip.iptsp.example.com:8089/ws"
-                  className="xona-input font-mono text-sm"
+                  placeholder="যেমন: wss://sip.yourshop.com.bd:8089/ws"
+                  className="xona-input font-mono text-sm placeholder:italic"
                 />
                 <p className="mt-1 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
                   ব্রাউজার থেকে কল করতে প্রোভাইডারের দেওয়া WebSocket (wss://) ঠিকানা আবশ্যক।
@@ -1062,8 +1062,8 @@ export function Sip096SetupStudio({
                     autoComplete="off"
                     value={sipUsername}
                     onChange={(e) => setSipUsername(e.target.value)}
-                    placeholder="09612345678"
-                    className="xona-input font-mono text-sm"
+                    placeholder="যেমন: 096XXXXXXXX"
+                    className="xona-input font-mono text-sm placeholder:italic"
                   />
                 </div>
 
@@ -1082,8 +1082,8 @@ export function Sip096SetupStudio({
                       autoComplete="new-password"
                       value={sipPassword}
                       onChange={(e) => setSipPassword(e.target.value)}
-                      placeholder="••••••••"
-                      className="xona-input font-mono text-sm pr-10"
+                      placeholder="পাসওয়ার্ড লিখুন"
+                      className="xona-input font-mono text-sm pr-10 placeholder:italic"
                     />
                     <button
                       type="button"
@@ -1098,6 +1098,9 @@ export function Sip096SetupStudio({
                       )}
                     </button>
                   </div>
+                  <p className="mt-1 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                    IPTSP প্রোভাইডার থেকে পাবেন
+                  </p>
                 </div>
               </div>
 
@@ -1117,7 +1120,8 @@ export function Sip096SetupStudio({
                     required
                     value={channelCount}
                     onChange={(e) => setChannelCount(e.target.value)}
-                    className="xona-input font-mono text-sm"
+                    placeholder="যেমন: 2"
+                    className="xona-input font-mono text-sm placeholder:italic"
                   />
                 </div>
 
@@ -1134,8 +1138,8 @@ export function Sip096SetupStudio({
                     maxLength={80}
                     value={callerIdName}
                     onChange={(e) => setCallerIdName(e.target.value)}
-                    placeholder={tenant?.businessName || 'আপনার ব্যবসা'}
-                    className="xona-input text-sm"
+                    placeholder={`যেমন: ${tenant?.businessName || 'আপনার ব্যবসা'}`}
+                    className="xona-input text-sm placeholder:italic"
                   />
                 </div>
               </div>

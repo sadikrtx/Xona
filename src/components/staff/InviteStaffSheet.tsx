@@ -239,7 +239,7 @@ export function InviteStaffSheet({
                       htmlFor="invite-staff-name"
                       className="block text-xs font-semibold text-[#274640] dark:text-[#B9CFC9] mb-1.5"
                     >
-                      স্টাফের নাম
+                      স্টাফের নাম *
                     </label>
                     <input
                       id="invite-staff-name"
@@ -249,7 +249,7 @@ export function InviteStaffSheet({
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       placeholder="যেমন: রাহাত আহমেদ"
-                      className="xona-input text-sm w-full min-w-0"
+                      className="xona-input text-sm w-full min-w-0 placeholder:italic"
                     />
                   </div>
 
@@ -258,7 +258,7 @@ export function InviteStaffSheet({
                       htmlFor="invite-staff-email"
                       className="block text-xs font-semibold text-[#274640] dark:text-[#B9CFC9] mb-1.5"
                     >
-                      স্টাফের ইমেইল (লগইনের জন্য)
+                      স্টাফের ইমেইল (লগইনের জন্য) *
                     </label>
                     <div className="flex items-center gap-2.5 rounded-2xl border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/18 bg-[#FAF6F0] dark:bg-[#06231E]/80 px-3.5 py-2.5 focus-within:border-[#E9A426] transition-colors">
                       <Mail
@@ -272,8 +272,8 @@ export function InviteStaffSheet({
                         maxLength={254}
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
-                        placeholder="staff@example.com"
-                        className="w-full min-w-0 bg-transparent text-sm text-[#06231E] dark:text-[#FAF6F0] placeholder:text-[#6B8780] dark:placeholder:text-[#8FB2AA] focus:outline-none"
+                        placeholder="যেমন: staff@yourshop.com.bd"
+                        className="w-full min-w-0 bg-transparent text-sm text-[#06231E] dark:text-[#FAF6F0] placeholder:text-[#6B8780] dark:placeholder:text-[#8FB2AA] placeholder:italic focus:outline-none"
                       />
                     </div>
                   </div>
@@ -296,8 +296,8 @@ export function InviteStaffSheet({
                         maxLength={20}
                         value={phone}
                         onChange={(e) => setPhone(e.target.value)}
-                        placeholder="017XXXXXXXX"
-                        className="w-full min-w-0 bg-transparent text-sm text-[#06231E] dark:text-[#FAF6F0] placeholder:text-[#6B8780] dark:placeholder:text-[#8FB2AA] focus:outline-none xona-digits"
+                        placeholder="যেমন: 017XXXXXXXX"
+                        className="w-full min-w-0 bg-transparent text-sm text-[#06231E] dark:text-[#FAF6F0] placeholder:text-[#6B8780] dark:placeholder:text-[#8FB2AA] placeholder:italic focus:outline-none xona-digits"
                       />
                     </div>
                     <p className="mt-1 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">

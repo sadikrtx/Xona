@@ -777,7 +777,7 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
                   value={nameInput}
                   onChange={(e) => setNameInput(e.target.value)}
                   onBlur={flushProfileAutosave}
-                  placeholder="নাম লেখা নেই — এখানে লিখুন..."
+                  placeholder="যেমন: নুসরাত জাহান"
                   className={`${DRAWER_INPUT_CLASS} text-sm`}
                 />
               </div>
@@ -793,7 +793,7 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
                     value={preferredTimeInput}
                     onChange={(e) => setPreferredTimeInput(e.target.value)}
                     onBlur={flushProfileAutosave}
-                    placeholder="উদাহরণ: বিকাল ৫টা–৮টা"
+                    placeholder="যেমন: বিকাল ৫টা–৮টা"
                     className={`${DRAWER_INPUT_CLASS} text-xs`}
                   />
                 </div>
@@ -807,7 +807,7 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
                     value={addressInput}
                     onChange={(e) => setAddressInput(e.target.value)}
                     onBlur={flushProfileAutosave}
-                    placeholder="ডেলিভারি ঠিকানা লিখুন..."
+                    placeholder="যেমন: বাসা ১২, রোড ৪, ধানমন্ডি, ঢাকা"
                     className={`${DRAWER_INPUT_CLASS} text-xs`}
                   />
                 </div>
@@ -854,7 +854,7 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
                         void handleAddTag();
                       }
                     }}
-                    placeholder="নতুন ট্যাগ লিখুন (যেমন: নিয়মিত, ঢাকা)..."
+                    placeholder="যেমন: নিয়মিত, ঢাকা"
                     className={`${DRAWER_INPUT_CLASS} flex-1 py-1.5 text-xs`}
                   />
                   <button
@@ -903,7 +903,7 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
                   if (noteFeedback) setNoteFeedback(null);
                   if (noteError) setNoteError(null);
                 }}
-                placeholder="কাস্টমার সম্পর্কে নতুন নোট লিখুন..."
+                placeholder="যেমন: সন্ধ্যা ৬টার পর কল করবেন..."
                 className={`${DRAWER_INPUT_CLASS} flex-1 text-xs`}
               />
               <button

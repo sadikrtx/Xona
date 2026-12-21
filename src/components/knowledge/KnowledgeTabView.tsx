@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle,
@@ -27,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  addDoc,
   collection,
   deleteDoc,
   doc,
@@ -38,7 +40,9 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
+import { aggregateUnansweredQuestions } from '../../lib/callHistoryUtils';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
   formatBanglaDateTime,
@@ -66,9 +70,11 @@ import {
   KnowledgeItemModal,
   type KnowledgeItemDraft,
 } from './KnowledgeItemModal';
+import { TeachAnswerModal } from '../history/TeachAnswerModal';
+import { UnansweredTeachBoard } from '../history/UnansweredTeachBoard';
 import { LiveDataCard } from './LiveDataCard';
 
-type KnowledgeSubtab = 'library' | 'live-data' | 'preview' | 'rules';
+type KnowledgeSubtab = 'library' | 'live-data' | 'preview' | 'rules' | 'unanswered';
 
 interface KnowledgeTabViewProps {
   tenant: TenantRecord | null;
@@ -100,11 +106,24 @@ export function KnowledgeTabView({
   onSelectSubtab,
 }: KnowledgeTabViewProps) {
   const tenantId = tenant?.tenantId;
+  const location = useLocation();
+
+  const routeSubtab = useMemo(() => {
+    const parts = location.pathname.replace(/^\/app\/?/, '').split('/').filter(Boolean);
+    return parts[0] === 'knowledge' ? parts[1] : undefined;
+  }, [location.pathname]);
+
+  const effectiveSubtab = routeSubtab ?? urlSubtab;
 
   const activeSubtab: KnowledgeSubtab =
-    urlSubtab === 'live-data' || urlSubtab === 'preview' || urlSubtab === 'rules'
-      ? urlSubtab
-      : 'library';
+    effectiveSubtab === 'live-data' ||
+    effectiveSubtab === 'preview' ||
+    effectiveSubtab === 'rules' ||
+    effectiveSubtab === 'unanswered'
+      ? effectiveSubtab
+      : effectiveSubtab === 'teach'
+        ? 'unanswered'
+        : 'library';
 
   const setSubtab = (next: KnowledgeSubtab) => {
     if (onSelectSubtab) {
@@ -139,6 +158,8 @@ export function KnowledgeTabView({
   const [versions, setVersions] = useState<KnowledgeVersionRecord[]>([]);
   const [restoringVersionId, setRestoringVersionId] = useState<string | null>(null);
   const [recentCalls, setRecentCalls] = useState<TenantCallRecord[]>([]);
+  const [teachQuestion, setTeachQuestion] = useState<string | null>(null);
+  const [dismissingQuestion, setDismissingQuestion] = useState<string | null>(null);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -350,6 +371,91 @@ export function KnowledgeTabView({
       .sort((a, b) => b.count - a.count)
       .slice(0, 6);
   }, [recentCalls, activeItems]);
+
+  const unansweredGroups = useMemo(
+    () => aggregateUnansweredQuestions(recentCalls),
+    [recentCalls],
+  );
+
+  const handleDismissQuestion = async (question: string) => {
+    if (!tenantId) return;
+    setDismissingQuestion(question);
+    const target = question.trim();
+    try {
+      const matchingCalls = recentCalls.filter(
+        (c) =>
+          Array.isArray(c.unanswered) &&
+          c.unanswered.some((q) => typeof q === 'string' && q.trim() === target),
+      );
+      for (let i = 0; i < matchingCalls.length; i += 400) {
+        const chunk = matchingCalls.slice(i, i + 400);
+        const batch = writeBatch(db);
+        for (const call of chunk) {
+          const nextUnanswered = (call.unanswered ?? []).filter(
+            (q) => typeof q !== 'string' || q.trim() !== target,
+          );
+          batch.update(doc(db, 'tenants', tenantId, 'calls', call.id), {
+            unanswered: nextUnanswered,
+          });
+        }
+        await batch.commit();
+      }
+      showToast('প্রশ্নটি তালিকা থেকে বাদ দেওয়া হয়েছে');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `tenants/${tenantId}/calls`);
+    } finally {
+      setDismissingQuestion(null);
+    }
+  };
+
+  const handleBulkDismissQuestions = async (questions: string[]) => {
+    if (!tenantId || questions.length === 0) return;
+    const targets = new Set(questions.map((q) => q.trim()).filter(Boolean));
+    const matchingCalls = recentCalls.filter(
+      (c) =>
+        Array.isArray(c.unanswered) &&
+        c.unanswered.some((q) => typeof q === 'string' && targets.has(q.trim())),
+    );
+    for (let i = 0; i < matchingCalls.length; i += 400) {
+      const chunk = matchingCalls.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const call of chunk) {
+        const nextUnanswered = (call.unanswered ?? []).filter(
+          (q) => typeof q !== 'string' || !targets.has(q.trim()),
+        );
+        batch.update(doc(db, 'tenants', tenantId, 'calls', call.id), {
+          unanswered: nextUnanswered,
+        });
+      }
+      await batch.commit();
+    }
+    showToast(`${toBanglaNumber(targets.size)}টি প্রশ্ন একসাথে বাদ দেওয়া হয়েছে`);
+  };
+
+  const handleBulkApproveDrafts = async (questions: string[], defaultAnswer: string) => {
+    if (!tenantId || questions.length === 0) return;
+    const cleanAnswer =
+      defaultAnswer.trim() ||
+      'এই বিষয়ে বিস্তারিত জানতে অনুগ্রহ করে আমাদের সাপোর্ট টিমের সাথে কথা বলুন অথবা কলব্যাক অনুরোধ করুন।';
+    const nowSort = Date.now();
+    for (let i = 0; i < questions.length; i += 1) {
+      const qText = questions[i].trim().slice(0, 220);
+      if (!qText) continue;
+      await addDoc(collection(db, 'tenants', tenantId, 'knowledgeItems'), {
+        tenantId,
+        type: 'faq',
+        category: 'other',
+        title: qText,
+        body: cleanAnswer.slice(0, 4000),
+        active: true,
+        sortOrder: nowSort + i,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await handleBulkDismissQuestions(questions);
+    showToast(`${toBanglaNumber(questions.length)}টি প্রশ্ন জ্ঞানভাণ্ডারে যুক্ত হয়েছে`);
+  };
 
   // Filtered list by category + search
   const filteredItems = useMemo(() => {
@@ -728,6 +834,10 @@ export function KnowledgeTabView({
           {(
             [
               { id: 'library', label: 'জ্ঞানভাণ্ডার' },
+              {
+                id: 'unanswered',
+                label: `অজানা প্রশ্ন${unansweredGroups.length > 0 ? ` (${toBanglaNumber(unansweredGroups.length)})` : ''}`,
+              },
               { id: 'live-data', label: 'লাইভ ডেটা' },
               { id: 'preview', label: 'টেস্ট চ্যাট প্রিভিউ' },
               { id: 'rules', label: 'AI নিয়ম' },
@@ -751,6 +861,19 @@ export function KnowledgeTabView({
           })}
         </nav>
       </header>
+
+      {activeSubtab === 'unanswered' && (
+        <UnansweredTeachBoard
+          groups={unansweredGroups}
+          totalCallsCount={recentCalls.length}
+          dismissingQuestion={dismissingQuestion}
+          onTeach={(q) => setTeachQuestion(q)}
+          onDismiss={handleDismissQuestion}
+          onBulkDismiss={handleBulkDismissQuestions}
+          onBulkApprove={handleBulkApproveDrafts}
+          onOpenKnowledge={() => setSubtab('library')}
+        />
+      )}
 
       {activeSubtab === 'live-data' && (
         <LiveDataCard tenant={tenant} onSavedToast={showToast} />
@@ -1016,8 +1139,8 @@ export function KnowledgeTabView({
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="প্রশ্ন, শিরোনাম বা উত্তর খুঁজুন..."
-              className="xona-input pl-11 pr-10 py-3 text-sm"
+              placeholder="যেমন: প্রশ্ন, শিরোনাম বা উত্তর খুঁজুন..."
+              className="xona-input pl-11 pr-10 py-3 text-sm placeholder:italic"
             />
             {searchQuery && (
               <button
@@ -1286,12 +1409,6 @@ export function KnowledgeTabView({
           />
         </div>
       </div>
-
-      {/* PART 3 — AI RULES STRIP */}
-      <AiRulesBoard tenant={tenant} onSavedToast={showToast} />
-
-      {/* PART 4 — LIVE DATA ENDPOINT SETTINGS */}
-      <LiveDataCard tenant={tenant} onSavedToast={showToast} />
         </>
       )}
 
@@ -1339,6 +1456,17 @@ export function KnowledgeTabView({
         onClose={() => setImportOpen(false)}
         onImportItems={handleBatchImport}
       />
+
+      {tenantId && (
+        <TeachAnswerModal
+          open={teachQuestion !== null}
+          tenantId={tenantId}
+          initialQuestion={teachQuestion ?? ''}
+          calls={recentCalls}
+          onClose={() => setTeachQuestion(null)}
+          onSuccessToast={showToast}
+        />
+      )}
 
       {/* VERSION HISTORY DRAWER */}
       {historyOpen && (

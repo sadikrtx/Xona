@@ -48,7 +48,7 @@ import {
 import { CountUpNumber } from './CountUpNumber';
 import { VoiceOrb } from './VoiceOrb';
 
-type DashboardRangeKey = 'today' | '7d' | '30d';
+type DashboardRangeKey = 'today' | '7d' | '30d' | 'custom';
 
 interface TenantDashboardBentoProps {
   tenant: TenantRecord | null;
@@ -56,6 +56,7 @@ interface TenantDashboardBentoProps {
   isStaff?: boolean;
   onlineStaffCount?: number;
   totalStaffCount?: number;
+  ownerOnline?: boolean;
   pendingCallbackCount?: number;
   sipSettings?: SipSettingsRecord | null;
   simGatewayLink?: SimGatewayLinkRecord | null;
@@ -69,6 +70,7 @@ function getHonestSetupStatus(params: {
   firstCallDone: boolean;
   onlineStaffCount: number;
   totalStaffCount: number;
+  ownerOnline: boolean;
   pendingCallbackCount: number;
 }): string {
   const {
@@ -78,12 +80,13 @@ function getHonestSetupStatus(params: {
     firstCallDone,
     onlineStaffCount,
     totalStaffCount,
+    ownerOnline,
     pendingCallbackCount,
   } = params;
 
   let base = 'আপনার AI কল সেন্টার কল নেওয়ার জন্য প্রস্তুত';
   if (!knowledgeDone) base = 'ব্যবসার জ্ঞান এখনো যোগ করা হয়নি';
-  else if (!channelDone) base = 'উইজেট বা কল নাম্বার এখনো চালু হয়নি';
+  else if (!channelDone) base = 'চ্যানেল বা উইজেট এখনো চালু হয়নি';
   else if ((tenant?.minutesBalance ?? 0) <= 0) {
     base = 'সেটআপ প্রস্তুত — মিনিট যোগ করলেই AI কল চালু হবে';
   } else if (!firstCallDone) {
@@ -91,8 +94,10 @@ function getHonestSetupStatus(params: {
   }
 
   const extras: string[] = [];
-  if (totalStaffCount > 1 || onlineStaffCount > 0) {
-    extras.push(`${toBanglaNumber(onlineStaffCount)} জন স্টাফ অনলাইন`);
+  if (totalStaffCount > 0) {
+    extras.push(`${toBanglaNumber(onlineStaffCount)}/${toBanglaNumber(totalStaffCount)} জন স্টাফ উপলব্ধ`);
+  } else if (ownerOnline) {
+    extras.push('মালিক উপলব্ধ (টিম স্টাফ ০)');
   }
   if (pendingCallbackCount > 0) {
     extras.push(`${toBanglaNumber(pendingCallbackCount)}টি কলব্যাক বাকি`);
@@ -231,6 +236,7 @@ export function TenantDashboardBento({
   isStaff = false,
   onlineStaffCount = 0,
   totalStaffCount = 0,
+  ownerOnline = false,
   pendingCallbackCount = 0,
   sipSettings = null,
   simGatewayLink = null,
@@ -242,6 +248,12 @@ export function TenantDashboardBento({
   const [activeKnowledgeCount, setActiveKnowledgeCount] = useState<number | null>(null);
   const [pendingInviteCount, setPendingInviteCount] = useState(0);
   const [range, setRange] = useState<DashboardRangeKey>('7d');
+  const [customStart, setCustomStart] = useState<string>(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 6);
+    return getLocalDateKey(d);
+  });
+  const [customEnd, setCustomEnd] = useState<string>(() => getLocalDateKey(new Date()));
   const [selectedBarIdx, setSelectedBarIdx] = useState<number | null>(null);
   const [selectedHour, setSelectedHour] = useState<number | null>(null);
 
@@ -346,9 +358,11 @@ export function TenantDashboardBento({
     const DAY_MS = 24 * 60 * 60 * 1000;
 
     let currentStartMs: number;
+    let currentEndMs: number = startOfToday + DAY_MS;
     let prevStartMs: number;
     let prevEndMs: number;
     let comparisonLabel: string;
+    let customDaysCount = 7;
 
     if (range === 'today') {
       currentStartMs = startOfToday;
@@ -360,11 +374,22 @@ export function TenantDashboardBento({
       prevStartMs = currentStartMs - 7 * DAY_MS;
       prevEndMs = currentStartMs;
       comparisonLabel = 'আগের ৭ দিনের তুলনায়';
-    } else {
+    } else if (range === '30d') {
       currentStartMs = startOfToday - 29 * DAY_MS;
       prevStartMs = currentStartMs - 30 * DAY_MS;
       prevEndMs = currentStartMs;
       comparisonLabel = 'আগের ৩০ দিনের তুলনায়';
+    } else {
+      const parsedStart = new Date(`${customStart}T00:00:00`).getTime();
+      const parsedEnd = new Date(`${customEnd}T00:00:00`).getTime();
+      const safeStart = Number.isFinite(parsedStart) ? parsedStart : startOfToday - 6 * DAY_MS;
+      const safeEnd = Number.isFinite(parsedEnd) && parsedEnd >= safeStart ? parsedEnd : startOfToday;
+      currentStartMs = safeStart;
+      currentEndMs = safeEnd + DAY_MS;
+      customDaysCount = Math.max(1, Math.min(90, Math.round((currentEndMs - currentStartMs) / DAY_MS)));
+      prevStartMs = currentStartMs - customDaysCount * DAY_MS;
+      prevEndMs = currentStartMs;
+      comparisonLabel = `আগের ${toBanglaNumber(customDaysCount)} দিনের তুলনায়`;
     }
 
     const currentCalls: TenantCallRecord[] = [];
@@ -372,7 +397,7 @@ export function TenantDashboardBento({
 
     for (const c of mergedCalls) {
       const ts = getCallTimestampMs(c);
-      if (ts >= currentStartMs) {
+      if (ts >= currentStartMs && ts < currentEndMs) {
         currentCalls.push(c);
       } else if (ts >= prevStartMs && ts < prevEndMs) {
         previousCalls.push(c);
@@ -393,8 +418,8 @@ export function TenantDashboardBento({
     }
 
     const bars: ChartBar[] = [];
-    if (range === 'today') {
-      // 8 three-hour blocks for today
+    if (range === 'today' || (range === 'custom' && customDaysCount === 1)) {
+      // 8 three-hour blocks for single day
       for (let b = 0; b < 8; b += 1) {
         const startH = b * 3;
         const endH = startH + 3;
@@ -419,10 +444,10 @@ export function TenantDashboardBento({
         });
       }
     } else {
-      const days = range === '7d' ? 7 : 15; // 15 two-day buckets for 30d so labels stay legible
-      const bucketSpanDays = range === '7d' ? 1 : 2;
-      const totalDays = range === '7d' ? 7 : 30;
-      const baseStart = startOfToday - (totalDays - 1) * DAY_MS;
+      const totalDays = range === '7d' ? 7 : range === '30d' ? 30 : customDaysCount;
+      const bucketSpanDays = totalDays <= 14 ? 1 : Math.ceil(totalDays / 15);
+      const bucketCount = Math.ceil(totalDays / bucketSpanDays);
+      const baseStart = currentStartMs;
 
       const byDateKey = new Map<string, { answered: number; missed: number }>();
       for (const c of currentCalls) {
@@ -435,12 +460,13 @@ export function TenantDashboardBento({
         byDateKey.set(dk, cur);
       }
 
-      for (let i = 0; i < days; i += 1) {
+      for (let i = 0; i < bucketCount; i += 1) {
         const dStart = new Date(baseStart + i * bucketSpanDays * DAY_MS);
         let ans = 0;
         let mis = 0;
         for (let step = 0; step < bucketSpanDays; step += 1) {
           const dCur = new Date(dStart.getTime() + step * DAY_MS);
+          if (dCur.getTime() >= currentEndMs) break;
           const dk = getLocalDateKey(dCur);
           const slot = byDateKey.get(dk);
           if (slot) {
@@ -451,11 +477,11 @@ export function TenantDashboardBento({
         const short = formatShortBanglaDate(dStart);
         bars.push({
           key: `d-${i}`,
-          label: range === '7d' ? short : i % 2 === 0 ? short : '',
+          label: bucketCount <= 8 ? short : i % 2 === 0 ? short : '',
           fullLabel:
             bucketSpanDays === 1
               ? short
-              : `${short} – ${formatShortBanglaDate(new Date(dStart.getTime() + DAY_MS))}`,
+              : `${short} – ${formatShortBanglaDate(new Date(Math.min(currentEndMs - DAY_MS, dStart.getTime() + (bucketSpanDays - 1) * DAY_MS)))}`,
           answered: ans,
           missed: mis,
           total: ans + mis,
@@ -484,7 +510,7 @@ export function TenantDashboardBento({
       maxHourly,
       campaignConfirmedToday,
     };
-  }, [mergedCalls, range]);
+  }, [mergedCalls, range, customStart, customEnd]);
 
   const businessName = tenant?.businessName || 'আপনার ব্যবসা';
   const minutesBalance = tenant?.minutesBalance ?? 0;
@@ -501,7 +527,7 @@ export function TenantDashboardBento({
     simGatewayLink?.status === 'active' ||
     tenant?.setup?.numberConfigured === true;
   const channelLiveDone = widgetEnabled || numberActive;
-  const staffDone = totalStaffCount > 1 || pendingInviteCount > 0;
+  const staffDone = totalStaffCount > 0 || pendingInviteCount > 0;
   const firstCallDone = totalCalls > 0;
 
   const checklistRows = [
@@ -520,7 +546,7 @@ export function TenantDashboardBento({
     },
     {
       id: 'channel',
-      label: 'উইজেট বা নাম্বার চালু করুন',
+      label: 'চ্যানেল বা উইজেট চালু করুন',
       meta: widgetEnabled
         ? 'ওয়েব উইজেট চালু'
         : numberActive
@@ -534,8 +560,8 @@ export function TenantDashboardBento({
       id: 'staff',
       label: 'স্টাফ যুক্ত করুন',
       meta:
-        totalStaffCount > 1
-          ? `${toBanglaNumber(totalStaffCount)} জন সদস্য`
+        totalStaffCount > 0
+          ? `${toBanglaNumber(totalStaffCount)} জন স্টাফ`
           : pendingInviteCount > 0
             ? `${toBanglaNumber(pendingInviteCount)}টি আমন্ত্রণ পাঠানো`
             : 'টিম যোগ করুন',
@@ -565,6 +591,7 @@ export function TenantDashboardBento({
     firstCallDone,
     onlineStaffCount,
     totalStaffCount,
+    ownerOnline,
     pendingCallbackCount,
   });
 
@@ -726,36 +753,82 @@ export function TenantDashboardBento({
             </p>
           </div>
 
-          <div
-            role="group"
-            aria-label="সময়ের পরিসীমা"
-            className="inline-flex items-center rounded-xl border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/70 p-1 self-start sm:self-auto"
-          >
-            {(
-              [
-                { id: 'today', label: 'আজ' },
-                { id: '7d', label: '৭ দিন' },
-                { id: '30d', label: '৩০ দিন' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => {
-                  setRange(opt.id);
-                  setSelectedBarIdx(null);
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                  range === opt.id
-                    ? 'bg-[#0E6B5C] text-[#FAF6F0] dark:bg-[#E9A426] dark:text-[#06231E]'
-                    : 'text-[#355952] dark:text-[#B9CFC9] hover:text-[#06231E] dark:hover:text-[#FAF6F0]'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            <div
+              role="group"
+              aria-label="সময়ের পরিসীমা"
+              className="inline-flex items-center rounded-xl border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/70 p-1"
+            >
+              {(
+                [
+                  { id: 'today', label: 'আজ' },
+                  { id: '7d', label: '৭ দিন' },
+                  { id: '30d', label: '৩০ দিন' },
+                  { id: 'custom', label: 'কাস্টম' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setRange(opt.id);
+                    setSelectedBarIdx(null);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    range === opt.id
+                      ? 'bg-[#0E6B5C] text-[#FAF6F0] dark:bg-[#E9A426] dark:text-[#06231E]'
+                      : 'text-[#355952] dark:text-[#B9CFC9] hover:text-[#06231E] dark:hover:text-[#FAF6F0]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            {range === 'custom' && (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <input
+                  type="date"
+                  aria-label="শুরুর তারিখ"
+                  value={customStart}
+                  max={customEnd}
+                  onChange={(e) => {
+                    setCustomStart(e.target.value);
+                    setSelectedBarIdx(null);
+                  }}
+                  className="xona-input py-1.5 px-2.5 text-xs w-auto tabular-nums"
+                />
+                <span className="text-[#4C7169] dark:text-[#B9CFC9]">থেকে</span>
+                <input
+                  type="date"
+                  aria-label="শেষ তারিখ"
+                  value={customEnd}
+                  min={customStart}
+                  onChange={(e) => {
+                    setCustomEnd(e.target.value);
+                    setSelectedBarIdx(null);
+                  }}
+                  className="xona-input py-1.5 px-2.5 text-xs w-auto tabular-nums"
+                />
+              </div>
+            )}
           </div>
         </div>
+
+        {/* When zero total calls exist, show ONE clean guided analytics state instead of 5 zeroed KPIs + empty charts */}
+        {!callsLoading && totalCalls === 0 ? (
+          <div className="rounded-2xl border border-dashed border-[#0E6B5C]/22 dark:border-[#FAF6F0]/16 bg-[#0E6B5C]/[0.03] dark:bg-[#06231E]/45 px-5 py-8 text-center space-y-2.5">
+            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/35 text-[#0E6B5C] dark:text-[#E9A426]">
+              <BarChart3 className="h-5 w-5" strokeWidth={1.9} />
+            </div>
+            <p className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              প্রথম কলের পর এখানে বিশ্লেষণ দেখা যাবে
+            </p>
+            <p className="text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9] max-w-md mx-auto">
+              মোট কল, উত্তর হার, মিসড কল, ট্রেন্ড চার্ট ও ২৪ ঘণ্টার ব্যস্ততা — প্রতিটি হিসাব আপনার আসল কল থেকে স্বয়ংক্রিয়ভাবে তৈরি হবে।
+            </p>
+          </div>
+        ) : (
+        <>
 
         {/* 5 COMPACT ANALYTICS METRICS */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
@@ -1047,11 +1120,13 @@ export function TenantDashboardBento({
             </div>
           </div>
         </div>
+        </>
+        )}
       </section>
 
-      {/* BOTTOM SPLIT: RECENT CALLS (7 cols) + SETUP CHECKLIST (5 cols) */}
+      {/* BOTTOM SPLIT: RECENT CALLS + SETUP CHECKLIST (Setup Checklist leads when zero calls exist) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        <section className="lg:col-span-7 xona-glass p-5 sm:p-6">
+        <section className={`lg:col-span-7 xona-glass p-5 sm:p-6 ${!callsLoading && totalCalls === 0 ? 'order-2 lg:order-2' : ''}`}>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
             <div>
               <h2 className="font-serif-bn text-lg sm:text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
@@ -1086,17 +1161,9 @@ export function TenantDashboardBento({
                   এখনো কোনো কল রেকর্ড হয়নি
                 </p>
                 <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] max-w-sm mx-auto">
-                  লাইভ টেস্ট কল করে আপনার AI রিসেপশনিস্টের উত্তর ও সারাংশ এখনই যাচাই করুন।
+                  কাস্টমার বা টেস্ট কল সম্পন্ন হলে এখানে সর্বশেষ কলের সারাংশ ও সময় দেখা যাবে।
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => onNavigateTab('live-calls', 'live')}
-                className="xona-btn-primary px-4 py-2 text-xs cursor-pointer"
-              >
-                <PhoneCall className="h-3.5 w-3.5" strokeWidth={2} />
-                <span>প্রথম টেস্ট কল করুন</span>
-              </button>
             </div>
           ) : (
             <div className="mt-1 divide-y divide-[#0E6B5C]/10 dark:divide-[#FAF6F0]/10">
@@ -1149,7 +1216,7 @@ export function TenantDashboardBento({
         </section>
 
         {/* COMPACT SETUP CHECKLIST */}
-        <section className="lg:col-span-5 xona-glass p-5 sm:p-6 flex flex-col justify-between">
+        <section className={`lg:col-span-5 xona-glass p-5 sm:p-6 flex flex-col justify-between ${!callsLoading && totalCalls === 0 ? 'order-1 lg:order-1' : ''}`}>
           <div className="flex items-center justify-between gap-3 pb-3.5 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
             <div>
               <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] xona-digits">

@@ -17,6 +17,7 @@ export const PRODUCTION_APP_ORIGIN = 'https://xonacall.web.app';
 export const TEST_APP_ORIGIN = 'https://xona-call-test.web.app';
 
 export const PRODUCTION_WORKER_URL = 'https://xona.muktasadik8.workers.dev';
+export const TEST_WORKER_URL = 'https://xona-test.muktasadik8.workers.dev';
 export const PRODUCTION_WORKER_HOSTS = ['xona.muktasadik8.workers.dev'] as const;
 
 export const PRODUCTION_FIREBASE_CONFIG: FirebaseOptions = {
@@ -64,21 +65,6 @@ export const ACTIVE_APP_ORIGIN: string = IS_PRODUCTION
   : TEST_APP_ORIGIN;
 
 /**
- * Default Brain Worker URL by environment.
- * Production uses the live Worker; TEST intentionally defaults to empty (or VITE_TEST_WORKER_URL)
- * so TEST can NEVER accidentally send calls, billing, or support traffic to the production Worker.
- */
-const configuredTestWorker =
-  typeof import.meta !== 'undefined' &&
-  typeof import.meta.env?.VITE_TEST_WORKER_URL === 'string'
-    ? import.meta.env.VITE_TEST_WORKER_URL.trim().replace(/\/+$/, '')
-    : '';
-
-export const DEFAULT_WORKER_URL_FOR_ENV: string = IS_PRODUCTION
-  ? PRODUCTION_WORKER_URL
-  : configuredTestWorker;
-
-/**
  * Returns true if the supplied URL points to a known production Worker host.
  * Used to strictly block TEST from saving or calling the production Worker.
  */
@@ -95,14 +81,32 @@ export function isProductionWorkerUrl(url: string): boolean {
 }
 
 /**
+ * Default Brain Worker URL by environment.
+ * Production uses the live Worker; TEST uses VITE_TEST_WORKER_URL (if non-prod) or TEST_WORKER_URL
+ * so TEST can NEVER accidentally send calls, billing, or support traffic to the production Worker.
+ */
+const envTestWorker =
+  typeof import.meta !== 'undefined' &&
+  typeof import.meta.env?.VITE_TEST_WORKER_URL === 'string'
+    ? import.meta.env.VITE_TEST_WORKER_URL.trim().replace(/\/+$/, '')
+    : '';
+
+const resolvedTestWorkerUrl =
+  envTestWorker && !isProductionWorkerUrl(envTestWorker) ? envTestWorker : TEST_WORKER_URL;
+
+export const DEFAULT_WORKER_URL_FOR_ENV: string = IS_PRODUCTION
+  ? PRODUCTION_WORKER_URL
+  : resolvedTestWorkerUrl;
+
+/**
  * Sanitizes a configured Worker URL for the active environment.
- * On TEST, if a production Worker URL is encountered, returns '' so production is never called.
+ * On TEST, if empty or pointing to a production Worker URL, resolves to TEST_WORKER_URL so production is never called.
  */
 export function sanitizeWorkerUrlForEnv(url: string | null | undefined): string {
   const clean = typeof url === 'string' ? url.trim().replace(/\/+$/, '') : '';
-  if (!clean) return '';
+  if (!clean) return IS_TEST ? resolvedTestWorkerUrl : '';
   if (IS_TEST && isProductionWorkerUrl(clean)) {
-    return '';
+    return resolvedTestWorkerUrl;
   }
   return clean;
 }

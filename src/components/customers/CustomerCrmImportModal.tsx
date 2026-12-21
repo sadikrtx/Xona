@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Download,
   FileSpreadsheet,
   Upload,
   UserPlus,
@@ -67,6 +68,20 @@ export const CustomerCrmImportModal: React.FC<CustomerCrmImportModalProps> = ({
     };
     reader.readAsText(file, 'utf-8');
     e.target.value = '';
+  };
+
+  const handleDownloadSampleCsv = () => {
+    const csv =
+      '\uFEFFনাম,মোবাইল নম্বর,ট্যাগ\n' +
+      'নুসরাত জাহান,01711223344,নিয়মিত\n' +
+      'রাকিবুল ইসলাম,01819222333,ঢাকা\n';
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'xona-customers-sample.csv';
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const handleCsvCommit = async () => {
@@ -227,7 +242,15 @@ export const CustomerCrmImportModal: React.FC<CustomerCrmImportModalProps> = ({
                 <span className="text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
                   উদাহরণ: <span className="font-mono">নুসরাত জাহান, 01711223344, নিয়মিত</span>
                 </span>
-                <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleDownloadSampleCsv}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D8CBBB] dark:border-[#17463E] text-xs font-bold text-[#355952] dark:text-[#B9CFC9] hover:bg-[#0E6B5C]/10 transition-colors cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    নমুনা CSV ডাউনলোড
+                  </button>
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -238,7 +261,7 @@ export const CustomerCrmImportModal: React.FC<CustomerCrmImportModalProps> = ({
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#0E6B5C]/40 text-xs font-bold text-[#0E6B5C] dark:text-[#7CEAD0] hover:bg-[#0E6B5C]/10 transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#0E6B5C]/40 text-xs font-bold text-[#0E6B5C] dark:text-[#7CEAD0] hover:bg-[#0E6B5C]/10 transition-colors cursor-pointer"
                   >
                     <Upload className="w-3.5 h-3.5" />
                     CSV ফাইল বাছাই করুন
@@ -250,7 +273,7 @@ export const CustomerCrmImportModal: React.FC<CustomerCrmImportModalProps> = ({
                 value={rawText}
                 onChange={(e) => setRawText(e.target.value)}
                 rows={6}
-                placeholder={'উদাহরণ:\nরাকিব হাসান, 01711000111, নিয়মিত\nতানিয়া আক্তার, 01819222333, ঢাকা'}
+                placeholder={'যেমন:\nরাকিব হাসান, 01711000111, নিয়মিত\nতানিয়া আক্তার, 01819222333, ঢাকা'}
                 className="w-full rounded-2xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#06231E] px-3.5 py-3 text-xs font-mono text-[#06231E] dark:text-[#FAF6F0] placeholder:italic placeholder:text-[#6E8B84]/70 dark:placeholder:text-[#8FB0A8]/45 focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
               />
 
@@ -334,18 +357,18 @@ export const CustomerCrmImportModal: React.FC<CustomerCrmImportModalProps> = ({
                     type="text"
                     value={manualName}
                     onChange={(e) => setManualName(e.target.value)}
-                    placeholder="নাম লিখুন (ঐচ্ছিক)..."
+                    placeholder="যেমন: নুসরাত জাহান (ঐচ্ছিক)"
                     className="w-full rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#06231E] px-3 py-2.5 text-sm placeholder:italic placeholder:text-[#6E8B84]/70 dark:placeholder:text-[#8FB0A8]/45 focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold mb-1">মোবাইল নাম্বার *</label>
+                  <label className="block text-xs font-bold mb-1">মোবাইল নম্বর *</label>
                   <input
                     type="tel"
                     required
                     value={manualPhone}
                     onChange={(e) => setManualPhone(e.target.value)}
-                    placeholder="01XXXXXXXXX"
+                    placeholder="যেমন: 017XXXXXXXX"
                     className="w-full rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#06231E] px-3 py-2.5 text-sm font-mono placeholder:italic placeholder:text-[#6E8B84]/70 dark:placeholder:text-[#8FB0A8]/45 focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
                   />
                 </div>
@@ -353,22 +376,22 @@ export const CustomerCrmImportModal: React.FC<CustomerCrmImportModalProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold mb-1">ট্যাগ (কমা দিয়ে)</label>
+                  <label className="block text-xs font-bold mb-1">ট্যাগ (কমা দিয়ে)</label>
                   <input
                     type="text"
                     value={manualTags}
                     onChange={(e) => setManualTags(e.target.value)}
-                    placeholder="ট্যাগ লিখুন (যেমন: নিয়মিত, ঢাকা)..."
+                    placeholder="যেমন: নিয়মিত, ঢাকা"
                     className="w-full rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#06231E] px-3 py-2.5 text-sm placeholder:italic placeholder:text-[#6E8B84]/70 dark:placeholder:text-[#8FB0A8]/45 focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold mb-1">পছন্দের কল সময়</label>
+                  <label className="block text-xs font-bold mb-1">পছন্দের কল সময় (ঐচ্ছিক)</label>
                   <input
                     type="text"
                     value={manualPreferredTime}
                     onChange={(e) => setManualPreferredTime(e.target.value)}
-                    placeholder="উদাহরণ: সন্ধ্যা ৬টা–৮টা"
+                    placeholder="যেমন: সন্ধ্যা ৬টা–৮টা"
                     className="w-full rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#06231E] px-3 py-2.5 text-sm placeholder:italic placeholder:text-[#6E8B84]/70 dark:placeholder:text-[#8FB0A8]/45 focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
                   />
                 </div>
@@ -380,7 +403,7 @@ export const CustomerCrmImportModal: React.FC<CustomerCrmImportModalProps> = ({
                   type="text"
                   value={manualAddress}
                   onChange={(e) => setManualAddress(e.target.value)}
-                  placeholder="ডেলিভারি ঠিকানা লিখুন..."
+                  placeholder="যেমন: বাসা ১২, রোড ৪, ধানমন্ডি, ঢাকা"
                   className="w-full rounded-xl border border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#06231E] px-3 py-2.5 text-sm placeholder:italic placeholder:text-[#6E8B84]/70 dark:placeholder:text-[#8FB0A8]/45 focus:outline-none focus:ring-2 focus:ring-[#0E6B5C]"
                 />
               </div>

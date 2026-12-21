@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowUpRight,
@@ -91,13 +91,15 @@ import {
   type TenantTabId,
 } from '../types/xona';
 
-type TenantNavGroup = 'daily' | 'setup' | 'growth' | 'account';
+type TenantNavGroup = 'main' | 'business' | 'ai_setup' | 'account_team';
+
+const NAV_GROUP_ORDER: TenantNavGroup[] = ['main', 'business', 'ai_setup', 'account_team'];
 
 const NAV_GROUP_LABELS: Record<TenantNavGroup, string> = {
-  daily: 'দৈনন্দিন',
-  setup: 'সেটআপ',
-  growth: 'বাড়তি',
-  account: 'অ্যাকাউন্ট',
+  main: 'প্রধান',
+  business: 'ব্যবসা',
+  ai_setup: 'AI সেটআপ',
+  account_team: 'হিসাব ও দল',
 };
 
 const TENANT_TABS: {
@@ -108,29 +110,29 @@ const TENANT_TABS: {
   group: TenantNavGroup;
   ownerOnly?: boolean;
 }[] = [
-  { id: 'dashboard', label: 'ড্যাশবোর্ড', mobileLabel: 'ড্যাশবোর্ড', icon: LayoutDashboard, group: 'daily' },
-  { id: 'live-calls', label: 'লাইভ কল', mobileLabel: 'লাইভ কল', icon: Radio, group: 'daily' },
-  { id: 'inbox', label: 'ইনবক্স', mobileLabel: 'ইনবক্স', icon: Inbox, group: 'daily' },
-  { id: 'orders', label: 'অর্ডার', mobileLabel: 'অর্ডার', icon: ShoppingBag, group: 'daily' },
-  { id: 'customers', label: 'কাস্টমার', mobileLabel: 'কাস্টমার', icon: BookUser, group: 'daily' },
-  { id: 'call-history', label: 'কল হিস্ট্রি', mobileLabel: 'হিস্ট্রি', icon: History, group: 'daily' },
-  { id: 'numbers', label: 'নাম্বার ও উইজেট', mobileLabel: 'নাম্বার', icon: Phone, group: 'setup', ownerOnly: true },
-  { id: 'knowledge', label: 'জ্ঞান', mobileLabel: 'জ্ঞান', icon: BookOpen, group: 'setup', ownerOnly: true },
-  { id: 'agents', label: 'AI এজেন্ট', mobileLabel: 'AI এজেন্ট', icon: Bot, group: 'setup', ownerOnly: true },
-  { id: 'staff', label: 'স্টাফ', mobileLabel: 'স্টাফ', icon: Users, group: 'setup' },
-  { id: 'campaigns', label: 'ক্যাম্পেইন', mobileLabel: 'ক্যাম্পেইন', icon: Megaphone, group: 'growth', ownerOnly: true },
-  { id: 'automations', label: 'অটোমেশন', mobileLabel: 'অটোমেশন', icon: Zap, group: 'growth', ownerOnly: true },
-  { id: 'integrations', label: 'ইন্টিগ্রেশন', mobileLabel: 'ইন্টিগ্রেশন', icon: Plug, group: 'growth', ownerOnly: true },
-  { id: 'reports', label: 'রিপোর্ট', mobileLabel: 'রিপোর্ট', icon: BarChart3, group: 'growth', ownerOnly: true },
-  { id: 'billing', label: 'বিলিং', mobileLabel: 'বিলিং', icon: Wallet, group: 'account', ownerOnly: true },
-  { id: 'settings', label: 'সেটিংস', mobileLabel: 'সেটিংস', icon: Settings, group: 'account', ownerOnly: true },
+  { id: 'dashboard', label: 'ড্যাশবোর্ড', mobileLabel: 'ড্যাশবোর্ড', icon: LayoutDashboard, group: 'main' },
+  { id: 'live-calls', label: 'লাইভ কল', mobileLabel: 'লাইভ কল', icon: Radio, group: 'main' },
+  { id: 'inbox', label: 'ইনবক্স', mobileLabel: 'ইনবক্স', icon: Inbox, group: 'main' },
+  { id: 'orders', label: 'অর্ডার', mobileLabel: 'অর্ডার', icon: ShoppingBag, group: 'business' },
+  { id: 'customers', label: 'কাস্টমার', mobileLabel: 'কাস্টমার', icon: BookUser, group: 'business' },
+  { id: 'campaigns', label: 'ক্যাম্পেইন', mobileLabel: 'ক্যাম্পেইন', icon: Megaphone, group: 'business', ownerOnly: true },
+  { id: 'knowledge', label: 'জ্ঞানভাণ্ডার', mobileLabel: 'জ্ঞানভাণ্ডার', icon: BookOpen, group: 'ai_setup', ownerOnly: true },
+  { id: 'agents', label: 'AI এজেন্ট', mobileLabel: 'AI এজেন্ট', icon: Bot, group: 'ai_setup', ownerOnly: true },
+  { id: 'numbers', label: 'চ্যানেল', mobileLabel: 'চ্যানেল', icon: Phone, group: 'ai_setup', ownerOnly: true },
+  { id: 'integrations', label: 'ইন্টিগ্রেশন', mobileLabel: 'ইন্টিগ্রেশন', icon: Plug, group: 'ai_setup', ownerOnly: true },
+  { id: 'automations', label: 'অটোমেশন', mobileLabel: 'অটোমেশন', icon: Zap, group: 'ai_setup', ownerOnly: true },
+  { id: 'billing', label: 'বিলিং', mobileLabel: 'বিলিং', icon: Wallet, group: 'account_team', ownerOnly: true },
+  { id: 'reports', label: 'রিপোর্ট', mobileLabel: 'রিপোর্ট', icon: BarChart3, group: 'account_team', ownerOnly: true },
+  { id: 'call-history', label: 'কল হিস্ট্রি', mobileLabel: 'হিস্ট্রি', icon: History, group: 'account_team' },
+  { id: 'staff', label: 'স্টাফ', mobileLabel: 'স্টাফ', icon: Users, group: 'account_team' },
+  { id: 'settings', label: 'সেটিংস', mobileLabel: 'সেটিংস', icon: Settings, group: 'account_team', ownerOnly: true },
 ];
 
 const OWNER_PRIMARY_MOBILE_IDS: TenantTabId[] = [
   'dashboard',
   'live-calls',
-  'call-history',
-  'customers',
+  'inbox',
+  'orders',
 ];
 
 const STAFF_ALLOWED_TABS: TenantTabId[] = [
@@ -154,15 +156,43 @@ const AVAILABILITY_OPTIONS: {
 ];
 
 export function TenantPanel() {
-  const { tab, subtab } = useParams<{ tab?: string; subtab?: string }>();
+  const { tab: paramTab, subtab: paramSubtab } = useParams<{ tab?: string; subtab?: string }>();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+
+  const pathSegments = useMemo(
+    () =>
+      location.pathname
+        .replace(/^\/app\/?/, '')
+        .split('/')
+        .filter(Boolean)
+        .map((seg) => {
+          try {
+            return decodeURIComponent(seg);
+          } catch {
+            return seg;
+          }
+        }),
+    [location.pathname],
+  );
+  const tab = pathSegments[0] || paramTab;
+  const subtab = pathSegments[1] || paramSubtab;
+
   const { user, tenant, userLink, staffProfile, isStaff, wrongPortalNotice, clearWrongPortalNotice, logOut } =
     useAuth();
   const { activePlans, plansLoaded, trialMinutes, launchSettings } = useSiteSettings();
   const loadingSiteSettings = !plansLoaded;
 
   const [moreDrawerOpen, setMoreDrawerOpen] = useState(false);
+  const [collapsedMobileGroups, setCollapsedMobileGroups] = useState<
+    Record<TenantNavGroup, boolean>
+  >({
+    main: false,
+    business: false,
+    ai_setup: false,
+    account_team: false,
+  });
   const [availMenuOpen, setAvailMenuOpen] = useState(false);
   const [updatingAvail, setUpdatingAvail] = useState(false);
 
@@ -788,8 +818,18 @@ export function TenantPanel() {
       nextParams.delete('tab');
       const qs = nextParams.toString();
       navigate(`/app/${queryTab}${qs ? `?${qs}` : ''}`, { replace: true });
+      return;
     }
-  }, [tab, queryTab, requestedTabValid, isStaffRestrictedRoute, searchParams, navigate]);
+    // Redirect legacy /app/call-history/teach (or ?sub=teach) → /app/knowledge/unanswered for owners
+    const querySub = searchParams.get('sub')?.trim();
+    if (
+      !isStaff &&
+      effectiveTabParam === 'call-history' &&
+      (subtab === 'teach' || querySub === 'teach')
+    ) {
+      navigate('/app/knowledge/unanswered', { replace: true });
+    }
+  }, [tab, queryTab, requestedTabValid, isStaffRestrictedRoute, searchParams, navigate, isStaff, effectiveTabParam, subtab]);
 
   if (isStaffRestrictedRoute) {
     return <Navigate to="/app" replace />;
@@ -856,17 +896,24 @@ export function TenantPanel() {
   const miniRatio = Math.min(Math.max(minutesBalance / miniCap, 0), 1);
   const miniOffset = miniCirc * (1 - miniRatio);
 
-  // Live staff presence counts for dashboard hero
-  const { onlineStaffCount, totalStaffCount } = useMemo(() => {
-    let online = 0;
+  // Live staff presence counts for dashboard hero (distinguish added team staff vs owner)
+  const { onlineStaffCount, totalStaffCount, ownerOnline } = useMemo(() => {
+    let onlineTeam = 0;
+    let totalTeam = 0;
+    let isOwnerOn = false;
     for (const s of staffList) {
-      if (getEffectivePresence(s, nowTick).isOnline) {
-        online += 1;
+      const on = getEffectivePresence(s, nowTick).isOnline;
+      if (s.role === 'owner') {
+        if (on) isOwnerOn = true;
+      } else {
+        totalTeam += 1;
+        if (on) onlineTeam += 1;
       }
     }
     return {
-      onlineStaffCount: online,
-      totalStaffCount: staffList.length,
+      onlineStaffCount: onlineTeam,
+      totalStaffCount: totalTeam,
+      ownerOnline: isOwnerOn,
     };
   }, [nowTick, staffList]);
 
@@ -912,12 +959,12 @@ export function TenantPanel() {
           </div>
         </div>
 
-        {/* Grouped Nav Items: Distinct hover vs active state + counts on লাইভ কল / ইনবক্স / অর্ডার */}
+        {/* Grouped Nav Items: 4 Canonical Groups + distinct hover vs active state */}
         <nav
           className="flex-1 overflow-y-auto xona-scroll-clean px-3 py-2.5 space-y-3"
           aria-label="টেন্যান্ট নেভিগেশন"
         >
-          {(['daily', 'setup', 'growth', 'account'] as TenantNavGroup[]).map((groupId) => {
+          {NAV_GROUP_ORDER.map((groupId) => {
             const groupItems = visibleTabs.filter((item) => item.group === groupId);
             if (groupItems.length === 0) return null;
             return (
@@ -1028,16 +1075,16 @@ export function TenantPanel() {
                   />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums leading-tight flex items-center gap-1.5">
-                    <span>{toBanglaNumber(minutesBalance)} মিনিট</span>
+                  <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits tabular-nums leading-tight whitespace-nowrap">
+                    {toBanglaNumber(minutesBalance)} মিনিট
+                  </p>
+                  <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] truncate flex items-center gap-1.5 mt-0.5">
+                    <span>ব্যালান্স বাকি</span>
                     {(tenant?.plan === 'trial' || tenant?.trialGranted) && (
-                      <span className="rounded-md bg-[#E9A426]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#F6CB73]">
+                      <span className="rounded bg-[#E9A426]/20 px-1.5 py-0.2 text-[10px] font-bold text-[#8F5F09] dark:text-[#F6CB73] shrink-0">
                         ট্রায়াল
                       </span>
                     )}
-                  </p>
-                  <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] truncate">
-                    ব্যালান্স বাকি
                   </p>
                 </div>
               </div>
@@ -1079,8 +1126,12 @@ export function TenantPanel() {
               <p className="lg:hidden text-[11px] text-[#4C7169] dark:text-[#B9CFC9] truncate">
                 {businessName}
               </p>
-              <p className="hidden lg:block font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0] truncate">
-                {activeTabObj.label}
+              <p className="hidden lg:flex items-center gap-1.5 text-xs font-medium text-[#4C7169] dark:text-[#B9CFC9] truncate">
+                <span>{NAV_GROUP_LABELS[activeTabObj.group]}</span>
+                <span aria-hidden="true" className="opacity-50">/</span>
+                <span className="font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
+                  {activeTabObj.label}
+                </span>
               </p>
             </div>
           </div>
@@ -1212,6 +1263,7 @@ export function TenantPanel() {
                   isStaff={isStaff}
                   onlineStaffCount={onlineStaffCount}
                   totalStaffCount={totalStaffCount}
+                  ownerOnline={ownerOnline}
                   pendingCallbackCount={pendingCallbackCount}
                   sipSettings={sipSettings}
                   simGatewayLink={simGatewayLink}
@@ -1302,11 +1354,17 @@ export function TenantPanel() {
                 <KnowledgeTabView
                   tenant={tenant}
                   urlSubtab={subtab}
-                  onSelectSubtab={(nextSub) => selectTab('knowledge', nextSub)}
+                  onSelectSubtab={(nextSub) =>
+                    selectTab('knowledge', nextSub === 'library' ? undefined : nextSub)
+                  }
                 />
               )}
               {!isStaff && activeTab === 'agents' && (
-                <AiAgentsTab tenant={tenant} onSavedToast={showToast} />
+                <AiAgentsTab
+                  tenant={tenant}
+                  onSavedToast={showToast}
+                  onNavigateTab={selectTab}
+                />
               )}
               {!isStaff && activeTab === 'integrations' && (
                 <TenantIntegrationsTab
@@ -1426,7 +1484,15 @@ export function TenantPanel() {
           {secondaryMobileTabs.length > 0 && (
             <button
               type="button"
-              onClick={() => setMoreDrawerOpen(true)}
+              onClick={() => {
+                if (activeTabObj?.group) {
+                  setCollapsedMobileGroups((prev) => ({
+                    ...prev,
+                    [activeTabObj.group]: false,
+                  }));
+                }
+                setMoreDrawerOpen(true);
+              }}
               className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 px-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
                 isSecondaryActive || moreDrawerOpen
                   ? 'text-[#0E6B5C] dark:text-[#E9A426] font-semibold'
@@ -1497,38 +1563,83 @@ export function TenantPanel() {
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                {secondaryMobileTabs.map((item) => {
-                  const Icon = item.icon;
-                  const isActive = item.id === activeTab;
-                  const badgeCount =
-                    item.id === 'inbox'
-                      ? pendingCallbackCount
-                      : item.id === 'orders'
-                        ? pendingOrderCount
-                        : 0;
+              <div className="space-y-2.5">
+                {NAV_GROUP_ORDER.map((groupId) => {
+                  const groupItems = secondaryMobileTabs.filter((item) => item.group === groupId);
+                  if (groupItems.length === 0) return null;
+                  const isCollapsed = collapsedMobileGroups[groupId];
+                  const groupHasActive = groupItems.some((item) => item.id === activeTab);
                   return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => selectTab(item.id)}
-                      className={`flex items-center gap-2.5 rounded-2xl px-4 py-3 text-sm font-medium border transition-colors cursor-pointer ${
-                        isActive
-                          ? 'border-[#E9A426] bg-[#E9A426]/15 text-[#06231E] dark:text-[#FAF6F0] font-semibold'
-                          : 'border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 text-[#2C4E47] dark:text-[#B9CFC9]'
-                      }`}
+                    <div
+                      key={groupId}
+                      className="rounded-2xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#0E6B5C]/[0.03] dark:bg-[#06231E]/45 overflow-hidden"
                     >
-                      <Icon
-                        className={`h-4 w-4 shrink-0 ${isActive ? 'text-[#E9A426]' : ''}`}
-                        strokeWidth={1.8}
-                      />
-                      <span className="truncate">{item.label}</span>
-                      {badgeCount > 0 && (
-                        <span className="ml-auto inline-flex min-w-[20px] items-center justify-center rounded-full bg-[#E9A426]/22 px-1.5 py-0.5 text-[11px] font-bold text-[#9A650B] dark:text-[#F6CB73] xona-digits">
-                          {toBanglaNumber(badgeCount)}
+                      <button
+                        type="button"
+                        aria-expanded={!isCollapsed}
+                        onClick={() =>
+                          setCollapsedMobileGroups((prev) => ({
+                            ...prev,
+                            [groupId]: !prev[groupId],
+                          }))
+                        }
+                        className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426] cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <span>{NAV_GROUP_LABELS[groupId]}</span>
+                          <span className="text-[11px] font-semibold text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                            ({toBanglaNumber(groupItems.length)})
+                          </span>
+                          {groupHasActive && (
+                            <span className="h-1.5 w-1.5 rounded-full bg-[#E9A426]" />
+                          )}
                         </span>
+                        <ChevronDown
+                          className={`h-4 w-4 transition-transform ${isCollapsed ? '-rotate-90' : 'rotate-0'}`}
+                          strokeWidth={2}
+                        />
+                      </button>
+
+                      {!isCollapsed && (
+                        <div className="grid grid-cols-2 gap-2 px-3 pb-3 pt-0.5">
+                          {groupItems.map((item) => {
+                            const Icon = item.icon;
+                            const isActive = item.id === activeTab;
+                            const badgeCount =
+                              item.id === 'live-calls'
+                                ? ringingBadgeCount
+                                : item.id === 'inbox'
+                                  ? pendingCallbackCount
+                                  : item.id === 'orders'
+                                    ? pendingOrderCount
+                                    : 0;
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => selectTab(item.id)}
+                                className={`flex items-center gap-2 rounded-xl px-3 py-2.5 text-xs font-medium border transition-colors cursor-pointer ${
+                                  isActive
+                                    ? 'border-[#E9A426] bg-[#E9A426]/15 text-[#06231E] dark:text-[#FAF6F0] font-semibold'
+                                    : 'border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/75 dark:bg-[#0A2E27]/65 text-[#2C4E47] dark:text-[#B9CFC9]'
+                                }`}
+                              >
+                                <Icon
+                                  className={`h-4 w-4 shrink-0 ${isActive ? 'text-[#E9A426]' : ''}`}
+                                  strokeWidth={1.8}
+                                />
+                                <span className="truncate">{item.label}</span>
+                                {badgeCount > 0 && (
+                                  <span className="ml-auto inline-flex min-w-[18px] items-center justify-center rounded-full bg-[#E9A426]/22 px-1.5 py-0.5 text-[10px] font-bold text-[#9A650B] dark:text-[#F6CB73] xona-digits">
+                                    {toBanglaNumber(badgeCount)}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
                       )}
-                    </button>
+                    </div>
                   );
                 })}
               </div>

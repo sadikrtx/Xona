@@ -786,7 +786,7 @@ export function AdminSupportCallCenter({
                               {profile.planLabel && (
                                 <div className="flex items-center gap-1.5 text-[#D3E3DE]">
                                   <Sparkles className="h-3 w-3 text-[#E9A426] shrink-0" />
-                                  <span className="truncate">প্ল্যান: {profile.planLabel}</span>
+                                  <span className="truncate">প্যাকেজ: {profile.planLabel}</span>
                                 </div>
                               )}
                               {profile.minutesBalance !== null && (
@@ -1000,7 +1000,7 @@ export function AdminSupportCallCenter({
                               <div className="flex items-center gap-1.5 text-[#D3E3DE]">
                                 <Sparkles className="h-3 w-3 text-[#E9A426] shrink-0" />
                                 <span className="truncate">
-                                  প্ল্যান: {profile.planLabel || '—'}
+                                  প্যাকেজ: {profile.planLabel || '—'}
                                 </span>
                               </div>
                               <div className="flex items-center gap-1.5 text-[#D3E3DE] tabular-nums">

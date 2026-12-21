@@ -85,7 +85,7 @@ export function PlanPricingCard({
                 <span>{selected ? 'নির্বাচিত টপ-আপ' : 'টপ-আপ প্যাক'}</span>
               </p>
               <h3 className="mt-1 font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0] truncate">
-                {plan.name || 'টপ-আপ প্যাক'}
+                {plan.name || (mode === 'preview' ? 'নাম দিন' : 'টপ-আপ প্যাক')}
               </h3>
             </div>
             {(selected || badgeLabel) && (
@@ -98,10 +98,18 @@ export function PlanPricingCard({
           <div className="flex items-baseline justify-between gap-2 pt-2 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
             <div className="min-w-0">
               <p className="text-2xl font-extrabold text-[#06231E] dark:text-[#FAF6F0] xona-digits tabular-nums leading-none">
-                {formatBnNumber(totalMinutes)}{' '}
-                <span className="text-sm font-semibold text-[#355952] dark:text-[#B9CFC9]">
-                  মিনিট
-                </span>
+                {mode === 'preview' && totalMinutes <= 0 ? (
+                  <span className="text-base italic font-medium text-[#4C7169] dark:text-[#B9CFC9]">
+                    মিনিট দিন
+                  </span>
+                ) : (
+                  <>
+                    {formatBnNumber(totalMinutes)}{' '}
+                    <span className="text-sm font-semibold text-[#355952] dark:text-[#B9CFC9]">
+                      মিনিট
+                    </span>
+                  </>
+                )}
               </p>
               {plan.bonusMinutes > 0 && (
                 <p className="mt-1 text-[11px] font-semibold text-[#0E6B5C] dark:text-[#6EE7C8] xona-digits tabular-nums">
@@ -112,10 +120,18 @@ export function PlanPricingCard({
 
             <div className="text-right shrink-0">
               <p className="text-xl font-extrabold text-[#0E6B5C] dark:text-[#E9A426] xona-digits tabular-nums leading-none">
-                {formatBnBdt(plan.priceBdt)}
+                {mode === 'preview' && plan.priceBdt <= 0 ? (
+                  <span className="text-sm italic font-medium text-[#4C7169] dark:text-[#B9CFC9]">
+                    মূল্য দিন
+                  </span>
+                ) : (
+                  formatBnBdt(plan.priceBdt)
+                )}
               </p>
               <p className="mt-1 text-[11px] font-semibold text-[#42665E] dark:text-[#B9CFC9] xona-digits tabular-nums">
-                {formatBnPerMinuteRate(perMinRate)}
+                {mode === 'preview' && (plan.priceBdt <= 0 || totalMinutes <= 0)
+                  ? '—'
+                  : formatBnPerMinuteRate(perMinRate)}
               </p>
             </div>
           </div>
@@ -168,7 +184,7 @@ export function PlanPricingCard({
         {/* Header: Bangla Name + Popular / Selected Badge */}
         <div className="flex items-start justify-between gap-2.5 min-h-[28px]">
           <h3 className="font-serif-bn text-xl sm:text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] leading-snug">
-            {plan.name || 'নতুন প্যাকেজ'}
+            {plan.name || (mode === 'preview' ? 'নাম দিন' : 'নতুন প্যাকেজ')}
           </h3>
           {selected ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-[#E9A426] px-3 py-1 text-[11px] font-bold text-[#06231E] whitespace-nowrap shrink-0 shadow-sm">
@@ -191,12 +207,20 @@ export function PlanPricingCard({
             মোট কথা বলার সময়
           </p>
           <div className="mt-1 flex flex-wrap items-baseline gap-2">
-            <span className="text-3xl sm:text-4xl font-extrabold tracking-tight text-[#0E6B5C] dark:text-[#E9A426] xona-digits tabular-nums leading-none">
-              {formatBnNumber(totalMinutes)}
-            </span>
-            <span className="font-serif-bn text-base sm:text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              মিনিট
-            </span>
+            {mode === 'preview' && totalMinutes <= 0 ? (
+              <span className="text-xl italic font-medium text-[#4C7169] dark:text-[#B9CFC9]">
+                মিনিট দিন
+              </span>
+            ) : (
+              <>
+                <span className="text-3xl sm:text-4xl font-extrabold tracking-tight text-[#0E6B5C] dark:text-[#E9A426] xona-digits tabular-nums leading-none">
+                  {formatBnNumber(totalMinutes)}
+                </span>
+                <span className="font-serif-bn text-base sm:text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  মিনিট
+                </span>
+              </>
+            )}
           </div>
           {plan.bonusMinutes > 0 && (
             <p className="mt-1.5 text-xs font-semibold text-[#1D884F] dark:text-[#6EE7C8] xona-digits tabular-nums">
@@ -216,13 +240,21 @@ export function PlanPricingCard({
           <div className="min-w-0">
             <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">প্যাকেজ মূল্য</p>
             <p className="mt-0.5 text-3xl sm:text-[2rem] font-extrabold text-[#06231E] dark:text-[#FAF6F0] xona-digits tabular-nums leading-tight">
-              {formatBnBdt(plan.priceBdt)}
+              {mode === 'preview' && plan.priceBdt <= 0 ? (
+                <span className="text-xl italic font-medium text-[#4C7169] dark:text-[#B9CFC9]">
+                  মূল্য দিন
+                </span>
+              ) : (
+                formatBnBdt(plan.priceBdt)
+              )}
             </p>
           </div>
           <div className="text-right shrink-0">
             <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">কার্যকর রেট</p>
             <p className="mt-0.5 text-xs sm:text-sm font-bold text-[#0E6B5C] dark:text-[#E9A426] xona-digits tabular-nums">
-              {formatBnPerMinuteRate(perMinRate)}
+              {mode === 'preview' && (plan.priceBdt <= 0 || totalMinutes <= 0)
+                ? '—'
+                : formatBnPerMinuteRate(perMinRate)}
             </p>
           </div>
         </div>

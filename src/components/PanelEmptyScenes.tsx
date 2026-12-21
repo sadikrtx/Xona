@@ -129,7 +129,7 @@ export function StaffScene() {
           স্টাফ প্রেজেন্স বোর্ড
         </h2>
         <p className="mt-2 text-sm sm:text-base text-[#355952] dark:text-[#B9CFC9]">
-          আপনার টিমের সদস্যদের যুক্ত করে শিফট ও কল ট্রান্সফার নিয়ম ঠিক করতে পারবেন—দরকারে AI সরাসরি অনলাইন স্টাফকে কল দেবে।
+          আপনার টিমের সদস্যদের যুক্ত করে শিফট ও কল ট্রান্সফার নিয়ম ঠিক করতে পারবেন—দরকারে AI সরাসরি উপলব্ধ স্টাফকে কল দেবে।
         </p>
       </div>
 
@@ -195,7 +195,7 @@ export function NumbersScene() {
           <ComingSoonNote />
         </div>
         <h2 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-          কল চ্যানেল ও নাম্বার সেটআপ
+          কল চ্যানেল সেটআপ
         </h2>
         <p className="mt-2 text-sm sm:text-base text-[#355952] dark:text-[#B9CFC9]">
           কাস্টমাররা কীভাবে আপনার AI-র সাথে কথা বলবেন—নিচের তিনটি চ্যানেল থেকেই সংযোগ যুক্ত করা যাবে।

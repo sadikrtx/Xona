@@ -283,9 +283,9 @@ export const DemoSalesOrderCard: React.FC<DemoSalesOrderCardProps> = ({
               type="email"
               value={customerEmail}
               onChange={(e) => onChangeEmail(e.target.value)}
-              placeholder="name@example.com"
+              placeholder="যেমন: name@yourshop.com.bd"
               maxLength={254}
-              className={`w-full rounded-xl bg-black/35 border focus:outline-none px-2.5 py-1.5 text-[12px] text-[#F7F3EA] placeholder:text-white/35 ${
+              className={`w-full rounded-xl bg-black/35 border focus:outline-none px-2.5 py-1.5 text-[12px] text-[#F7F3EA] placeholder:text-white/35 placeholder:italic ${
                 cleanEmail && !isEmailValid
                   ? 'border-[#E4572E]/70 focus:border-[#E4572E]'
                   : 'border-white/15 focus:border-[#E9A426]'

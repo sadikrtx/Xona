@@ -1069,8 +1069,7 @@ export function TenantIntegrationsTab({
                   </code>
                 ) : (
                   <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
-                    এখনো ওয়েবসাইট উইজেট কী তৈরি হয়নি। নাম্বার ও উইজেট সেকশন থেকে ১ ক্লিকে কী
-                    তৈরি করুন।
+                    এখনো ওয়েবসাইট উইজেট কী তৈরি হয়নি। চ্যানেল সেকশন থেকে ১ ক্লিকে কী তৈরি করুন।
                   </p>
                 )}
                 {meta.embedWhereHint && (
@@ -1160,8 +1159,19 @@ export function TenantIntegrationsTab({
           </button>
         </div>
 
+        {/* Helper notice when disabled */}
+        {!draft.enabled && (
+          <p className="text-xs font-medium text-[#9A650B] dark:text-[#F6CB73]">
+            সংযোগ চালু করলে এই ঘরগুলো সক্রিয় হবে
+          </p>
+        )}
+
         {/* Endpoint + Optional Store Domain */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div
+          className={`grid grid-cols-1 md:grid-cols-2 gap-4 transition-opacity ${
+            !draft.enabled ? 'opacity-55' : ''
+          }`}
+        >
           <div className={meta.storeDomainLabel ? '' : 'md:col-span-2'}>
             <label
               htmlFor={`int-url-${meta.id}`}
@@ -1173,10 +1183,11 @@ export function TenantIntegrationsTab({
               id={`int-url-${meta.id}`}
               type="url"
               maxLength={500}
+              disabled={!draft.enabled}
               value={draft.endpointUrl}
               onChange={(e) => updateProviderDraft(meta.id, { endpointUrl: e.target.value })}
               placeholder={meta.endpointPlaceholder}
-              className="xona-input font-mono text-xs sm:text-sm"
+              className="xona-input font-mono text-xs sm:text-sm placeholder:italic disabled:cursor-not-allowed"
             />
           </div>
 
@@ -1192,17 +1203,18 @@ export function TenantIntegrationsTab({
                 id={`int-domain-${meta.id}`}
                 type="text"
                 maxLength={200}
+                disabled={!draft.enabled}
                 value={draft.storeDomain}
                 onChange={(e) => updateProviderDraft(meta.id, { storeDomain: e.target.value })}
                 placeholder={meta.storeDomainPlaceholder}
-                className="xona-input font-mono text-xs sm:text-sm"
+                className="xona-input font-mono text-xs sm:text-sm placeholder:italic disabled:cursor-not-allowed"
               />
             </div>
           )}
         </div>
 
         {/* Events Subscription Checkboxes */}
-        <div>
+        <div className={`transition-opacity ${!draft.enabled ? 'opacity-55' : ''}`}>
           <span className="block text-xs sm:text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-2">
             কোন ইভেন্টগুলো পাঠাতে চান
           </span>
@@ -1213,9 +1225,12 @@ export function TenantIntegrationsTab({
                 <button
                   key={ev.key}
                   type="button"
+                  disabled={!draft.enabled}
                   aria-pressed={checked}
                   onClick={() => toggleProviderEvent(meta.id, ev.key)}
-                  className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition-all cursor-pointer ${
+                  className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition-all ${
+                    !draft.enabled ? 'cursor-not-allowed' : 'cursor-pointer'
+                  } ${
                     checked
                       ? 'border-[#E9A426] bg-[#E9A426]/14 text-[#06231E] dark:text-[#FAF6F0] font-semibold'
                       : 'border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9]'
@@ -1647,8 +1662,8 @@ export function TenantIntegrationsTab({
                             </code>
                           ) : (
                             <p className="rounded-xl bg-[#0A2E27] border border-[#FAF6F0]/10 px-3 py-2.5 text-xs text-[#C5DBD5]">
-                              প্রথমে “নাম্বার ও উইজেট” পাতা থেকে আপনার ওয়েবসাইটের জন্য একটি উইজেট
-                              কী তৈরি করুন।
+                              প্রথমে “চ্যানেল” পাতা থেকে আপনার ওয়েবসাইটের জন্য একটি উইজেট কী তৈরি
+                              করুন।
                             </p>
                           )}
 
@@ -1975,7 +1990,7 @@ export function TenantIntegrationsTab({
                 value={keyLabel}
                 onChange={(e) => setKeyLabel(e.target.value)}
                 placeholder="যেমন: আমার ওয়েবসাইট প্রোডাকশন"
-                className="xona-input text-sm"
+                className="xona-input text-sm placeholder:italic"
               />
             </div>
 

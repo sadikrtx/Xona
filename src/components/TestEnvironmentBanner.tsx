@@ -11,7 +11,7 @@ export function TestEnvironmentBanner() {
   useEffect(() => {
     if (typeof document === 'undefined') return;
     if (IS_TEST) {
-      document.documentElement.style.setProperty('--xona-test-bar-h', '2rem');
+      document.documentElement.style.setProperty('--xona-test-bar-h', '1.5rem');
       document.documentElement.dataset.xonaEnv = 'test';
     } else {
       document.documentElement.style.removeProperty('--xona-test-bar-h');
@@ -28,11 +28,11 @@ export function TestEnvironmentBanner() {
     <div
       role="status"
       aria-label="TEST Environment Banner"
-      className="sticky top-0 z-[90] h-8 w-full bg-amber-500 text-[#1F1300] border-b border-amber-700/35 px-3 flex items-center justify-center gap-2 text-[11px] sm:text-xs font-bold shadow-sm select-none"
+      className="sticky top-0 z-[90] h-6 w-full bg-amber-500 text-[#1F1300] border-b border-amber-700/30 px-3 flex items-center justify-center gap-1.5 text-[10px] sm:text-[11px] font-bold select-none"
     >
-      <FlaskConical className="h-3.5 w-3.5 shrink-0" strokeWidth={2.4} />
+      <FlaskConical className="h-3 w-3 shrink-0" strokeWidth={2.4} />
       <span className="truncate">
-        TEST সাইট · ডাটাবেস: <span className="font-mono">{ACTIVE_FIREBASE_PROJECT_ID}</span> — এখানে টেস্ট ও ডেমো ডেটা চলছে (প্রোডাকশন সম্পূর্ণ আলাদা)
+        TEST · <span className="font-mono">{ACTIVE_FIREBASE_PROJECT_ID}</span> — প্রোডাকশন আলাদা
       </span>
     </div>
   );

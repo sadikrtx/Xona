@@ -214,6 +214,78 @@ export function XadikConnectionCard({ id = 'settings-xadik' }: { id?: string }) 
     }
   };
 
+  const handleToggleVoiceEnabled = async (nextVoice: boolean) => {
+    if (!adminUser?.email || provisioning) return;
+    if (nextVoice) {
+      await handleProvisionVoiceSupport();
+      return;
+    }
+    setProvisioning(true);
+    setFeedback(null);
+    try {
+      await setDoc(
+        doc(adminDb, 'settings', 'supportStatus'),
+        {
+          voiceEnabled: false,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      void logAdminAudit(adminDb, {
+        action: 'disable_xadik_voice_support',
+        category: 'settings',
+        targetType: 'settings',
+        targetId: 'supportStatus',
+        targetLabel: 'XADIK AI ফ্রি ভয়েস সাপোর্ট',
+        details: 'চালু → বন্ধ করা হয়েছে',
+        actorUid: adminUser.uid,
+        actorEmail: adminUser.email,
+      });
+      setFeedback({
+        type: 'ok',
+        text: 'ফ্রি মার্চেন্ট ভয়েস সাপোর্ট বন্ধ করা হয়েছে।',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'ভয়েস সাপোর্ট বন্ধ করা যায়নি।',
+      });
+    } finally {
+      setProvisioning(false);
+    }
+  };
+
+  const handleToggleChatEnabled = async (nextChat: boolean) => {
+    setEnabled(nextChat);
+    if (!hasSavedSecrets || editing || !adminUser?.email) return;
+    try {
+      await setDoc(
+        doc(adminDb, 'settings', 'xadikSupport'),
+        { enabled: nextChat, updatedByEmail: adminUser.email, updatedAt: serverTimestamp() },
+        { merge: true },
+      );
+      const ready = Boolean(
+        nextChat &&
+          (savedConfig?.xadikApiUrl || savedConfig?.xadikWidgetKey || savedConfig?.xadikApiKey),
+      );
+      await setDoc(
+        doc(adminDb, 'settings', 'supportStatus'),
+        { chatEnabled: ready, updatedAt: serverTimestamp() },
+        { merge: true },
+      );
+      setFeedback({
+        type: 'ok',
+        text: nextChat ? 'চ্যাট সাপোর্ট চালু করা হয়েছে।' : 'চ্যাট সাপোর্ট বন্ধ করা হয়েছে।',
+      });
+    } catch (err) {
+      setEnabled(!nextChat);
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'চ্যাট টগল আপডেট করা যায়নি।',
+      });
+    }
+  };
+
   const handleTestConnection = async () => {
     setTesting(true);
     setTestResult(null);
@@ -285,24 +357,85 @@ export function XadikConnectionCard({ id = 'settings-xadik' }: { id?: string }) 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <span
             className={`rounded-full px-3 py-1 text-xs font-bold whitespace-nowrap ${
-              publicStatus?.chatEnabled
-                ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
-                : 'bg-[#E9A426]/15 text-[#8F5F09] dark:text-[#E9A426]'
+              !hasSavedSecrets && !publicStatus?.voiceEnabled
+                ? 'bg-[#0E6B5C]/10 text-[#4C7169] dark:bg-[#FAF6F0]/10 dark:text-[#B9CFC9]'
+                : publicStatus?.chatEnabled || publicStatus?.voiceEnabled
+                  ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
+                  : 'bg-[#E9A426]/16 text-[#8F5F09] dark:text-[#E9A426]'
             }`}
           >
-            চ্যাট: {publicStatus?.chatEnabled ? 'চালু' : 'বন্ধ'}
-          </span>
-          <span
-            className={`rounded-full px-3 py-1 text-xs font-bold whitespace-nowrap ${
-              publicStatus?.voiceEnabled
-                ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
-                : 'bg-[#E9A426]/15 text-[#8F5F09] dark:text-[#E9A426]'
-            }`}
-          >
-            ভয়েস কল: {publicStatus?.voiceEnabled ? 'চালু (ফ্রি)' : 'বন্ধ'}
+            {!hasSavedSecrets && !publicStatus?.voiceEnabled
+              ? 'সংযোগ হয়নি'
+              : publicStatus?.chatEnabled || publicStatus?.voiceEnabled
+                ? 'চালু'
+                : 'বন্ধ'}
           </span>
         </div>
       </div>
+
+      {/* Unified Direct Toggles Row: চ্যাট ও ভয়েস (no duplicate 1-click button) */}
+      {!loading && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 px-4 py-3">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                চ্যাট সাপোর্ট ({enabled ? 'চালু' : 'বন্ধ'})
+              </p>
+              <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] truncate">
+                মার্চেন্ট প্যানেল AI চ্যাট
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={enabled}
+              aria-label="XADIK AI চ্যাট চালু বা বন্ধ করুন"
+              onClick={() => void handleToggleChatEnabled(!enabled)}
+              className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                enabled
+                  ? 'border-[#0E6B5C] bg-[#0E6B5C] dark:border-[#2FBF71] dark:bg-[#2FBF71]'
+                  : 'border-[#0E6B5C]/25 bg-[#0E6B5C]/15 dark:border-[#FAF6F0]/20 dark:bg-[#FAF6F0]/12'
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                  enabled ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 px-4 py-3">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                ফ্রি ভয়েস সাপোর্ট ({publicStatus?.voiceEnabled ? 'চালু' : 'বন্ধ'})
+              </p>
+              <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] truncate">
+                {provisioning ? 'আপডেট হচ্ছে...' : 'মার্চেন্ট ভয়েস গাইড'}
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              disabled={provisioning}
+              aria-checked={Boolean(publicStatus?.voiceEnabled)}
+              aria-label="ফ্রি ভয়েস সাপোর্ট চালু বা বন্ধ করুন"
+              onClick={() => void handleToggleVoiceEnabled(!publicStatus?.voiceEnabled)}
+              className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
+                publicStatus?.voiceEnabled
+                  ? 'border-[#0E6B5C] bg-[#0E6B5C] dark:border-[#2FBF71] dark:bg-[#2FBF71]'
+                  : 'border-[#0E6B5C]/25 bg-[#0E6B5C]/15 dark:border-[#FAF6F0]/20 dark:bg-[#FAF6F0]/12'
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                  publicStatus?.voiceEnabled ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+        </div>
+      )}
 
       {feedback && (
         <div
@@ -362,27 +495,54 @@ export function XadikConnectionCard({ id = 'settings-xadik' }: { id?: string }) 
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
               <div className="rounded-xl bg-white/80 dark:bg-[#0A2E27]/80 border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 p-3">
-                <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">XADIK API URL</p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">XADIK API URL</p>
+                  {!savedConfig?.xadikApiUrl && (
+                    <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                      খালি
+                    </span>
+                  )}
+                </div>
                 <p className="mt-1 font-mono font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
-                  {maskSecretValue(savedConfig?.xadikApiUrl || '', 6)}
+                  {savedConfig?.xadikApiUrl
+                    ? maskSecretValue(savedConfig.xadikApiUrl, 6)
+                    : 'সেট করা নেই'}
                 </p>
               </div>
               <div className="rounded-xl bg-white/80 dark:bg-[#0A2E27]/80 border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 p-3">
-                <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">XADIK Widget Key</p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">XADIK Widget Key</p>
+                  {!savedConfig?.xadikWidgetKey && (
+                    <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                      খালি
+                    </span>
+                  )}
+                </div>
                 <p className="mt-1 font-mono font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
-                  {maskSecretValue(savedConfig?.xadikWidgetKey || '', 4)}
+                  {savedConfig?.xadikWidgetKey
+                    ? maskSecretValue(savedConfig.xadikWidgetKey, 4)
+                    : 'সেট করা নেই'}
                 </p>
               </div>
               <div className="rounded-xl bg-white/80 dark:bg-[#0A2E27]/80 border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 p-3">
-                <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">XADIK API Key</p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">XADIK API Key</p>
+                  {!savedConfig?.xadikApiKey && (
+                    <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                      খালি
+                    </span>
+                  )}
+                </div>
                 <p className="mt-1 font-mono font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
-                  {maskSecretValue(savedConfig?.xadikApiKey || '', 4)}
+                  {savedConfig?.xadikApiKey
+                    ? maskSecretValue(savedConfig.xadikApiKey, 4)
+                    : 'সেট করা নেই'}
                 </p>
               </div>
             </div>
 
             <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-              ভয়েস সাপোর্ট কল সীমা: সর্বোচ্চ {formatBnNumber(callCapMinutes)} মিনিট/কল · ডেডিকেটেড টেন্যান্ট:{' '}
+              ভয়েস সাপোর্ট কল সীমা: সর্বোচ্চ {formatBnNumber(callCapMinutes)} মিনিট/কল · ডেডিকেটেড ব্যবসা আইডি:{' '}
               <span className="font-mono">{publicStatus?.supportTenantId || SUPPORT_TENANT_ID}</span>
             </p>
           </div>
@@ -390,78 +550,96 @@ export function XadikConnectionCard({ id = 'settings-xadik' }: { id?: string }) 
       ) : (
         /* EDITABLE FORM */
         <form onSubmit={handleSave} className="space-y-4">
-          <label className="flex items-center justify-between gap-3 rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 px-4 py-3 cursor-pointer">
-            <div>
-              <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                মার্চেন্ট প্যানেলে XADIK AI চ্যাট চালু রাখুন
-              </p>
-              <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
-                বন্ধ থাকলে মার্চেন্টরা ভদ্র বাংলায় “সাপোর্ট শীঘ্রই চালু হচ্ছে” বার্তা ও টিকিট ফর্ম দেখবে।
-              </p>
-            </div>
-            <input
-              type="checkbox"
-              checked={enabled}
-              onChange={(e) => setEnabled(e.target.checked)}
-              className="h-4 w-4 accent-[#0E6B5C]"
-            />
-          </label>
-
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             <div>
-              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
-                XADIK AI Worker / API URL
-              </label>
+              <div className="flex items-center gap-2 mb-1">
+                <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
+                  XADIK AI Worker / API URL
+                </label>
+                {!xadikApiUrl.trim() && (
+                  <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                    খালি
+                  </span>
+                )}
+              </div>
               <input
                 type="url"
                 value={xadikApiUrl}
                 onChange={(e) => setXadikApiUrl(e.target.value)}
-                placeholder="https://xadik-support.example.workers.dev"
-                className="xona-input text-xs font-mono"
+                placeholder="যেমন: https://xadik-support.workers.dev"
+                className="xona-input text-xs font-mono placeholder:italic placeholder:opacity-60"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
-                XADIK Widget / Bot Key
-              </label>
+              <div className="flex items-center gap-2 mb-1">
+                <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
+                  XADIK Widget / Bot Key
+                </label>
+                {!xadikWidgetKey.trim() && (
+                  <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                    খালি
+                  </span>
+                )}
+              </div>
               <input
                 type="password"
                 value={xadikWidgetKey}
                 onChange={(e) => setXadikWidgetKey(e.target.value)}
-                placeholder="xdk_widget_..."
-                className="xona-input text-xs font-mono"
+                placeholder="যেমন: xdk_widget_..."
+                className="xona-input text-xs font-mono placeholder:italic placeholder:opacity-60"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
-                <span className="inline-flex items-center gap-1">
-                  <KeyRound className="h-3.5 w-3.5 text-[#E9A426]" />
-                  XADIK API Key (সুরক্ষিত)
-                </span>
-              </label>
+              <div className="flex items-center gap-2 mb-1">
+                <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
+                  <span className="inline-flex items-center gap-1">
+                    <KeyRound className="h-3.5 w-3.5 text-[#E9A426]" />
+                    XADIK API Key (সুরক্ষিত)
+                  </span>
+                </label>
+                {!xadikApiKey.trim() && (
+                  <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                    খালি
+                  </span>
+                )}
+              </div>
               <input
                 type="password"
                 value={xadikApiKey}
                 onChange={(e) => setXadikApiKey(e.target.value)}
-                placeholder="xdk_live_..."
-                className="xona-input text-xs font-mono"
+                placeholder="যেমন: xdk_live_..."
+                className="xona-input text-xs font-mono placeholder:italic placeholder:opacity-60"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
-                ফ্রি ভয়েস সাপোর্ট কল সীমা (মিনিট/কল)
-              </label>
+              <div className="flex items-center gap-2 mb-1">
+                <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9]">
+                  ফ্রি ভয়েস সাপোর্ট কল সীমা (মিনিট/কল)
+                </label>
+                {!publicStatus?.voiceEnabled && (
+                  <span className="rounded-md bg-[#0E6B5C]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+                    ভয়েস বন্ধ
+                  </span>
+                )}
+              </div>
               <input
                 type="number"
                 min={1}
                 max={15}
+                disabled={!publicStatus?.voiceEnabled}
                 value={callCapMinutes}
                 onChange={(e) => setCallCapMinutes(Number(e.target.value))}
-                className="xona-input text-xs"
+                placeholder="যেমন: ৫"
+                className="xona-input text-xs xona-digits disabled:opacity-50 disabled:cursor-not-allowed placeholder:italic"
               />
+              {!publicStatus?.voiceEnabled && (
+                <p className="mt-1 text-[10px] text-[#4C7169] dark:text-[#B9CFC9]">
+                  নিচ থেকে ভয়েস সাপোর্ট চালু করলে সীমা বদলানো যাবে।
+                </p>
+              )}
             </div>
           </div>
 
@@ -492,7 +670,7 @@ export function XadikConnectionCard({ id = 'settings-xadik' }: { id?: string }) 
         </form>
       )}
 
-      {/* ACTION FOOTER: TEST CONNECTION + 1-CLICK VOICE SUPPORT PROVISION */}
+      {/* ACTION FOOTER: TEST CONNECTION (single toggle controls enable/disable) */}
       <div className="pt-3 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex flex-wrap items-center justify-between gap-2.5">
         <button
           type="button"
@@ -508,23 +686,21 @@ export function XadikConnectionCard({ id = 'settings-xadik' }: { id?: string }) 
           <span>সংযোগ টেস্ট করুন</span>
         </button>
 
-        <button
-          type="button"
-          disabled={provisioning}
-          onClick={() => void handleProvisionVoiceSupport()}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-[#0E6B5C] text-[#FAF6F0] px-4 py-2 text-xs font-bold hover:brightness-110 transition-all cursor-pointer disabled:opacity-55"
-        >
-          {provisioning ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Sparkles className="h-3.5 w-3.5 text-[#E9A426]" />
-          )}
-          <span>
-            {publicStatus?.voiceEnabled
-              ? 'ভয়েস সাপোর্ট জ্ঞানভাণ্ডার সিঙ্ক করুন'
-              : '১-ক্লিকে ভয়েস সাপোর্ট চালু করুন'}
-          </span>
-        </button>
+        {publicStatus?.voiceEnabled && (
+          <button
+            type="button"
+            disabled={provisioning}
+            onClick={() => void handleProvisionVoiceSupport()}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer disabled:opacity-55"
+          >
+            {provisioning ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" />
+            )}
+            <span>জ্ঞানভাণ্ডার রি-সিঙ্ক</span>
+          </button>
+        )}
       </div>
     </section>
   );

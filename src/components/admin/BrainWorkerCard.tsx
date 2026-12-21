@@ -276,13 +276,14 @@ export function BrainWorkerCard({ id = 'settings-worker' }: { id?: string }) {
     }
   };
 
-  const statusBadge = !workerUrl
-    ? { label: 'সেট নেই', tone: 'bg-[#E9A426]/15 text-[#8F5F09] dark:text-[#E9A426]' }
-    : healthResult?.state === 'ok'
-      ? { label: 'সচল', tone: 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]' }
-      : healthResult
-        ? { label: 'সমস্যা আছে', tone: 'bg-[#E4572E]/15 text-[#B53714] dark:text-[#FFB09A]' }
-        : { label: 'সংরক্ষিত', tone: 'bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#2FBF71]/15 dark:text-[#7CE8AB]' };
+  const statusBadge = !workerUrl.trim()
+    ? {
+        label: 'সংযোগ হয়নি',
+        tone: 'bg-[#0E6B5C]/10 text-[#4C7169] dark:bg-[#FAF6F0]/10 dark:text-[#B9CFC9]',
+      }
+    : healthResult && healthResult.state !== 'ok'
+      ? { label: 'বন্ধ', tone: 'bg-[#E4572E]/15 text-[#B53714] dark:text-[#FFB09A]' }
+      : { label: 'চালু', tone: 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]' };
 
   return (
     <section
@@ -410,12 +411,19 @@ export function BrainWorkerCard({ id = 'settings-worker' }: { id?: string }) {
           /* Edit / Initial Setup Form */
           <form onSubmit={handleSave} className="mt-6 space-y-4">
             <div>
-              <label
-                htmlFor="admin-worker-url"
-                className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0] mb-1.5"
-              >
-                Worker Base URL (workerUrl)
-              </label>
+              <div className="flex items-center gap-2 mb-1.5">
+                <label
+                  htmlFor="admin-worker-url"
+                  className="block text-sm font-medium text-[#274640] dark:text-[#FAF6F0]"
+                >
+                  Worker Base URL (workerUrl)
+                </label>
+                {!draftUrl.trim() && (
+                  <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                    খালি
+                  </span>
+                )}
+              </div>
               <input
                 id="admin-worker-url"
                 type="url"
@@ -424,10 +432,10 @@ export function BrainWorkerCard({ id = 'settings-worker' }: { id?: string }) {
                 onChange={(e) => setDraftUrl(e.target.value)}
                 placeholder={
                   IS_TEST
-                    ? 'https://xona-test.your-subdomain.workers.dev'
-                    : 'https://xona.muktasadik8.workers.dev'
+                    ? 'যেমন: https://xona-test.muktasadik8.workers.dev'
+                    : 'যেমন: https://xona.muktasadik8.workers.dev'
                 }
-                className="xona-input font-mono text-sm"
+                className="xona-input font-mono text-sm placeholder:italic placeholder:opacity-60"
               />
             </div>
 

@@ -233,6 +233,7 @@ export function StaffBoardTabView({
   );
 
   const hasAddedStaff = teamStaff.length > 0;
+  const canSendTestRing = ringGroupMembers.length > 0 || hasAddedStaff;
 
   const officeStatus = useMemo(
     () => evaluateOfficeHours(tenant?.officeHours, new Date(nowTick)),
@@ -473,7 +474,7 @@ export function StaffBoardTabView({
             </div>
           </div>
 
-          <span className="rounded-full bg-[#E9A426] text-[#06231E] px-2.5 py-1 text-xs font-extrabold tabular-nums shrink-0 shadow-[0_6px_16px_-6px_rgba(233,164,38,0.8)]">
+          <span className="rounded-full bg-[#E9A426] text-[#06231E] px-2.5 py-1 text-xs font-extrabold tabular-nums xona-digits shrink-0 shadow-[0_6px_16px_-6px_rgba(233,164,38,0.8)]">
             {toBanglaNumber(member.extension)}
           </span>
         </div>
@@ -696,10 +697,10 @@ export function StaffBoardTabView({
             <>
               <button
                 type="button"
-                disabled={sendingTestRing || !hasAddedStaff}
+                disabled={sendingTestRing || !canSendTestRing}
                 title={
-                  !hasAddedStaff
-                    ? 'টেস্ট রিং পাঠাতে আগে কমপক্ষে ১ জন স্টাফ যোগ করুন।'
+                  !canSendTestRing
+                    ? 'টেস্ট রিং পাঠাতে রিং গ্রুপে কমপক্ষে ১ জন সক্রিয় সদস্য থাকুন।'
                     : undefined
                 }
                 onClick={() => void handleSendTestRing()}
@@ -734,14 +735,16 @@ export function StaffBoardTabView({
       {isOwner && !loadingStaff && !hasAddedStaff && (
         <div className="rounded-2xl border border-[#E9A426]/40 bg-[#E9A426]/10 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#8F5F09] dark:text-[#FFE09A]">
           <span>
-            স্টাফ সংখ্যা ০ — টেস্ট রিং পাঠাতে আগে কমপক্ষে ১ জন স্টাফ যোগ করুন।
+            {ringGroupMembers.length > 0
+              ? 'অতিরিক্ত স্টাফ ০ জন — বর্তমানে মালিক (Ext ১০০) রিং গ্রুপে সক্রিয় আছেন ও টেস্ট রিং পাবেন।'
+              : 'স্টাফ ও রিং গ্রুপ সদস্য ০ জন — টেস্ট রিং পাঠাতে কমপক্ষে ১ জন স্টাফ যোগ বা সক্রিয় করুন।'}
           </span>
           <button
             type="button"
             onClick={() => setInviteSheetOpen(true)}
             className="font-bold underline cursor-pointer"
           >
-            এখনই স্টাফ যোগ করুন
+            নতুন স্টাফ যোগ করুন
           </button>
         </div>
       )}
@@ -767,7 +770,7 @@ export function StaffBoardTabView({
           </div>
           <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
             {officeStatus.isOpen
-              ? 'ইনকামিং কল এলে রিং গ্রুপের অনলাইন ও উপলব্ধ সদস্যদের স্ক্রিনে একসাথে রিং যাবে।'
+              ? 'ইনকামিং কল এলে রিং গ্রুপের উপলব্ধ সদস্যদের স্ক্রিনে একসাথে রিং যাবে।'
               : officeStatus.detail}
           </p>
         </div>
@@ -1031,14 +1034,14 @@ export function StaffBoardTabView({
                 <div className="flex items-center gap-2.5">
                   <span className="h-2.5 w-2.5 rounded-full bg-[#2FBF71] shadow-[0_0_10px_#2FBF71]" />
                   <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
-                    অনলাইন স্টাফ ({toBanglaNumber(onlineStaff.length)})
+                    উপলব্ধ স্টাফ ({toBanglaNumber(onlineStaff.length)})
                   </h2>
                   <div className="h-[1px] flex-1 bg-gradient-to-r from-[#0E6B5C]/25 dark:from-[#FAF6F0]/14 to-transparent" />
                 </div>
 
                 {onlineStaff.length === 0 ? (
                   <div className="rounded-2xl border border-dashed border-[#0E6B5C]/20 dark:border-[#FAF6F0]/14 px-5 py-5 text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9]">
-                    এই মুহূর্তে কোনো স্টাফ অনলাইনে নেই।
+                    এই মুহূর্তে কোনো স্টাফ উপলব্ধ নেই।
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">

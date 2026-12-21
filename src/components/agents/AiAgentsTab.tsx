@@ -33,11 +33,13 @@ import {
   type AiAgentTone,
   type AiVoiceOption,
   type TenantRecord,
+  type TenantTabId,
 } from '../../types/xona';
 
 interface AiAgentsTabProps {
   tenant: TenantRecord | null;
   onSavedToast: (msg: string) => void;
+  onNavigateTab?: (tab: TenantTabId, subtab?: string) => void;
 }
 
 const CHANNEL_LABELS: Record<AiAgentChannelScope, string> = {
@@ -88,7 +90,7 @@ const AGENT_PRESETS: {
     voice: 'female',
     tone: 'formal',
     channelScope: '096',
-    greeting: 'স্বাগতম! কাস্টমার সাপোর্ট ডেস্ক থেকে নাফিসা বলছি, আপনার অর্ডার নাম্বারটি বলবেন?',
+    greeting: 'স্বাগতম! কাস্টমার সাপোর্ট ডেস্ক থেকে নাফিসা বলছি, আপনার অর্ডার নম্বরটি বলবেন?',
     instructions:
       'ধৈর্য ধরে কাস্টমারের অভিযোগ শুনুন। রিটার্ন ও রিফান্ড নীতিমালা অনুযায়ী পরিষ্কার সমাধান দিন এবং প্রয়োজনে কলব্যাক টিকেট খুলুন।',
   },
@@ -98,7 +100,7 @@ function makeAgentId(): string {
   return `agt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export function AiAgentsTab({ tenant, onSavedToast }: AiAgentsTabProps) {
+export function AiAgentsTab({ tenant, onSavedToast, onNavigateTab }: AiAgentsTabProps) {
   const tenantId = tenant?.tenantId ?? null;
   const [agents, setAgents] = useState<AiAgentProfileRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -346,39 +348,36 @@ export function AiAgentsTab({ tenant, onSavedToast }: AiAgentsTabProps) {
         </div>
       )}
 
-      {/* Quick Starter Templates Strip */}
-      <section className="space-y-2.5">
-        <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-          <Sparkles className="h-3.5 w-3.5" />
-          <span>রেডিমেড বাংলা এজেন্ট টেমপ্লেট — ১ ক্লিকে শুরু করুন</span>
-        </p>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-          {AGENT_PRESETS.map((preset) => (
-            <button
-              key={preset.name}
-              type="button"
-              onClick={() => openModal(preset)}
-              className="text-left rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/75 dark:bg-[#0A2E27]/70 p-4 hover:border-[#E9A426] transition-all cursor-pointer space-y-1.5"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                  {preset.name}
-                </span>
-                <span className="text-[11px] font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-                  + ব্যবহার করুন
-                </span>
-              </div>
-              <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">{preset.roleTitle}</p>
-              <p className="text-[11px] text-[#355952] dark:text-[#C5DBD5]">
-                {preset.voice === 'female' ? 'নারী কণ্ঠ' : 'পুরুষ কণ্ঠ'} · {TONE_LABELS[preset.tone]} ·{' '}
-                {CHANNEL_LABELS[preset.channelScope]}
-              </p>
-            </button>
-          ))}
+      {/* Default AI Identity Summary Strip */}
+      <section className="xona-glass px-4 py-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="space-y-0.5 min-w-0">
+          <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+            ডিফল্ট AI পরিচয় (মূল সেটিংস)
+          </p>
+          <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0] truncate">
+            {tenant?.aiSettings?.botName || 'সহকারী'} ·{' '}
+            <span className="font-medium text-[#355952] dark:text-[#B9CFC9]">
+              {tenant?.aiSettings?.voice === 'male' ? 'পুরুষ কণ্ঠ' : 'নারী কণ্ঠ'}
+            </span>
+          </p>
+          {tenant?.aiSettings?.greeting && (
+            <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] truncate italic">
+              “{tenant.aiSettings.greeting}”
+            </p>
+          )}
         </div>
+        {onNavigateTab && (
+          <button
+            type="button"
+            onClick={() => onNavigateTab('settings', 'ai')}
+            className="xona-btn-secondary px-4 py-2 text-xs shrink-0 self-start sm:self-center cursor-pointer"
+          >
+            <span>ডিফল্ট সেটিংস পরিবর্তন</span>
+          </button>
+        )}
       </section>
 
-      {/* Active Agent Studio Cards */}
+      {/* Active Agent Studio Cards (FIRST) */}
       {loading ? (
         <div className="xona-glass p-10 flex items-center justify-center gap-2 text-sm text-[#4C7169] dark:text-[#B9CFC9]">
           <Loader2 className="h-5 w-5 animate-spin text-[#E9A426]" />
@@ -398,9 +397,9 @@ export function AiAgentsTab({ tenant, onSavedToast }: AiAgentsTabProps) {
                   ? 'চ্যানেল ও মিনিট প্রস্তুত'
                   : 'চ্যানেল ও মিনিট প্রস্তুত (জ্ঞানভাণ্ডার যোগ করলে উত্তর আরও নির্ভুল হবে)'
                 : !hasChannel && !hasBalance
-                  ? 'প্রস্তুতি অসম্পূর্ণ — নাম্বার/উইজেট ও মিনিট ব্যালান্স প্রয়োজন'
+                  ? 'প্রস্তুতি অসম্পূর্ণ — চ্যানেল ও মিনিট ব্যালান্স প্রয়োজন'
                   : !hasChannel
-                    ? 'প্রস্তুতি অসম্পূর্ণ — এখনো কোনো নাম্বার বা ওয়েব উইজেট যুক্ত হয়নি'
+                    ? 'প্রস্তুতি অসম্পূর্ণ — এখনো কোনো চ্যানেল বা ওয়েব উইজেট যুক্ত হয়নি'
                     : 'প্রস্তুতি অসম্পূর্ণ — কল গ্রহণের জন্য মিনিট ব্যালান্স প্রয়োজন'}
             </span>
           </div>
@@ -408,7 +407,7 @@ export function AiAgentsTab({ tenant, onSavedToast }: AiAgentsTabProps) {
             ডিফল্ট AI প্রোফাইল: “{tenant?.aiSettings?.botName || 'সহকারী'}”
           </p>
           <p className="text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9] max-w-md mx-auto">
-            উপরের যেকোনো টেমপ্লেটে ক্লিক করে অথবা নতুন এজেন্ট তৈরি করে আলাদা চ্যানেলের জন্য আলাদা কণ্ঠ ও স্ক্রিপ্ট সেট করুন।
+            নিচের যেকোনো টেমপ্লেটে ক্লিক করে অথবা নতুন এজেন্ট তৈরি করে আলাদা চ্যানেলের জন্য আলাদা কণ্ঠ ও স্ক্রিপ্ট সেট করুন।
           </p>
         </div>
       ) : (
@@ -563,15 +562,47 @@ export function AiAgentsTab({ tenant, onSavedToast }: AiAgentsTabProps) {
         </p>
       )}
 
+      {/* Quick Starter Templates Strip (BELOW Active Agents) */}
+      <section className="space-y-2.5 pt-2">
+        <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+          <Sparkles className="h-3.5 w-3.5" />
+          <span>রেডিমেড বাংলা এজেন্ট টেমপ্লেট — ১ ক্লিকে শুরু করুন</span>
+        </p>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+          {AGENT_PRESETS.map((preset) => (
+            <button
+              key={preset.name}
+              type="button"
+              onClick={() => openModal(preset)}
+              className="text-left rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/12 bg-[#FAF6F0]/75 dark:bg-[#0A2E27]/70 p-4 hover:border-[#E9A426] transition-all cursor-pointer space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  {preset.name}
+                </span>
+                <span className="text-[11px] font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
+                  + ব্যবহার করুন
+                </span>
+              </div>
+              <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">{preset.roleTitle}</p>
+              <p className="text-[11px] text-[#355952] dark:text-[#C5DBD5]">
+                {preset.voice === 'female' ? 'নারী কণ্ঠ' : 'পুরুষ কণ্ঠ'} · {TONE_LABELS[preset.tone]} ·{' '}
+                {CHANNEL_LABELS[preset.channelScope]}
+              </p>
+            </button>
+          ))}
+        </div>
+      </section>
+
       {/* Create / Edit Agent Modal */}
       {modalOpen && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="AI এজেন্ট ফর্ম"
-          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-[#06231E]/70 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-5 bg-[#06231E]/70 backdrop-blur-sm"
         >
-          <div className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-[26px] border border-[#0E6B5C]/25 dark:border-[#FAF6F0]/14 bg-[#FAF6F0] dark:bg-[#0A2E27] shadow-2xl overflow-hidden">
+          <div className="w-full max-w-xl max-h-[92vh] sm:max-h-[90vh] flex flex-col rounded-t-[26px] sm:rounded-[26px] border border-[#0E6B5C]/25 dark:border-[#FAF6F0]/14 bg-[#FAF6F0] dark:bg-[#0A2E27] shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
               <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
                 {editingAgent ? `এডিট — ${editingAgent.name}` : 'নতুন AI এজেন্ট তৈরি করুন'}
@@ -610,8 +641,8 @@ export function AiAgentsTab({ tenant, onSavedToast }: AiAgentsTabProps) {
                     maxLength={80}
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="সারা — রিসেপশনিস্ট"
-                    className="xona-input text-sm"
+                    placeholder="যেমন: সারা — রিসেপশনিস্ট"
+                    className="xona-input text-sm placeholder:italic"
                   />
                 </div>
                 <div>
@@ -624,8 +655,8 @@ export function AiAgentsTab({ tenant, onSavedToast }: AiAgentsTabProps) {
                     maxLength={100}
                     value={roleTitle}
                     onChange={(e) => setRoleTitle(e.target.value)}
-                    placeholder="ইনবাউন্ড অর্ডার ও তথ্য সহকারী"
-                    className="xona-input text-sm"
+                    placeholder="যেমন: ইনবাউন্ড অর্ডার ও তথ্য সহকারী"
+                    className="xona-input text-sm placeholder:italic"
                   />
                 </div>
               </div>
@@ -684,7 +715,8 @@ export function AiAgentsTab({ tenant, onSavedToast }: AiAgentsTabProps) {
                   maxLength={500}
                   value={greeting}
                   onChange={(e) => setGreeting(e.target.value)}
-                  className="xona-input text-sm"
+                  placeholder="যেমন: আসসালামু আলাইকুম! আমি আপনার সহকারী..."
+                  className="xona-input text-sm placeholder:italic"
                 />
               </div>
 
@@ -697,22 +729,31 @@ export function AiAgentsTab({ tenant, onSavedToast }: AiAgentsTabProps) {
                   maxLength={2000}
                   value={instructions}
                   onChange={(e) => setInstructions(e.target.value)}
-                  placeholder="এজেন্ট কীভাবে কথা বলবে, কখন অর্ডার নেবে এবং কখন স্টাফকে কল দেবে..."
-                  className="xona-input text-sm"
+                  placeholder="যেমন: এজেন্ট কীভাবে কথা বলবে, কখন অর্ডার নেবে এবং কখন স্টাফকে কল দেবে..."
+                  className="xona-input text-sm placeholder:italic"
                 />
               </div>
 
-              <label className="flex items-center justify-between gap-3 rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 px-4 py-3 cursor-pointer">
+              <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 px-4 py-3">
                 <span className="text-xs sm:text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
                   এই AI এজেন্ট সক্রিয় রাখুন
                 </span>
-                <input
-                  type="checkbox"
-                  checked={active}
-                  onChange={(e) => setActive(e.target.checked)}
-                  className="h-4 w-4 accent-[#0E6B5C] cursor-pointer shrink-0"
-                />
-              </label>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={active}
+                  onClick={() => setActive((prev) => !prev)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    active ? 'bg-[#2FBF71]' : 'bg-[#0E6B5C]/25 dark:bg-[#FAF6F0]/20'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 rounded-full bg-[#FAF6F0] shadow transition-transform ${
+                      active ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
 
               <div className="pt-3 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex items-center justify-end gap-2">
                 <button

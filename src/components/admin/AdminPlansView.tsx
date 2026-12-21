@@ -6,6 +6,7 @@ import {
   CreditCard,
   Eye,
   EyeOff,
+  GripVertical,
   Layers,
   Loader2,
   Pencil,
@@ -105,9 +106,12 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
   const [syncingCanonical, setSyncingCanonical] = useState(false);
   const [dedupeNotice, setDedupeNotice] = useState<string | null>(null);
   const [catalogFilter, setCatalogFilter] = useState<'all' | 'package' | 'topup' | 'active'>('all');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [dragPlanId, setDragPlanId] = useState<string | null>(null);
+  const [dragOverPlanId, setDragOverPlanId] = useState<string | null>(null);
+  const [reordering, setReordering] = useState(false);
 
   const autoSeededRef = useRef(false);
-  const autoDedupedRef = useRef(false);
 
   // Subscribe to canonical plans/{planId} collection without orderBy so docs missing sortOrder never vanish
   useEffect(() => {
@@ -163,14 +167,14 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
   const previewPlan = useMemo(
     () => ({
       planId: draft.editingPlanId || 'preview',
-      name: draft.name.trim() || (draft.type === 'topup' ? 'ছোট টপ-আপ প্যাক' : 'স্টার্টার'),
-      minutes: parsedMinutes > 0 ? parsedMinutes : 100,
+      name: draft.name.trim(),
+      minutes: parsedMinutes,
       bonusMinutes: parsedBonus,
-      priceBdt: parsedPrice > 0 ? parsedPrice : 399,
+      priceBdt: parsedPrice,
       validityDays: parsedValidity,
       type: draft.type,
       isPopular: draft.isPopular,
-      badgeText: draft.badgeText.trim() || (draft.isPopular ? 'সবচেয়ে জনপ্রিয়' : null),
+      badgeText: draft.isPopular ? draft.badgeText.trim() || 'সবচেয়ে জনপ্রিয়' : null,
       isActive: draft.isActive,
     }),
     [draft, parsedMinutes, parsedBonus, parsedPrice, parsedValidity],
@@ -183,6 +187,13 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
   }, [plans]);
 
   const dedupePlan = useMemo(() => computePlanDedupePlan(plans), [plans]);
+
+  const openNewPlanDrawer = () => {
+    setPlanError(null);
+    setPlanSuccess(null);
+    setDraft(createEmptyDraft(nextDefaultSortOrder));
+    setDrawerOpen(true);
+  };
 
   const startEditPlan = (plan: BillingPlanRecord) => {
     setPlanError(null);
@@ -200,11 +211,58 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
       badgeText: plan.badgeText || '',
       isActive: plan.isActive,
     });
+    setDrawerOpen(true);
   };
 
   const resetForm = () => {
     setPlanError(null);
     setDraft(createEmptyDraft(nextDefaultSortOrder));
+  };
+
+  const handleReorderDrop = async (targetPlanId: string) => {
+    if (!dragPlanId || dragPlanId === targetPlanId || reordering) {
+      setDragPlanId(null);
+      setDragOverPlanId(null);
+      return;
+    }
+    const ordered = [...plans];
+    const fromIdx = ordered.findIndex((p) => p.id === dragPlanId);
+    const toIdx = ordered.findIndex((p) => p.id === targetPlanId);
+    setDragPlanId(null);
+    setDragOverPlanId(null);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const [moved] = ordered.splice(fromIdx, 1);
+    ordered.splice(toIdx, 0, moved);
+
+    setReordering(true);
+    setPlanError(null);
+    try {
+      await Promise.all(
+        ordered.map((plan, idx) =>
+          updateDoc(doc(db, 'plans', plan.id), {
+            sortOrder: idx + 1,
+            updatedAt: serverTimestamp(),
+          }),
+        ),
+      );
+      if (adminUser?.uid && adminUser.email) {
+        void logAdminAudit(db, {
+          action: 'plan_reorder',
+          category: 'plans',
+          targetType: 'plans_collection',
+          targetId: moved.id,
+          targetLabel: moved.name,
+          details: `প্যাকেজের ক্রম পরিবর্তন করা হয়েছে: ${moved.name} → অবস্থান #${formatBnNumber(toIdx + 1)}`,
+          actorUid: adminUser.uid,
+          actorEmail: adminUser.email,
+        });
+      }
+      setPlanSuccess('প্যাকেজের ক্রম সংরক্ষণ করা হয়েছে।');
+    } catch (err) {
+      setPlanError(translateFirestoreBillingError(err, 'plans_write'));
+    } finally {
+      setReordering(false);
+    }
   };
 
   const handleSavePlan = async (e: React.FormEvent) => {
@@ -291,6 +349,7 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
         }
         setPlanSuccess(`"${cleanName}" প্যাকেজ সফলভাবে আপডেট করা হয়েছে।`);
         setDraft(createEmptyDraft(nextDefaultSortOrder));
+        setDrawerOpen(false);
       } else {
         const planId = generateBillingPlanId();
         const ref = doc(db, 'plans', planId);
@@ -323,6 +382,7 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
         }
         setPlanSuccess(`নতুন প্যাকেজ "${cleanName}" যোগ করা হয়েছে।`);
         setDraft(createEmptyDraft(sortOrder + 1));
+        setDrawerOpen(false);
       }
     } catch (err) {
       // NEVER show success toast on failed write — surface exact Bangla reason
@@ -473,17 +533,28 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
           </h1>
         </div>
 
-        {onNavigateToPaymentSettings && (
+        <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
+          {onNavigateToPaymentSettings && (
+            <button
+              type="button"
+              onClick={onNavigateToPaymentSettings}
+              className="xona-btn-secondary px-4 py-2 text-xs font-semibold whitespace-nowrap cursor-pointer"
+            >
+              <CreditCard className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
+              <span>পেমেন্ট সংযোগ</span>
+              <ArrowUpRight className="h-3.5 w-3.5 opacity-75" />
+            </button>
+          )}
           <button
             type="button"
-            onClick={onNavigateToPaymentSettings}
-            className="xona-btn-secondary px-4 py-2 text-xs font-semibold whitespace-nowrap self-start sm:self-auto cursor-pointer"
+            disabled={loadingPlans || Boolean(plansLoadError)}
+            onClick={openNewPlanDrawer}
+            className="xona-btn-primary px-4 py-2.5 text-xs font-semibold whitespace-nowrap cursor-pointer disabled:opacity-50"
           >
-            <CreditCard className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
-            <span>পেমেন্ট সংযোগ সেটিংসে</span>
-            <ArrowUpRight className="h-3.5 w-3.5 opacity-75" />
+            <Plus className="h-3.5 w-3.5" strokeWidth={2.2} />
+            <span>নতুন প্যাকেজ</span>
           </button>
-        )}
+        </div>
       </div>
 
       {/* Listener Error Alert (never silent 0/0!) */}
@@ -562,40 +633,278 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
         </div>
       )}
 
-      {/* SECTION 1: PLANS EDITOR + LIVE PREVIEW + CATALOG */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* Left: Plan Editor Form + Live Card Preview */}
-        <section className="xl:col-span-5 space-y-5">
-          <div className="xona-glass p-5 sm:p-7 space-y-5">
-            <div className="flex items-center justify-between gap-2 pb-4 border-b border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#0E6B5C]/12 dark:bg-[#0E6B5C]/40 text-[#0E6B5C] dark:text-[#E9A426]">
-                  <Layers className="h-4 w-4" strokeWidth={1.9} />
-                </div>
-                <div>
-                  <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                    {draft.editingPlanId ? 'প্যাকেজ এডিট করুন' : 'নতুন মিনিট প্যাকেজ'}
-                  </h2>
-                  <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-                    {draft.editingPlanId
-                      ? 'পুরনো অর্ডারে এর প্রভাব পড়বে না'
-                      : 'সংরক্ষণ করলেই মার্চেন্ট বিলিং ও ল্যান্ডিংয়ে দেখাবে'}
-                  </p>
-                </div>
-              </div>
-              {draft.editingPlanId && (
-                <button
-                  type="button"
-                  onClick={resetForm}
-                  className="text-xs font-semibold text-[#4C7169] hover:text-[#E4572E] dark:text-[#B9CFC9] cursor-pointer"
+      {planSuccess && !drawerOpen && (
+        <div className="rounded-xl border border-[#2FBF71]/35 bg-[#2FBF71]/10 px-4 py-2.5 inline-flex items-center justify-between gap-2 text-xs sm:text-sm font-semibold text-[#177442] dark:text-[#7CE8AB] w-full">
+          <span className="inline-flex items-center gap-2">
+            <Check className="h-4 w-4 shrink-0" strokeWidth={2.2} />
+            <span>{planSuccess}</span>
+          </span>
+          <button
+            type="button"
+            aria-label="বার্তা বন্ধ করুন"
+            onClick={() => setPlanSuccess(null)}
+            className="rounded-full p-1 hover:bg-[#2FBF71]/15 cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* CATALOG FIRST (Full Width, Drag-to-Reorder) */}
+      <section className="space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              প্যাকেজ তালিকা
+            </h2>
+            <span className="text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9] xona-digits tabular-nums">
+              {loadingPlans
+                ? '(লোড হচ্ছে...)'
+                : `(${formatBnNumber(visibleCatalogPlans.length)}/${formatBnNumber(plans.length)})`}
+            </span>
+            {plans.length > 1 && catalogFilter === 'all' && (
+              <span className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                · টেনে ক্রম পরিবর্তন করুন {reordering ? '(সংরক্ষণ হচ্ছে...)' : ''}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all', label: 'সব' },
+                { id: 'package', label: 'মূল প্যাকেজ' },
+                { id: 'topup', label: 'টপ-আপ' },
+                { id: 'active', label: 'সক্রিয়' },
+              ] as const
+            ).map((flt) => (
+              <button
+                key={flt.id}
+                type="button"
+                onClick={() => setCatalogFilter(flt.id)}
+                className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+                  catalogFilter === flt.id
+                    ? 'bg-[#0E6B5C] text-[#FAF6F0]'
+                    : 'border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 text-[#2C4E47] dark:text-[#B9CFC9] hover:border-[#E9A426]'
+                }`}
+              >
+                {flt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {loadingPlans ? (
+          <div className="xona-glass p-10 flex items-center justify-center gap-2.5 text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+            <Loader2 className="h-5 w-5 animate-spin text-[#0E6B5C] dark:text-[#E9A426]" />
+            <span>মিনিট প্যাকেজ তালিকা লোড হচ্ছে...</span>
+          </div>
+        ) : visibleCatalogPlans.length === 0 ? (
+          <div className="xona-glass p-8 sm:p-10 text-center space-y-3">
+            <Layers
+              className="mx-auto h-9 w-9 text-[#0E6B5C]/45 dark:text-[#E9A426]/65"
+              strokeWidth={1.6}
+            />
+            <h3 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              {plansLoadError
+                ? 'প্যাকেজ তালিকা পড়া যায়নি'
+                : catalogFilter !== 'all' && plans.length > 0
+                  ? 'এই ফিল্টারে কোনো প্যাকেজ নেই'
+                  : 'এখনো কোনো প্যাকেজ তৈরি হয়নি'}
+            </h3>
+            <p className="text-sm text-[#4C7169] dark:text-[#B9CFC9] max-w-md mx-auto leading-relaxed">
+              {plansLoadError
+                ? 'ওপরের ত্রুটি বার্তা দেখে Firestore Rules আপডেট করে পেজ রিলোড করুন।'
+                : catalogFilter !== 'all' && plans.length > 0
+                  ? 'অন্য ফিল্টার বা "সব" নির্বাচন করে পুরো তালিকা দেখুন।'
+                  : 'উপরের “নতুন প্যাকেজ” বাটনে ক্লিক করে প্রথম প্যাকেজ যোগ করুন।'}
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {visibleCatalogPlans.map((plan) => {
+              const totalMins = computeTotalPlanMinutes(plan.minutes, plan.bonusMinutes);
+              const rate = computePlanPerMinuteRate(plan.minutes, plan.bonusMinutes, plan.priceBdt);
+              const isEditingThis = drawerOpen && draft.editingPlanId === plan.id;
+              const badge = getPlanBadgeLabel(plan);
+              const planType = normalizePlanType(plan.type);
+              const canDrag = catalogFilter === 'all' && !reordering;
+
+              return (
+                <article
+                  key={plan.id}
+                  draggable={canDrag}
+                  onDragStart={() => canDrag && setDragPlanId(plan.id)}
+                  onDragOver={(e) => {
+                    if (!canDrag || !dragPlanId || dragPlanId === plan.id) return;
+                    e.preventDefault();
+                    setDragOverPlanId(plan.id);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverPlanId === plan.id) setDragOverPlanId(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    void handleReorderDrop(plan.id);
+                  }}
+                  onDragEnd={() => {
+                    setDragPlanId(null);
+                    setDragOverPlanId(null);
+                  }}
+                  className={`p-5 sm:p-6 flex flex-col justify-between transition-all ${
+                    plan.isActive ? 'xona-glass' : 'xona-glass opacity-65'
+                  } ${isEditingThis ? 'ring-2 ring-[#E9A426]' : ''} ${
+                    dragOverPlanId === plan.id ? 'border-[#E9A426] border-dashed scale-[1.01]' : ''
+                  } ${dragPlanId === plan.id ? 'opacity-50' : ''}`}
                 >
-                  নতুন যোগ করুন
-                </button>
-              )}
+                  <div>
+                    <div className="flex items-start justify-between gap-2 text-xs">
+                      <div className="min-w-0 flex flex-wrap items-center gap-1.5 text-[#4C7169] dark:text-[#B9CFC9]">
+                        {canDrag && (
+                          <span
+                            title="টেনে ক্রম পরিবর্তন করুন"
+                            className="cursor-grab active:cursor-grabbing text-[#4C7169]/75 hover:text-[#0E6B5C] dark:text-[#B9CFC9]/70"
+                          >
+                            <GripVertical className="h-3.5 w-3.5" />
+                          </span>
+                        )}
+                        <span className="font-semibold tabular-nums">
+                          #{formatBnNumber(plan.sortOrder)}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-semibold text-[#0E6B5C] dark:text-[#6EE7C8]">
+                          {planType === 'topup' ? 'টপ-আপ' : 'প্যাকেজ'}
+                        </span>
+                        {badge && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-bold text-[#B87B0E] dark:text-[#E9A426] truncate">
+                              {badge}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      <span
+                        className={`font-semibold shrink-0 ${
+                          plan.isActive
+                            ? 'text-[#2FBF71]'
+                            : 'text-[#60827A] dark:text-[#B9CFC9]/65'
+                        }`}
+                      >
+                        {plan.isActive ? 'সক্রিয়' : 'নিষ্ক্রিয়'}
+                      </span>
+                    </div>
+
+                    <h3 className="mt-2.5 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                      {plan.name}
+                    </h3>
+
+                    <div className="mt-3 flex items-baseline justify-between gap-2">
+                      <p className="text-2xl font-extrabold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+                        {formatBnBdt(plan.priceBdt)}
+                      </p>
+                      <p className="text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426] tabular-nums">
+                        {formatBnPerMinuteRate(rate)}
+                      </p>
+                    </div>
+
+                    <div className="mt-3 pt-3 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 space-y-1 text-xs text-[#355952] dark:text-[#B9CFC9] tabular-nums">
+                      <p>
+                        মূল মিনিট:{' '}
+                        <strong className="text-[#06231E] dark:text-[#FAF6F0]">
+                          {formatBnNumber(plan.minutes)}
+                        </strong>
+                        {plan.bonusMinutes > 0 && (
+                          <span className="text-[#0E6B5C] dark:text-[#E9A426] font-semibold">
+                            {' '}
+                            + {formatBnNumber(plan.bonusMinutes)} বোনাস ={' '}
+                            {formatBnNumber(totalMins)} মিনিট
+                          </span>
+                        )}
+                      </p>
+                      <p>মেয়াদ: {formatBnValidityLabel(plan.validityDays)}</p>
+                    </div>
+                  </div>
+
+                  <div className="mt-5 pt-3 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => startEditPlan(plan)}
+                      className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/10 dark:hover:bg-[#FAF6F0]/8 transition-colors cursor-pointer"
+                    >
+                      <Pencil className="h-3.5 w-3.5" strokeWidth={1.9} />
+                      <span>এডিট</span>
+                    </button>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={loadingPlans || Boolean(plansLoadError) || togglingId === plan.id}
+                        onClick={() => void handleToggleActive(plan)}
+                        className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] hover:bg-[#0E6B5C]/10 dark:hover:bg-[#FAF6F0]/8 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {togglingId === plan.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
+                        ) : plan.isActive ? (
+                          <EyeOff className="h-3.5 w-3.5" strokeWidth={1.8} />
+                        ) : (
+                          <Eye className="h-3.5 w-3.5" strokeWidth={1.8} />
+                        )}
+                        <span>{plan.isActive ? 'বন্ধ করুন' : 'চালু করুন'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={loadingPlans || Boolean(plansLoadError)}
+                        onClick={() => setConfirmDeletePlan(plan)}
+                        aria-label={`${plan.name} মুছুন`}
+                        className="inline-flex items-center justify-center rounded-xl p-2 text-[#4C7169] hover:text-[#E4572E] hover:bg-[#E4572E]/10 dark:text-[#B9CFC9] transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Slide-over Create / Edit Plan Drawer with Live Card Preview */}
+      {drawerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-[#06231E]/65 backdrop-blur-sm"
+          onClick={() => !savingPlan && setDrawerOpen(false)}
+        >
+          <form
+            onSubmit={handleSavePlan}
+            onClick={(e) => e.stopPropagation()}
+            className="h-full w-full max-w-xl bg-[#FAF6F0] dark:bg-[#0A2E27] border-l border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 shadow-2xl flex flex-col"
+          >
+            <div className="px-6 py-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex items-center justify-between gap-2">
+              <div>
+                <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  {draft.editingPlanId ? 'প্যাকেজ এডিট করুন' : 'নতুন প্যাকেজ'}
+                </h2>
+                <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                  {draft.editingPlanId
+                    ? 'পুরনো অর্ডারে এর প্রভাব পড়বে না'
+                    : 'সংরক্ষণ করলেই বিলিং ও ল্যান্ডিংয়ে দেখাবে'}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="ড্রয়ার বন্ধ করুন"
+                onClick={() => !savingPlan && setDrawerOpen(false)}
+                className="h-8 w-8 inline-flex items-center justify-center rounded-full border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/16 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
 
-            <form onSubmit={handleSavePlan} className="space-y-4">
-              {/* Plan Type Toggle (Package vs Top-up) */}
+            <div className="flex-1 overflow-y-auto xona-scroll-clean p-6 space-y-5">
+              {/* Plan Type Toggle */}
               <div>
                 <span className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5">
                   প্যাকেজের ধরন
@@ -607,7 +916,7 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
                     className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-bold transition-all cursor-pointer ${
                       draft.type === 'package'
                         ? 'border-[#0E6B5C] bg-[#0E6B5C] text-[#FAF6F0] dark:border-[#E9A426] dark:bg-[#E9A426] dark:text-[#06231E]'
-                        : 'border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9] hover:border-[#0E6B5C]/40'
+                        : 'border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9]'
                     }`}
                   >
                     <Layers className="h-3.5 w-3.5" strokeWidth={2} />
@@ -620,12 +929,13 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
                         ...p,
                         type: 'topup',
                         isPopular: false,
+                        badgeText: '',
                       }))
                     }
                     className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-bold transition-all cursor-pointer ${
                       draft.type === 'topup'
                         ? 'border-[#0E6B5C] bg-[#0E6B5C] text-[#FAF6F0] dark:border-[#E9A426] dark:bg-[#E9A426] dark:text-[#06231E]'
-                        : 'border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9] hover:border-[#0E6B5C]/40'
+                        : 'border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9]'
                     }`}
                   >
                     <Zap className="h-3.5 w-3.5" strokeWidth={2} />
@@ -637,9 +947,14 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
               <div>
                 <label
                   htmlFor="plan-name"
-                  className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                  className="flex items-center justify-between text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
                 >
-                  বাংলা নাম *
+                  <span>বাংলা নাম *</span>
+                  {!draft.name.trim() && (
+                    <span className="rounded bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#9A650B] dark:text-[#F6CB73]">
+                      খালি
+                    </span>
+                  )}
                 </label>
                 <input
                   id="plan-name"
@@ -648,7 +963,7 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
                   value={draft.name}
                   onChange={(e) => setDraft((p) => ({ ...p, name: e.target.value }))}
                   placeholder={draft.type === 'topup' ? 'যেমন: দ্রুত টপ-আপ ৫০' : 'যেমন: গ্রোথ'}
-                  className="xona-input text-sm"
+                  className="xona-input text-sm placeholder:italic"
                 />
               </div>
 
@@ -656,9 +971,14 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
                 <div>
                   <label
                     htmlFor="plan-minutes"
-                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                    className="flex items-center justify-between text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
                   >
-                    মূল মিনিট *
+                    <span>মূল মিনিট *</span>
+                    {!draft.minutes.trim() && (
+                      <span className="rounded bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#9A650B] dark:text-[#F6CB73]">
+                        খালি
+                      </span>
+                    )}
                   </label>
                   <input
                     id="plan-minutes"
@@ -667,8 +987,8 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
                     max={10000000}
                     value={draft.minutes}
                     onChange={(e) => setDraft((p) => ({ ...p, minutes: e.target.value }))}
-                    placeholder="500"
-                    className="xona-input font-mono tabular-nums text-sm"
+                    placeholder="যেমন: ৫০০"
+                    className="xona-input xona-digits tabular-nums text-sm placeholder:italic"
                   />
                 </div>
 
@@ -686,8 +1006,8 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
                     max={10000000}
                     value={draft.bonusMinutes}
                     onChange={(e) => setDraft((p) => ({ ...p, bonusMinutes: e.target.value }))}
-                    placeholder="0"
-                    className="xona-input font-mono tabular-nums text-sm"
+                    placeholder="যেমন: ৫০"
+                    className="xona-input xona-digits tabular-nums text-sm placeholder:italic"
                   />
                 </div>
               </div>
@@ -696,9 +1016,14 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
                 <div>
                   <label
                     htmlFor="plan-price"
-                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
+                    className="flex items-center justify-between text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
                   >
-                    মূল্য (৳) *
+                    <span>মূল্য (৳) *</span>
+                    {!draft.priceBdt.trim() && (
+                      <span className="rounded bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#9A650B] dark:text-[#F6CB73]">
+                        খালি
+                      </span>
+                    )}
                   </label>
                   <input
                     id="plan-price"
@@ -707,8 +1032,8 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
                     max={100000000}
                     value={draft.priceBdt}
                     onChange={(e) => setDraft((p) => ({ ...p, priceBdt: e.target.value }))}
-                    placeholder="1749"
-                    className="xona-input font-mono tabular-nums text-sm"
+                    placeholder="যেমন: ১,৭৪৯"
+                    className="xona-input xona-digits tabular-nums text-sm placeholder:italic"
                   />
                 </div>
 
@@ -717,7 +1042,7 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
                     htmlFor="plan-validity"
                     className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
                   >
-                    মেয়াদ (দিন · ০ = সীমাহীন)
+                    মেয়াদ (দিন · ০ = মেয়াদ নেই)
                   </label>
                   <input
                     id="plan-validity"
@@ -726,94 +1051,93 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
                     max={3650}
                     value={draft.validityDays}
                     onChange={(e) => setDraft((p) => ({ ...p, validityDays: e.target.value }))}
-                    placeholder="0"
-                    className="xona-input font-mono tabular-nums text-sm"
+                    placeholder="যেমন: ০"
+                    className="xona-input xona-digits tabular-nums text-sm placeholder:italic"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label
-                    htmlFor="plan-sort"
-                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
-                  >
-                    ক্রম (Sort Order)
-                  </label>
-                  <input
-                    id="plan-sort"
-                    type="number"
-                    min={0}
-                    max={100000}
-                    value={draft.sortOrder}
-                    onChange={(e) => setDraft((p) => ({ ...p, sortOrder: e.target.value }))}
-                    className="xona-input font-mono tabular-nums text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="plan-badge"
-                    className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
-                  >
-                    ব্যাজ টেক্সট (ঐচ্ছিক)
-                  </label>
-                  <input
-                    id="plan-badge"
-                    type="text"
-                    maxLength={60}
-                    value={draft.badgeText}
-                    onChange={(e) => setDraft((p) => ({ ...p, badgeText: e.target.value }))}
-                    placeholder="সবচেয়ে জনপ্রিয়"
-                    className="xona-input text-sm"
-                  />
-                </div>
-              </div>
-
-              {/* Popular Badge Toggle + Active Toggle */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <label className="flex items-center justify-between gap-2.5 rounded-2xl border border-[#E9A426]/28 bg-[#E9A426]/[0.06] px-3.5 py-3 cursor-pointer">
+              {/* Merged Popular + Badge Single Control */}
+              <div className="rounded-2xl border border-[#E9A426]/28 bg-[#E9A426]/[0.06] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0] flex items-center gap-1">
+                    <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0] flex items-center gap-1.5">
                       <Sparkles className="h-3.5 w-3.5 text-[#E9A426] shrink-0" strokeWidth={2} />
-                      <span>জনপ্রিয় ব্যাজ</span>
+                      <span>জনপ্রিয় হাইলাইট ও ব্যাজ</span>
                     </p>
-                    <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] truncate">
-                      কার্ড হাইলাইট করবে
+                    <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                      চালু করলে কার্ডটি সোনালি রঙে হাইলাইট হবে ও ব্যাজ দেখাবে
                     </p>
                   </div>
-                  <input
-                    type="checkbox"
-                    checked={draft.isPopular}
-                    onChange={(e) => {
-                      const nextPop = e.target.checked;
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={draft.isPopular}
+                    onClick={() =>
                       setDraft((p) => ({
                         ...p,
-                        isPopular: nextPop,
-                        badgeText:
-                          nextPop && !p.badgeText.trim() ? 'সবচেয়ে জনপ্রিয়' : !nextPop && p.badgeText === 'সবচেয়ে জনপ্রিয়' ? '' : p.badgeText,
-                      }));
-                    }}
-                    className="h-4 w-4 accent-[#E9A426] cursor-pointer shrink-0"
-                  />
-                </label>
+                        isPopular: !p.isPopular,
+                        badgeText: !p.isPopular ? p.badgeText.trim() || 'সবচেয়ে জনপ্রিয়' : '',
+                      }))
+                    }
+                    className={`relative inline-flex h-6 w-11 shrink-0 rounded-full transition-colors cursor-pointer ${
+                      draft.isPopular ? 'bg-[#E9A426]' : 'bg-[#0E6B5C]/25 dark:bg-[#FAF6F0]/20'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform mt-0.5 ${
+                        draft.isPopular ? 'translate-x-5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </button>
+                </div>
 
-                <label className="flex items-center justify-between gap-2.5 rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/60 px-3.5 py-3 cursor-pointer">
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                      প্যাকেজ সক্রিয়
-                    </p>
-                    <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] truncate">
-                      বিলিং ও ল্যান্ডিংয়ে দেখাবে
-                    </p>
+                {draft.isPopular && (
+                  <div>
+                    <label
+                      htmlFor="plan-badge"
+                      className="block text-[11px] font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1"
+                    >
+                      ব্যাজ টেক্সট
+                    </label>
+                    <input
+                      id="plan-badge"
+                      type="text"
+                      maxLength={60}
+                      value={draft.badgeText}
+                      onChange={(e) => setDraft((p) => ({ ...p, badgeText: e.target.value }))}
+                      placeholder="যেমন: সবচেয়ে জনপ্রিয়"
+                      className="xona-input text-xs placeholder:italic"
+                    />
                   </div>
-                  <input
-                    type="checkbox"
-                    checked={draft.isActive}
-                    onChange={(e) => setDraft((p) => ({ ...p, isActive: e.target.checked }))}
-                    className="h-4 w-4 accent-[#0E6B5C] dark:accent-[#E9A426] cursor-pointer shrink-0"
+                )}
+              </div>
+
+              {/* Active Toggle */}
+              <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/60 px-4 py-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    প্যাকেজ সক্রিয়
+                  </p>
+                  <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                    চালু থাকলে বিলিং ও ল্যান্ডিংয়ে দেখাবে
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={draft.isActive}
+                  onClick={() => setDraft((p) => ({ ...p, isActive: !p.isActive }))}
+                  className={`relative inline-flex h-6 w-11 shrink-0 rounded-full transition-colors cursor-pointer ${
+                    draft.isActive ? 'bg-[#0E6B5C] dark:bg-[#2FBF71]' : 'bg-[#0E6B5C]/25 dark:bg-[#FAF6F0]/20'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform mt-0.5 ${
+                      draft.isActive ? 'translate-x-5' : 'translate-x-0.5'
+                    }`}
                   />
-                </label>
+                </button>
               </div>
 
               {/* Live Computed Rate Strip */}
@@ -821,273 +1145,84 @@ export function AdminPlansView({ onNavigateToPaymentSettings }: AdminPlansViewPr
                 <span className="text-[#4C7169] dark:text-[#B9CFC9]">
                   মোট ক্রেডিট:{' '}
                   <strong className="text-[#06231E] dark:text-[#FAF6F0]">
-                    {formatBnNumber(previewTotalMinutes)} মিনিট
+                    {previewTotalMinutes > 0 ? `${formatBnNumber(previewTotalMinutes)} মিনিট` : '—'}
                   </strong>
                 </span>
                 <span className="text-[#0E6B5C] dark:text-[#E9A426] font-bold">
-                  প্রতি মিনিট: {formatBnPerMinuteRate(previewPerMinRate)}
+                  প্রতি মিনিট:{' '}
+                  {previewTotalMinutes > 0 && parsedPrice > 0
+                    ? formatBnPerMinuteRate(previewPerMinRate)
+                    : '—'}
                 </span>
               </div>
 
               {planError && (
                 <div
                   role="alert"
-                  className="rounded-xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-3.5 py-2.5 text-xs sm:text-sm text-[#8F2407] dark:text-[#FCA58B]"
+                  className="rounded-xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-3.5 py-2.5 text-xs text-[#8F2407] dark:text-[#FCA58B]"
                 >
                   {planError}
                 </div>
               )}
-              {planSuccess && (
-                <div className="rounded-xl border border-[#2FBF71]/35 bg-[#2FBF71]/10 px-3.5 py-2.5 inline-flex items-center gap-2 text-xs sm:text-sm font-semibold text-[#177442] dark:text-[#7CE8AB] w-full">
-                  <Check className="h-4 w-4 shrink-0" strokeWidth={2.2} />
-                  <span>{planSuccess}</span>
+
+              {/* Live Preview Card */}
+              <div className="space-y-2 pt-2 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
+                <div className="flex items-center justify-between px-1">
+                  <p className="text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426]">
+                    লাইভ প্রিভিউ
+                  </p>
+                  <span className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                    {draft.isActive ? 'সক্রিয়' : 'খসড়া (লুকানো)'}
+                  </span>
                 </div>
-              )}
-
-              <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                <button
-                  type="submit"
-                  disabled={savingPlan || loadingPlans || Boolean(plansLoadError) || syncingCanonical}
-                  className="xona-btn-primary px-6 py-2.5 text-sm cursor-pointer disabled:opacity-55"
-                >
-                  {savingPlan ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
-                      <span>সংরক্ষণ হচ্ছে...</span>
-                    </>
-                  ) : draft.editingPlanId ? (
-                    <>
-                      <Save className="h-4 w-4" strokeWidth={2} />
-                      <span>আপডেট সংরক্ষণ করুন</span>
-                    </>
-                  ) : (
-                    <>
-                      <Plus className="h-4 w-4" strokeWidth={2} />
-                      <span>প্যাকেজ যোগ করুন</span>
-                    </>
-                  )}
-                </button>
-
-                {draft.editingPlanId && (
-                  <button
-                    type="button"
-                    onClick={resetForm}
-                    className="xona-btn-secondary px-4 py-2.5 text-sm cursor-pointer"
-                  >
-                    বাতিল
-                  </button>
-                )}
+                <div className={draft.isActive ? '' : 'opacity-60'}>
+                  <PlanPricingCard
+                    plan={previewPlan}
+                    mode="preview"
+                    variant={draft.type}
+                  />
+                </div>
               </div>
-            </form>
-          </div>
-
-          {/* Live Preview Card while typing */}
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between px-1">
-              <p className="text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426]">
-                লাইভ কার্ড প্রিভিউ (মার্চেন্ট ও ল্যান্ডিংয়ে যেমন দেখাবে)
-              </p>
-              <span className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
-                {draft.isActive ? 'সক্রিয়' : 'খসড়া (লুকানো)'}
-              </span>
-            </div>
-            <div className={draft.isActive ? '' : 'opacity-60'}>
-              <PlanPricingCard
-                plan={previewPlan}
-                mode="preview"
-                variant={draft.type}
-              />
-            </div>
-          </div>
-        </section>
-
-        {/* Right: Active & Draft Plans Gallery */}
-        <section className="xl:col-span-7 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <h2 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                বর্তমান মিনিট প্যাকেজসমূহ
-              </h2>
-              <span className="text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9] xona-digits tabular-nums">
-                {loadingPlans
-                  ? '(লোড হচ্ছে...)'
-                  : `(${formatBnNumber(visibleCatalogPlans.length)}/${formatBnNumber(plans.length)})`}
-              </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  { id: 'all', label: 'সব' },
-                  { id: 'package', label: 'মূল প্যাকেজ' },
-                  { id: 'topup', label: 'টপ-আপ' },
-                  { id: 'active', label: 'সক্রিয়' },
-                ] as const
-              ).map((flt) => (
-                <button
-                  key={flt.id}
-                  type="button"
-                  onClick={() => setCatalogFilter(flt.id)}
-                  className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors cursor-pointer ${
-                    catalogFilter === flt.id
-                      ? 'bg-[#0E6B5C] text-[#FAF6F0]'
-                      : 'border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 text-[#2C4E47] dark:text-[#B9CFC9] hover:border-[#E9A426]'
-                  }`}
-                >
-                  {flt.label}
-                </button>
-              ))}
+            <div className="px-6 py-4 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={savingPlan}
+                onClick={() => {
+                  resetForm();
+                  setDrawerOpen(false);
+                }}
+                className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="submit"
+                disabled={savingPlan || loadingPlans || Boolean(plansLoadError) || syncingCanonical}
+                className="xona-btn-primary px-6 py-2 text-xs sm:text-sm cursor-pointer disabled:opacity-55"
+              >
+                {savingPlan ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                    <span>সংরক্ষণ হচ্ছে...</span>
+                  </>
+                ) : draft.editingPlanId ? (
+                  <>
+                    <Save className="h-4 w-4" strokeWidth={2} />
+                    <span>আপডেট সংরক্ষণ করুন</span>
+                  </>
+                ) : (
+                  <>
+                    <Plus className="h-4 w-4" strokeWidth={2} />
+                    <span>প্যাকেজ যোগ করুন</span>
+                  </>
+                )}
+              </button>
             </div>
-          </div>
-
-          {loadingPlans ? (
-            <div className="xona-glass p-10 flex items-center justify-center gap-2.5 text-sm text-[#4C7169] dark:text-[#B9CFC9]">
-              <Loader2 className="h-5 w-5 animate-spin text-[#0E6B5C] dark:text-[#E9A426]" />
-              <span>মিনিট প্যাকেজ তালিকা লোড হচ্ছে...</span>
-            </div>
-          ) : visibleCatalogPlans.length === 0 ? (
-            <div className="xona-glass p-8 sm:p-10 text-center space-y-3">
-              <Layers
-                className="mx-auto h-9 w-9 text-[#0E6B5C]/45 dark:text-[#E9A426]/65"
-                strokeWidth={1.6}
-              />
-              <h3 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                {plansLoadError
-                  ? 'প্যাকেজ তালিকা পড়া যায়নি'
-                  : catalogFilter !== 'all' && plans.length > 0
-                    ? 'এই ফিল্টারে কোনো প্যাকেজ নেই'
-                    : 'এখনো কোনো মিনিট প্যাকেজ তৈরি হয়নি'}
-              </h3>
-              <p className="text-sm text-[#4C7169] dark:text-[#B9CFC9] max-w-md mx-auto leading-relaxed">
-                {plansLoadError
-                  ? 'ওপরের ত্রুটি বার্তা দেখে Firestore Rules আপডেট করে পেজ রিলোড করুন।'
-                  : catalogFilter !== 'all' && plans.length > 0
-                    ? 'অন্য ফিল্টার বা "সব" নির্বাচন করে পুরো তালিকা দেখুন।'
-                    : 'বাম পাশের এডিটর থেকে নতুন প্যাকেজ যোগ করুন অথবা ওপরের বাটনে ক্লিক করে স্টার্টার, গ্রোথ ও বিজনেস প্যাকেজ একসাথে তৈরি করুন।'}
-              </p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {visibleCatalogPlans.map((plan) => {
-                const totalMins = computeTotalPlanMinutes(plan.minutes, plan.bonusMinutes);
-                const rate = computePlanPerMinuteRate(plan.minutes, plan.bonusMinutes, plan.priceBdt);
-                const isEditingThis = draft.editingPlanId === plan.id;
-                const badge = getPlanBadgeLabel(plan);
-                const planType = normalizePlanType(plan.type);
-
-                return (
-                  <article
-                    key={plan.id}
-                    className={`p-5 sm:p-6 flex flex-col justify-between transition-all ${
-                      plan.isActive ? 'xona-glass' : 'xona-glass opacity-65'
-                    } ${isEditingThis ? 'ring-2 ring-[#E9A426]' : ''}`}
-                  >
-                    <div>
-                      <div className="flex items-start justify-between gap-2 text-xs">
-                        <div className="min-w-0 flex flex-wrap items-center gap-1.5 text-[#4C7169] dark:text-[#B9CFC9]">
-                          <span className="font-semibold tabular-nums">
-                            #{formatBnNumber(plan.sortOrder)}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-semibold text-[#0E6B5C] dark:text-[#6EE7C8]">
-                            {planType === 'topup' ? 'টপ-আপ' : 'প্যাকেজ'}
-                          </span>
-                          {badge && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="font-bold text-[#B87B0E] dark:text-[#E9A426] truncate">
-                                {badge}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                        <span
-                          className={`font-semibold shrink-0 ${
-                            plan.isActive
-                              ? 'text-[#2FBF71]'
-                              : 'text-[#60827A] dark:text-[#B9CFC9]/65'
-                          }`}
-                        >
-                          {plan.isActive ? 'সক্রিয়' : 'নিষ্ক্রিয়'}
-                        </span>
-                      </div>
-
-                      <h3 className="mt-2.5 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                        {plan.name}
-                      </h3>
-
-                      <div className="mt-3 flex items-baseline justify-between gap-2">
-                        <p className="text-2xl font-extrabold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
-                          {formatBnBdt(plan.priceBdt)}
-                        </p>
-                        <p className="text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426] tabular-nums">
-                          {formatBnPerMinuteRate(rate)}
-                        </p>
-                      </div>
-
-                      <div className="mt-3 pt-3 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 space-y-1 text-xs text-[#355952] dark:text-[#B9CFC9] tabular-nums">
-                        <p>
-                          মূল মিনিট:{' '}
-                          <strong className="text-[#06231E] dark:text-[#FAF6F0]">
-                            {formatBnNumber(plan.minutes)}
-                          </strong>
-                          {plan.bonusMinutes > 0 && (
-                            <span className="text-[#0E6B5C] dark:text-[#E9A426] font-semibold">
-                              {' '}
-                              + {formatBnNumber(plan.bonusMinutes)} বোনাস ={' '}
-                              {formatBnNumber(totalMins)} মিনিট
-                            </span>
-                          )}
-                        </p>
-                        <p>মেয়াদ: {formatBnValidityLabel(plan.validityDays)}</p>
-                      </div>
-                    </div>
-
-                    <div className="mt-5 pt-3 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => startEditPlan(plan)}
-                        className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/10 dark:hover:bg-[#FAF6F0]/8 transition-colors cursor-pointer"
-                      >
-                        <Pencil className="h-3.5 w-3.5" strokeWidth={1.9} />
-                        <span>এডিট</span>
-                      </button>
-
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={loadingPlans || Boolean(plansLoadError) || togglingId === plan.id}
-                          onClick={() => void handleToggleActive(plan)}
-                          className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] hover:bg-[#0E6B5C]/10 dark:hover:bg-[#FAF6F0]/8 transition-colors cursor-pointer disabled:opacity-50"
-                        >
-                          {togglingId === plan.id ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
-                          ) : plan.isActive ? (
-                            <EyeOff className="h-3.5 w-3.5" strokeWidth={1.8} />
-                          ) : (
-                            <Eye className="h-3.5 w-3.5" strokeWidth={1.8} />
-                          )}
-                          <span>{plan.isActive ? 'বন্ধ করুন' : 'চালু করুন'}</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={loadingPlans || Boolean(plansLoadError)}
-                          onClick={() => setConfirmDeletePlan(plan)}
-                          aria-label={`${plan.name} মুছুন`}
-                          className="inline-flex items-center justify-center rounded-xl p-2 text-[#4C7169] hover:text-[#E4572E] hover:bg-[#E4572E]/10 dark:text-[#B9CFC9] transition-colors cursor-pointer disabled:opacity-50"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" strokeWidth={1.8} />
-                        </button>
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      </div>
+          </form>
+        </div>
+      )}
 
       {/* Delete Plan Confirmation Sheet */}
       {confirmDeletePlan && (

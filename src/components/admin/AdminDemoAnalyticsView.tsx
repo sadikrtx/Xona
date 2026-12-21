@@ -154,17 +154,25 @@ export function AdminDemoAnalyticsView({ onNavigateTab }: AdminDemoAnalyticsView
   );
 
   const demoStatusMeta = resolveDemoStatusMeta(availability.available);
+  const hasData = sessions.length > 0 || stats.totalCalls > 0;
+  const completedCount = sessions.filter(
+    (s) => s.status === 'completed' || s.status === 'capped' || s.endedByCap,
+  ).length;
+  const funnelMax = Math.max(1, stats.totalCalls, stats.uniqueVisitors);
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426]">
-            পাবলিক ডেমো: {demoStatusMeta.labelBn} ({availability.statusLabelBn}) · আলাদা Xona Demo টেন্যান্ট
+            পাবলিক ডেমো: {demoStatusMeta.labelBn} · {availability.statusLabelBn}
           </p>
           <h1 className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            পাবলিক লাইভ ডেমো অ্যানালিটিক্স
+            ডেমো বিশ্লেষণ
           </h1>
+          <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+            ল্যান্ডিং পেজের ভিজিটর কল, মিনিট বাজেট ব্যবহার ও সাইনআপ রূপান্তর।
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -175,210 +183,272 @@ export function AdminDemoAnalyticsView({ onNavigateTab }: AdminDemoAnalyticsView
               className="xona-btn-primary px-4 py-2 text-xs cursor-pointer"
             >
               <Rocket className="h-3.5 w-3.5" />
-              <span>ডেমো কন্ট্রোল (Launch)</span>
+              <span>লঞ্চ কন্ট্রোল</span>
             </button>
           )}
-          <button
-            type="button"
-            disabled={sessions.length === 0}
-            onClick={handleExportCsv}
-            className="xona-btn-secondary px-4 py-2 text-xs disabled:opacity-50 cursor-pointer"
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span>CSV রপ্তানি</span>
-          </button>
+          {hasData && (
+            <button
+              type="button"
+              disabled={sessions.length === 0}
+              onClick={handleExportCsv}
+              className="xona-btn-secondary px-4 py-2 text-xs disabled:opacity-50 cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>CSV এক্সপোর্ট</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="xona-glass p-4">
-          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] inline-flex items-center gap-1.5">
-            <PhoneCall className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
-            <span>মোট ডেমো কল</span>
-          </p>
-          <p className="mt-1 font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
-            {formatBnNumber(stats.totalCalls)}টি
-          </p>
-          <p className="mt-0.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-            আজ: {formatBnNumber(stats.todayCalls)}টি · সীমায় শেষ: {formatBnNumber(stats.cappedCount)}টি
-          </p>
+      {loading ? (
+        <div className="xona-glass py-16 flex items-center justify-center gap-2 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+          <Loader2 className="h-4 w-4 animate-spin text-[#0E6B5C] dark:text-[#E9A426]" />
+          <span>ডেমো বিশ্লেষণ লোড হচ্ছে...</span>
         </div>
-
-        <div className="xona-glass p-4">
-          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] inline-flex items-center gap-1.5">
-            <Clock className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
-            <span>ব্যবহৃত ডেমো মিনিট</span>
-          </p>
-          <p className="mt-1 font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
-            {formatBnNumber(Number(availability.budgetUsedMinutes.toFixed(1)))} মিনিট
-          </p>
-          <p className="mt-0.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-            গড় কল: {formatCallDuration(stats.avgDurationSec)} · বাকি: {formatBnNumber(Number(availability.budgetRemainingMinutes.toFixed(1)))} মিনিট
-          </p>
-        </div>
-
-        <div className="xona-glass p-4">
-          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] inline-flex items-center gap-1.5">
-            <Users className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
-            <span>ইউনিক ভিজিটর</span>
-          </p>
-          <p className="mt-1 font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
-            {formatBnNumber(stats.uniqueVisitors)}জন
-          </p>
-          <p className="mt-0.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-            দৈনিক সীমা: {formatBnNumber(launchSettings.demoMaxCallsPerVisitorPerDay)} কল/ভিজিটর
-          </p>
-        </div>
-
-        <div className="xona-glass p-4">
-          <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] inline-flex items-center gap-1.5">
-            <TrendingUp
-              className={`h-3.5 w-3.5 ${
-                stats.uniqueVisitors > 0 ? 'text-[#2FBF71]' : 'text-[#4C7169] dark:text-[#B9CFC9]'
-              }`}
-            />
-            <span>সাইনআপ কনভার্সন</span>
-          </p>
-          <p
-            className={`mt-1 font-serif-bn text-2xl font-bold xona-digits ${
-              stats.uniqueVisitors > 0
-                ? 'text-[#2FBF71]'
-                : 'text-[#4C7169] dark:text-[#B9CFC9]'
-            }`}
-          >
-            {stats.uniqueVisitors === 0
-              ? '—'
-              : `${formatBnNumber(stats.conversions)}জন (${formatBnNumber(stats.conversionRate)}%)`}
-          </p>
-          <p className="mt-0.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
-            {stats.uniqueVisitors === 0
-              ? 'ডেমো সেশন শুরু হলে হার গণনা হবে'
-              : 'ডেমো কল শেষে নতুন সাইনআপ'}
-          </p>
-        </div>
-      </div>
-
-      {/* Budget & Daily Cap Gauges */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="xona-glass p-5 space-y-2.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-[#06231E] dark:text-[#FAF6F0]">
-              মোট ডেমো মিনিট বাজেট ব্যবহার
-            </span>
-            <span className="font-bold text-[#0E6B5C] dark:text-[#E9A426] xona-digits">
-              {formatBnNumber(budgetPct)}% ({formatBnNumber(Number(availability.budgetUsedMinutes.toFixed(1)))} / {formatBnNumber(availability.budgetTotalMinutes)} মিনিট)
-            </span>
+      ) : !hasData ? (
+        <section className="xona-glass p-8 sm:p-12 text-center space-y-4">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0E6B5C]/12 dark:bg-[#E9A426]/15 text-[#0E6B5C] dark:text-[#E9A426]">
+            <Sparkles className="h-6 w-6" strokeWidth={1.7} />
           </div>
-          <div className="h-2.5 rounded-full bg-[#0E6B5C]/15 dark:bg-[#FAF6F0]/10 overflow-hidden">
-            <div
-              className={`h-full rounded-full ${budgetPct >= 90 ? 'bg-[#E4572E]' : 'bg-[#0E6B5C] dark:bg-[#2FBF71]'}`}
-              style={{ width: `${budgetPct}%` }}
-            />
-          </div>
-        </div>
-
-        <div className="xona-glass p-5 space-y-2.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-[#06231E] dark:text-[#FAF6F0]">
-              আজকের দৈনিক কোটা ব্যবহার
-            </span>
-            <span className="font-bold text-[#E9A426] xona-digits">
-              {formatBnNumber(dailyPct)}% ({formatBnNumber(Number(availability.dailyUsedMinutes.toFixed(1)))} / {formatBnNumber(availability.dailyCapMinutes)} মিনিট)
-            </span>
-          </div>
-          <div className="h-2.5 rounded-full bg-[#0E6B5C]/15 dark:bg-[#FAF6F0]/10 overflow-hidden">
-            <div
-              className={`h-full rounded-full ${dailyPct >= 90 ? 'bg-[#E4572E]' : 'bg-[#E9A426]'}`}
-              style={{ width: `${dailyPct}%` }}
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* Recent Demo Sessions Table */}
-      <section className="xona-glass overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex items-center justify-between">
-          <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            সাম্প্রতিক পাবলিক ডেমো সেশন
-          </h2>
-          <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-            মোট {formatBnNumber(sessions.length)}টি সেশন
-          </span>
-        </div>
-
-        {loading ? (
-          <div className="py-12 flex items-center justify-center gap-2 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            <span>ডেমো অ্যানালিটিক্স লোড হচ্ছে...</span>
-          </div>
-        ) : sessions.length === 0 ? (
-          <div className="py-12 px-6 text-center space-y-2.5">
-            <Sparkles className="h-8 w-8 mx-auto text-[#0E6B5C]/50 dark:text-[#E9A426]/60" />
-            <p className="text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
-              এখনো কোনো পাবলিক ডেমো সেশন রেকর্ড হয়নি
-            </p>
-            <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] max-w-md mx-auto">
+          <div className="space-y-1.5 max-w-md mx-auto">
+            <h2 className="font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              এখনো কোনো পাবলিক ডেমো কল হয়নি
+            </h2>
+            <p className="text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9] leading-relaxed">
               {availability.available
-                ? 'পাবলিক ডেমো বর্তমানে চালু আছে — ল্যান্ডিং পেজ থেকে প্রথম ভিজিটর কল করলে প্রতিটি লাইভ সেশন ও কনভার্সন এখানে দেখাবে।'
-                : `পাবলিক ডেমো বর্তমানে বন্ধ (${availability.statusLabelBn})। লঞ্চ কন্ট্রোল থেকে ডেমো চালু করলে ল্যান্ডিং পেজের কল এখানে রেকর্ড হবে।`}
+                ? 'পাবলিক ডেমো চালু আছে। ল্যান্ডিং পেজ থেকে প্রথম ভিজিটর কল করলে এখানে বাজেট মিটার, কনভার্সন ফানেল ও সেশনের তালিকা দেখাবে।'
+                : `পাবলিক ডেমো বর্তমানে বন্ধ (${availability.statusLabelBn})। লঞ্চ কন্ট্রোল থেকে ডেমো চালু করুন।`}
             </p>
           </div>
-        ) : (
-          <div className="overflow-x-auto xona-scroll-clean">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 text-[#4C7169] dark:text-[#B9CFC9]">
-                  <th className="py-3 px-4 font-semibold">সময়</th>
-                  <th className="py-3 px-4 font-semibold">ভিজিটর</th>
-                  <th className="py-3 px-4 font-semibold">অবস্থা</th>
-                  <th className="py-3 px-4 font-semibold">সময়কাল</th>
-                  <th className="py-3 px-4 font-semibold">সাইনআপ</th>
-                  <th className="py-3 px-4 font-semibold">অরিজিন</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#0E6B5C]/10 dark:divide-[#FAF6F0]/8">
-                {sessions.map((s) => (
-                  <tr key={s.id} className="hover:bg-[#0E6B5C]/5 dark:hover:bg-[#FAF6F0]/4">
-                    <td className="py-3 px-4 whitespace-nowrap text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
-                      {formatBanglaDateTime(s.createdAt)}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-[11px] text-[#06231E] dark:text-[#FAF6F0]">
-                      {s.visitorId.slice(0, 14)}
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      <span
-                        className={`font-semibold ${
-                          s.status === 'capped'
-                            ? 'text-[#E9A426]'
-                            : s.status === 'completed'
-                              ? 'text-[#2FBF71]'
-                              : 'text-[#4C7169] dark:text-[#B9CFC9]'
-                        }`}
-                      >
-                        {STATUS_LABELS[s.status] || s.status}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap xona-digits text-[#06231E] dark:text-[#FAF6F0]">
-                      {formatCallDuration(s.durationSeconds)} ({formatBnNumber(s.minutesUsed)} মিনিট)
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      {s.convertedToSignup ? (
-                        <span className="font-bold text-[#2FBF71]">কনভার্টেড ✓</span>
-                      ) : (
-                        <span className="text-[#4C7169] dark:text-[#B9CFC9]">—</span>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
-                      {s.origin || '—'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            {onNavigateTab && (
+              <button
+                type="button"
+                onClick={() => onNavigateTab('launch')}
+                className="xona-btn-primary px-5 py-2.5 text-xs cursor-pointer"
+              >
+                <Rocket className="h-3.5 w-3.5" />
+                <span>লঞ্চ কন্ট্রোলে ডেমো সেটিংস দেখুন</span>
+              </button>
+            )}
           </div>
-        )}
-      </section>
+          <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits tabular-nums">
+            মোট বাজেট: {formatBnNumber(availability.budgetTotalMinutes)} মিনিট · দৈনিক সীমা:{' '}
+            {formatBnNumber(availability.dailyCapMinutes)} মিনিট · প্রতি ভিজিটর:{' '}
+            {formatBnNumber(launchSettings.demoMaxCallsPerVisitorPerDay)} কল/দিন
+          </p>
+        </section>
+      ) : (
+        <>
+          {/* KPI Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="xona-glass p-4">
+              <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] inline-flex items-center gap-1.5">
+                <PhoneCall className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
+                <span>মোট ডেমো কল</span>
+              </p>
+              <p className="mt-1 font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+                {formatBnNumber(stats.totalCalls)}টি
+              </p>
+              <p className="mt-0.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                আজ: {formatBnNumber(stats.todayCalls)}টি · সীমায় শেষ: {formatBnNumber(stats.cappedCount)}টি
+              </p>
+            </div>
+
+            <div className="xona-glass p-4">
+              <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] inline-flex items-center gap-1.5">
+                <Clock className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
+                <span>ব্যবহৃত ডেমো মিনিট</span>
+              </p>
+              <p className="mt-1 font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+                {formatBnNumber(Number(availability.budgetUsedMinutes.toFixed(1)))} মিনিট
+              </p>
+              <p className="mt-0.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                গড়: {formatCallDuration(stats.avgDurationSec)} · বাকি:{' '}
+                {formatBnNumber(Number(availability.budgetRemainingMinutes.toFixed(1)))} মিনিট
+              </p>
+            </div>
+
+            <div className="xona-glass p-4">
+              <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] inline-flex items-center gap-1.5">
+                <Users className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
+                <span>ইউনিক ভিজিটর</span>
+              </p>
+              <p className="mt-1 font-serif-bn text-2xl font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits">
+                {formatBnNumber(stats.uniqueVisitors)}জন
+              </p>
+              <p className="mt-0.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                দৈনিক সীমা: {formatBnNumber(launchSettings.demoMaxCallsPerVisitorPerDay)} কল/ভিজিটর
+              </p>
+            </div>
+
+            <div className="xona-glass p-4">
+              <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9] inline-flex items-center gap-1.5">
+                <TrendingUp className="h-3.5 w-3.5 text-[#2FBF71]" />
+                <span>সাইনআপ রূপান্তর</span>
+              </p>
+              <p className="mt-1 font-serif-bn text-2xl font-bold text-[#2FBF71] xona-digits">
+                {stats.uniqueVisitors === 0
+                  ? '—'
+                  : `${formatBnNumber(stats.conversions)}জন (${formatBnNumber(stats.conversionRate)}%)`}
+              </p>
+              <p className="mt-0.5 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                ডেমো কল শেষে নতুন সাইনআপ
+              </p>
+            </div>
+          </div>
+
+          {/* Budget Gauges + Conversion Funnel */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div className="xona-glass p-5 space-y-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                  মোট বাজেট ব্যবহার
+                </span>
+                <span className="font-bold text-[#0E6B5C] dark:text-[#E9A426] xona-digits">
+                  {formatBnNumber(budgetPct)}%
+                </span>
+              </div>
+              <div className="h-2 rounded-full bg-[#0E6B5C]/15 dark:bg-[#FAF6F0]/10 overflow-hidden">
+                <div
+                  className={`h-full rounded-full ${budgetPct >= 90 ? 'bg-[#E4572E]' : 'bg-[#0E6B5C] dark:bg-[#2FBF71]'}`}
+                  style={{ width: `${budgetPct}%` }}
+                />
+              </div>
+              <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                {formatBnNumber(Number(availability.budgetUsedMinutes.toFixed(1)))} /{' '}
+                {formatBnNumber(availability.budgetTotalMinutes)} মিনিট
+              </p>
+            </div>
+
+            <div className="xona-glass p-5 space-y-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                  আজকের দৈনিক কোটা
+                </span>
+                <span className="font-bold text-[#E9A426] xona-digits">
+                  {formatBnNumber(dailyPct)}%
+                </span>
+              </div>
+              <div className="h-2 rounded-full bg-[#0E6B5C]/15 dark:bg-[#FAF6F0]/10 overflow-hidden">
+                <div
+                  className={`h-full rounded-full ${dailyPct >= 90 ? 'bg-[#E4572E]' : 'bg-[#E9A426]'}`}
+                  style={{ width: `${dailyPct}%` }}
+                />
+              </div>
+              <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                {formatBnNumber(Number(availability.dailyUsedMinutes.toFixed(1)))} /{' '}
+                {formatBnNumber(availability.dailyCapMinutes)} মিনিট
+              </p>
+            </div>
+
+            <div className="xona-glass p-5 space-y-2.5">
+              <p className="text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                রূপান্তর ফানেল
+              </p>
+              <div className="space-y-1.5 text-[11px] xona-digits">
+                <div className="flex items-center gap-2">
+                  <span className="w-16 text-[#4C7169] dark:text-[#B9CFC9]">মোট কল</span>
+                  <div className="flex-1 h-2 rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-[#0E6B5C] dark:bg-[#E9A426]"
+                      style={{ width: `${Math.round((stats.totalCalls / funnelMax) * 100)}%` }}
+                    />
+                  </div>
+                  <span className="w-8 text-right font-semibold">{formatBnNumber(stats.totalCalls)}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="w-16 text-[#4C7169] dark:text-[#B9CFC9]">সম্পন্ন</span>
+                  <div className="flex-1 h-2 rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-[#1C8572]"
+                      style={{ width: `${Math.round((completedCount / funnelMax) * 100)}%` }}
+                    />
+                  </div>
+                  <span className="w-8 text-right font-semibold">{formatBnNumber(completedCount)}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="w-16 text-[#4C7169] dark:text-[#B9CFC9]">সাইনআপ</span>
+                  <div className="flex-1 h-2 rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-[#2FBF71]"
+                      style={{ width: `${Math.round((stats.conversions / funnelMax) * 100)}%` }}
+                    />
+                  </div>
+                  <span className="w-8 text-right font-semibold text-[#2FBF71]">
+                    {formatBnNumber(stats.conversions)}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Recent Demo Sessions Table */}
+          <section className="xona-glass overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex items-center justify-between">
+              <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                সাম্প্রতিক ডেমো সেশন
+              </h2>
+              <span className="text-xs text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                মোট {formatBnNumber(sessions.length)}টি
+              </span>
+            </div>
+
+            <div className="overflow-x-auto xona-scroll-clean">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 text-[#4C7169] dark:text-[#B9CFC9]">
+                    <th className="py-3 px-4 font-semibold">সময়</th>
+                    <th className="py-3 px-4 font-semibold">ভিজিটর</th>
+                    <th className="py-3 px-4 font-semibold">অবস্থা</th>
+                    <th className="py-3 px-4 font-semibold">সময়কাল</th>
+                    <th className="py-3 px-4 font-semibold">সাইনআপ</th>
+                    <th className="py-3 px-4 font-semibold">অরিজিন</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#0E6B5C]/10 dark:divide-[#FAF6F0]/8">
+                  {sessions.map((s) => (
+                    <tr key={s.id} className="hover:bg-[#0E6B5C]/5 dark:hover:bg-[#FAF6F0]/4">
+                      <td className="py-3 px-4 whitespace-nowrap text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                        {formatBanglaDateTime(s.createdAt)}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-[11px] text-[#06231E] dark:text-[#FAF6F0]">
+                        {s.visitorId.slice(0, 14)}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span
+                          className={`font-semibold ${
+                            s.status === 'capped'
+                              ? 'text-[#E9A426]'
+                              : s.status === 'completed'
+                                ? 'text-[#2FBF71]'
+                                : 'text-[#4C7169] dark:text-[#B9CFC9]'
+                          }`}
+                        >
+                          {STATUS_LABELS[s.status] || s.status}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap xona-digits text-[#06231E] dark:text-[#FAF6F0]">
+                        {formatCallDuration(s.durationSeconds)} ({formatBnNumber(s.minutesUsed)} মিনিট)
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {s.convertedToSignup ? (
+                          <span className="font-bold text-[#2FBF71]">কনভার্টেড ✓</span>
+                        ) : (
+                          <span className="text-[#4C7169] dark:text-[#B9CFC9]">—</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                        {s.origin || '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
+      )}
     </div>
   );
 }

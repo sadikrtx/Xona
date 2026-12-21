@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Building2,
+  Calendar,
+  ChevronDown,
   Clock,
   Download,
   Filter,
@@ -12,6 +14,7 @@ import {
   PhoneCall,
   PhoneIncoming,
   PhoneOff,
+  RotateCcw,
   ShieldAlert,
   UserCheck,
 } from 'lucide-react';
@@ -77,6 +80,9 @@ export function AdminCallsView({
   decliningDemoCall = false,
 }: AdminCallsViewProps) {
   const [selectedTenantId, setSelectedTenantId] = useState<string>('all');
+  const [dateFrom, setDateFrom] = useState<string>('');
+  const [dateTo, setDateTo] = useState<string>('');
+  const [filtersOpen, setFiltersOpen] = useState<boolean>(false);
   const [localSubTab, setLocalSubTab] = useState<CallsSubTab>('all');
   const [workerCalls, setWorkerCalls] = useState<TenantCallRecord[]>([]);
   const [incomingHistory, setIncomingHistory] = useState<IncomingCallRecord[]>([]);
@@ -344,17 +350,43 @@ export function AdminCallsView({
     return () => window.clearInterval(id);
   }, [visibleRingingCalls.length]);
 
-  const abuseMap = useMemo(() => detectCallAbuseFlags(calls, tenantMap), [calls, tenantMap]);
+  const filteredCalls = useMemo(() => {
+    let minMs = 0;
+    let maxMs = 0;
+    if (dateFrom) {
+      const parsed = new Date(`${dateFrom}T00:00:00+06:00`).getTime();
+      if (Number.isFinite(parsed)) minMs = parsed;
+    }
+    if (dateTo) {
+      const parsed = new Date(`${dateTo}T23:59:59+06:00`).getTime();
+      if (Number.isFinite(parsed)) maxMs = parsed;
+    }
+    if (minMs === 0 && maxMs === 0) return calls;
+    return calls.filter((c) => {
+      const ms = getCallTimestampMs(c);
+      if (minMs > 0 && ms < minMs) return false;
+      if (maxMs > 0 && ms > maxMs) return false;
+      return true;
+    });
+  }, [calls, dateFrom, dateTo]);
+
+  const activeFilterCount =
+    (selectedTenantId !== 'all' ? 1 : 0) + (dateFrom ? 1 : 0) + (dateTo ? 1 : 0);
+
+  const abuseMap = useMemo(
+    () => detectCallAbuseFlags(filteredCalls, tenantMap),
+    [filteredCalls, tenantMap],
+  );
   const flaggedCalls = useMemo(
-    () => calls.filter((c) => abuseMap.has(`${c.tenantId}_${c.id}`)),
-    [calls, abuseMap],
+    () => filteredCalls.filter((c) => abuseMap.has(`${c.tenantId}_${c.id}`)),
+    [filteredCalls, abuseMap],
   );
   const unansweredGroups = useMemo(
-    () => aggregateCrossTenantUnanswered(calls, tenantMap),
-    [calls, tenantMap],
+    () => aggregateCrossTenantUnanswered(filteredCalls, tenantMap),
+    [filteredCalls, tenantMap],
   );
 
-  const visibleCalls = activeSubTab === 'abuse' ? flaggedCalls : calls;
+  const visibleCalls = activeSubTab === 'abuse' ? flaggedCalls : filteredCalls;
 
   const selectedCall = useMemo(
     () => visibleCalls.find((c) => `${c.tenantId}_${c.id}` === selectedCallId) ?? null,
@@ -378,25 +410,60 @@ export function AdminCallsView({
 
   return (
     <div className="space-y-5">
-      {/* Header + Tenant Filter + CSV Export */}
+      {/* Header + Collapsible Filters + CSV Export */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
-          <p className="text-sm font-medium text-[#0E6B5C] dark:text-[#E9A426] xona-digits tabular-nums">
-            মোট {formatBnNumber(calls.length)}টি কল · উত্তর-না-পাওয়া{' '}
-            {formatBnNumber(unansweredGroups.length)}টি · ফ্ল্যাগ{' '}
-            {formatBnNumber(flaggedCalls.length)}টি
-          </p>
-          <h1 className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            সকল ব্যবসার কল ও বিশ্লেষণ
+          {filteredCalls.length > 0 && (
+            <p className="text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] xona-digits tabular-nums mb-1">
+              মোট {formatBnNumber(filteredCalls.length)}টি কল · উত্তর-না-পাওয়া{' '}
+              {formatBnNumber(unansweredGroups.length)}টি · ফ্ল্যাগ{' '}
+              {formatBnNumber(flaggedCalls.length)}টি
+            </p>
+          )}
+          <h1 className="font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+            কল ও বিশ্লেষণ
           </h1>
+          <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+            সকল ব্যবসার সম্পন্ন কল, উত্তর-না-পাওয়া প্রশ্ন ও সতর্কতা তালিকা।
+          </p>
         </div>
 
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full lg:w-auto">
-          <div className="flex items-center gap-2 flex-1 sm:flex-initial">
-            <Filter
-              className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426] shrink-0"
-              strokeWidth={1.8}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setFiltersOpen((v) => !v)}
+            className="xona-btn-secondary py-2 px-3.5 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
+          >
+            <Filter className="h-3.5 w-3.5" strokeWidth={1.9} />
+            <span>
+              ফিল্টার{activeFilterCount > 0 ? ` (${formatBnNumber(activeFilterCount)})` : ''}
+            </span>
+            <ChevronDown
+              className={`h-3.5 w-3.5 transition-transform ${filtersOpen ? 'rotate-180' : ''}`}
             />
+          </button>
+
+          {visibleCalls.length > 0 && activeSubTab !== 'unanswered' && (
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={loading}
+              className="xona-btn-secondary py-2 px-3.5 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
+            >
+              <Download className="h-3.5 w-3.5" strokeWidth={1.9} />
+              <span>CSV এক্সপোর্ট</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Collapsible Filter Drawer Panel */}
+      {filtersOpen && (
+        <div className="xona-glass p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+          <div>
+            <label className="block text-[11px] font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
+              ব্যবসা
+            </label>
             <select
               aria-label="ব্যবসা অনুযায়ী ফিল্টার"
               value={selectedTenantId}
@@ -404,7 +471,7 @@ export function AdminCallsView({
                 setSelectedTenantId(e.target.value);
                 setSelectedCallId(null);
               }}
-              className="xona-input py-2.5 text-sm sm:min-w-[220px]"
+              className="xona-input py-2 text-xs"
             >
               <option value="all">সব ব্যবসা ({formatBnNumber(tenants.length)})</option>
               {tenants.map((t) => (
@@ -415,45 +482,49 @@ export function AdminCallsView({
             </select>
           </div>
 
-          {(() => {
-            const csvDisabled =
-              loading || visibleCalls.length === 0 || activeSubTab === 'unanswered';
-            const disabledReason = loading
-              ? 'কল তালিকা লোড হচ্ছে...'
-              : activeSubTab === 'unanswered'
-                ? 'উত্তর-না-পাওয়া ট্যাবে CSV প্রযোজ্য নয়'
-                : visibleCalls.length === 0
-                  ? 'এক্সপোর্ট করার মতো কোনো কল নেই'
-                  : '';
-            return (
-              <div className="flex flex-col items-start sm:items-end gap-1">
-                <button
-                  type="button"
-                  onClick={handleExportCsv}
-                  disabled={csvDisabled}
-                  aria-disabled={csvDisabled}
-                  title={
-                    disabledReason || 'বর্তমান তালিকা CSV ফাইল হিসেবে ডাউনলোড করুন'
-                  }
-                  className={`inline-flex items-center gap-2 rounded-xl py-2.5 px-4 text-xs sm:text-sm font-medium whitespace-nowrap transition-colors ${
-                    csvDisabled
-                      ? 'border border-dashed border-[#0F2421]/18 dark:border-[#FAF6F0]/18 bg-[#0F2421]/[0.04] dark:bg-[#FAF6F0]/[0.04] text-[#0F2421]/45 dark:text-[#FAF6F0]/45 cursor-not-allowed select-none'
-                      : 'xona-btn-secondary cursor-pointer'
-                  }`}
-                >
-                  <Download className="h-4 w-4" strokeWidth={1.9} />
-                  <span>CSV এক্সপোর্ট</span>
-                </button>
-                {csvDisabled && disabledReason && (
-                  <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
-                    {disabledReason}
-                  </p>
-                )}
-              </div>
-            );
-          })()}
+          <div>
+            <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
+              <Calendar className="h-3 w-3" />
+              <span>তারিখ থেকে</span>
+            </label>
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              className="xona-input py-2 text-xs"
+            />
+          </div>
+
+          <div>
+            <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
+              <Calendar className="h-3 w-3" />
+              <span>তারিখ পর্যন্ত</span>
+            </label>
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              className="xona-input py-2 text-xs"
+            />
+          </div>
+
+          <div className="flex items-center justify-end">
+            <button
+              type="button"
+              disabled={activeFilterCount === 0}
+              onClick={() => {
+                setSelectedTenantId('all');
+                setDateFrom('');
+                setDateTo('');
+              }}
+              className="xona-btn-secondary w-full sm:w-auto py-2 px-3.5 text-xs font-semibold cursor-pointer disabled:opacity-45 inline-flex items-center justify-center gap-1.5"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>ফিল্টার মুছুন</span>
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* LIVE RINGING HANDOFFS SECTION (All tenants read-only monitor; Landing Demo answerable) */}
       {visibleRingingCalls.length > 0 && (
@@ -689,11 +760,25 @@ export function AdminCallsView({
           </h2>
           <p className="mt-1.5 text-sm text-[#4C7169] dark:text-[#B9CFC9] max-w-md mx-auto">
             {activeSubTab === 'abuse'
-              ? 'দীর্ঘ কল, বারবার কল, সংক্ষিপ্ত ড্রপ বার্স্ট বা ব্লকড নাম্বার শনাক্ত হলে এখানে স্বয়ংক্রিয়ভাবে তালিকাভুক্ত হবে।'
-              : selectedTenantId === 'all'
-                ? 'যেকোনো টেন্যান্টে প্রথম AI কল সম্পন্ন হলে এখানে সাথে সাথে দেখা যাবে।'
-                : 'নির্বাচিত ব্যবসার জন্য এখনো কোনো সম্পন্ন কল পাওয়া যায়নি।'}
+              ? 'দীর্ঘ কল, বারবার কল, সংক্ষিপ্ত ড্রপ বার্স্ট বা ব্লকড নম্বর শনাক্ত হলে এখানে স্বয়ংক্রিয়ভাবে তালিকাভুক্ত হবে।'
+              : activeFilterCount > 0
+                ? 'নির্বাচিত ফিল্টারে কোনো কল পাওয়া যায়নি। তারিখ বা ব্যবসা ফিল্টার পরিবর্তন করে দেখুন।'
+                : 'যেকোনো ব্যবসায় প্রথম AI কল সম্পন্ন হলে এখানে সাথে সাথে দেখা যাবে।'}
           </p>
+          {activeFilterCount > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedTenantId('all');
+                setDateFrom('');
+                setDateTo('');
+              }}
+              className="mt-4 xona-btn-secondary px-4 py-2 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>সব ফিল্টার মুছুন</span>
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

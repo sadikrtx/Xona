@@ -1242,11 +1242,18 @@ export async function createWorkerBillingOrderSession(
 
   const amountPaisa = Math.round(Number(options.amountPaisa) || 0);
   const minutes = Math.round(Number(options.minutes) || 0);
-  if (!tenantId.trim() || !orderId.trim() || amountPaisa <= 0 || minutes <= 0) {
+  const cleanTenantId = tenantId.trim();
+  const cleanOrderId = orderId.trim();
+  if (!cleanTenantId || !cleanOrderId || amountPaisa <= 0 || minutes <= 0) {
+    const missingParts: string[] = [];
+    if (!cleanTenantId) missingParts.push('tenantId');
+    if (!cleanOrderId) missingParts.push('orderId');
+    if (amountPaisa <= 0) missingParts.push('amountPaisa');
+    if (minutes <= 0) missingParts.push('minutes');
     return {
       ok: false,
       notConfigured: false,
-      message: 'অর্ডারের পরিমাণ বা মিনিটের তথ্য অসম্পূর্ণ। অনুগ্রহ করে আবার চেষ্টা করুন।',
+      message: `অর্ডার তথ্য অসম্পূর্ণ (${missingParts.join(', ')})। অনুগ্রহ করে আবার চেষ্টা করুন।`,
     };
   }
 
@@ -1262,8 +1269,8 @@ export async function createWorkerBillingOrderSession(
       returnUrl?: string;
       cancelUrl?: string;
     } = {
-      tenantId: tenantId.trim(),
-      orderId: orderId.trim(),
+      tenantId: cleanTenantId,
+      orderId: cleanOrderId,
       amountPaisa,
       minutes,
     };
@@ -1298,13 +1305,15 @@ export async function createWorkerBillingOrderSession(
     const serverMsg =
       (typeof body?.error === 'string' && body.error.trim()) ||
       (typeof body?.message === 'string' && body.message.trim()) ||
-      '';
+      (!body && rawText.trim() ? rawText.trim().slice(0, 220) : '');
 
     if (res.status === 404 || res.status === 501) {
       return {
         ok: false,
         notConfigured: true,
-        message: serverMsg || 'Worker-এ বিলিং এন্ডপয়েন্ট এখনও ডিপ্লয় বা কনফিগার করা হয়নি।',
+        message:
+          serverMsg ||
+          `Worker এন্ডপয়েন্ট পাওয়া যায়নি (HTTP ${res.status} · ${endpointUrl})`,
       };
     }
 
@@ -1327,6 +1336,7 @@ export async function createWorkerBillingOrderSession(
       (typeof body?.paymentUrl === 'string' && body.paymentUrl.trim()) ||
       (typeof body?.checkoutUrl === 'string' && body.checkoutUrl.trim()) ||
       (typeof body?.redirectUrl === 'string' && body.redirectUrl.trim()) ||
+      (typeof body?.url === 'string' && body.url.trim()) ||
       '';
     const walletNumber = typeof body?.walletNumber === 'string' ? body.walletNumber.trim() : '';
     const method = typeof body?.method === 'string' ? body.method.trim() : 'মোবাইল ব্যাংকিং';
@@ -1349,14 +1359,15 @@ export async function createWorkerBillingOrderSession(
       expiresAt,
     };
   } catch (err) {
-    console.error('[PayVerify billing/order] fetch failed', err);
+    console.error('[PayVerify billing/order] fetch failed', endpointUrl, err);
     const isAbort = err instanceof Error && err.name === 'AbortError';
+    const errText = err instanceof Error && err.message.trim() ? err.message.trim() : '';
     return {
       ok: false,
       notConfigured: false,
       message: isAbort
-        ? 'পেমেন্ট সার্ভারের সাড়া পেতে বেশি সময় লাগছে। আবার চেষ্টা করুন।'
-        : 'Xona Worker-এর সাথে সংযোগ করা যায়নি। ইন্টারনেট বা Worker অবস্থা যাচাই করুন।',
+        ? `পেমেন্ট সার্ভারের সাড়া পেতে সময় বেশি লাগছে (${endpointUrl})`
+        : `Worker সংযোগ ত্রুটি (${endpointUrl})${errText ? `: ${errText}` : ''}`,
     };
   } finally {
     window.clearTimeout(timer);
@@ -1481,7 +1492,7 @@ export async function testWorkerPayVerifyConnection(params: {
     return {
       ok: false,
       timeLabel,
-      message: 'Worker URL ভুল বা কনফিগার করা নেই — কানেকশন সেকশন থেকে Brain Worker URL সেট করুন',
+      message: 'Brain Worker URL কনফিগার করা নেই — কানেকশন সেকশন থেকে Worker URL সেট করুন',
     };
   }
 
@@ -1543,9 +1554,9 @@ export async function testWorkerPayVerifyConnection(params: {
     const serverMsg =
       (typeof body?.error === 'string' && body.error.trim()) ||
       (typeof body?.message === 'string' && body.message.trim()) ||
-      '';
+      (!body && rawText.trim() ? rawText.trim().slice(0, 220) : '');
 
-    const detailParts: string[] = [];
+    const detailParts: string[] = [endpointUrl];
     if (configuredEntries.length > 0) {
       detailParts.push(
         configuredEntries
@@ -1601,14 +1612,16 @@ export async function testWorkerPayVerifyConnection(params: {
       detail: detailParts.join(' | ') || `HTTP ${res.status}`,
     };
   } catch (err) {
-    console.error('[PayVerify connection-test] fetch failed', err);
+    console.error('[PayVerify connection-test] fetch failed', endpointUrl, err);
     const isAbort = err instanceof Error && err.name === 'AbortError';
+    const errText = err instanceof Error && err.message.trim() ? err.message.trim() : '';
     return {
       ok: false,
       timeLabel,
       message: isAbort
-        ? 'Worker-এর সাড়া পেতে বেশি সময় লাগছে (টাইমআউট)'
-        : 'Worker URL ভুল বা নেটওয়ার্ক সংযোগ ব্যর্থ হয়েছে',
+        ? `Worker-এর সাড়া পেতে সময় বেশি লাগছে (${endpointUrl})`
+        : `সংযোগ ব্যর্থ (${endpointUrl})${errText ? ` — ${errText}` : ''}`,
+      detail: endpointUrl,
     };
   } finally {
     window.clearTimeout(timer);

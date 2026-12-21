@@ -60,7 +60,7 @@ const PATH_OPTIONS: {
 const PROVIDER_QUESTIONS_COPY_TEXT = `আসসালামু আলাইকুম, আমাদের ব্যবসার জন্য একটি 096 IPTSP নাম্বার নিতে চাই এবং ওয়েব-ভিত্তিক SIP/WebRTC সফটফোনে ব্যবহার করতে চাই। অনুগ্রহ করে নিচের কারিগরি তথ্যগুলো জানাবেন:
 
 1. 096 নাম্বারটি পেতে আমাদের NID / ট্রেড লাইসেন্স / ফর্ম কীভাবে জমা দেবো এবং কত দিন লাগবে?
-2. ব্রাউজার থেকে সংযোগের জন্য Secure WebSocket (WSS URL, যেমন: wss://sip.example.com:8089/ws) সুবিধা কি চালু আছে?
+2. ব্রাউজার থেকে সংযোগের জন্য Secure WebSocket (WSS URL, যেমন: wss://sip.yourshop.com.bd:8089/ws) সুবিধা কি চালু আছে?
 3. SIP Domain / Host, SIP Username, Auth Password এবং Outbound Proxy তথ্য কি দেবেন?
 4. একসাথে কয়টি ইনকামিং ও আউটগোয়িং চ্যানেল (Concurrent Calls) চালু থাকবে?`;
 
@@ -144,7 +144,7 @@ export function SelfServiceSetupWizard({
   const goLiveItems = [
     {
       id: 'knowledge',
-      label: 'ব্যবসার তথ্য ও উত্তর (জ্ঞান) যোগ করা হয়েছে',
+      label: 'ব্যবসার তথ্য ও উত্তর (জ্ঞানভাণ্ডার) যোগ করা হয়েছে',
       done: knowledgeLive,
     },
     {
@@ -398,8 +398,8 @@ export function SelfServiceSetupWizard({
                   type="text"
                   value={forwardTarget096}
                   onChange={(e) => setForwardTarget096(e.target.value)}
-                  placeholder="096XXXXXXXX"
-                  className="xona-input font-mono text-sm max-w-xs"
+                  placeholder="যেমন: 096XXXXXXXX"
+                  className="xona-input font-mono text-sm max-w-xs placeholder:italic"
                 />
               </div>
 

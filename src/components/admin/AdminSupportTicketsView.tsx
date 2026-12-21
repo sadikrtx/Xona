@@ -10,6 +10,7 @@ import {
   Plus,
   Search,
   Send,
+  X,
 } from 'lucide-react';
 import {
   collection,
@@ -67,16 +68,17 @@ export function AdminSupportTicketsView({ tenants }: AdminSupportTicketsViewProp
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  // Create form
+  // Create drawer (no pre-selected business or priority)
   const [showCreate, setShowCreate] = useState(false);
   const [tenantId, setTenantId] = useState('');
   const [requesterName, setRequesterName] = useState('');
   const [requesterEmail, setRequesterEmail] = useState('');
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
-  const [category, setCategory] = useState<SupportTicketRecord['category']>('technical');
-  const [priority, setPriority] = useState<SupportTicketPriority>('normal');
+  const [category, setCategory] = useState<SupportTicketRecord['category'] | ''>('');
+  const [priority, setPriority] = useState<SupportTicketPriority | ''>('');
   const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
 
   // Edit detail notes
   const [noteDraft, setNoteDraft] = useState('');
@@ -138,9 +140,33 @@ export function AdminSupportTicketsView({ tenants }: AdminSupportTicketsViewProp
     }
   };
 
+  const resetCreateForm = () => {
+    setTenantId('');
+    setRequesterName('');
+    setRequesterEmail('');
+    setSubject('');
+    setMessage('');
+    setCategory('');
+    setPriority('');
+    setCreateError(null);
+  };
+
   const handleCreateTicket = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!adminUser?.email || subject.trim().length < 2 || message.trim().length < 2) return;
+    if (!adminUser?.email) return;
+    if (!category || !priority) {
+      setCreateError('অনুগ্রহ করে বিভাগ এবং অগ্রাধিকার নির্বাচন করুন।');
+      return;
+    }
+    if (requesterName.trim().length < 2 || requesterEmail.trim().length < 4) {
+      setCreateError('অনুরোধকারীর নাম ও সঠিক ইমেইল দিন।');
+      return;
+    }
+    if (subject.trim().length < 2 || message.trim().length < 2) {
+      setCreateError('বিষয় ও বিস্তারিত বার্তা লিখুন।');
+      return;
+    }
+    setCreateError(null);
     setCreating(true);
     setFeedback(null);
     try {
@@ -152,8 +178,8 @@ export function AdminSupportTicketsView({ tenants }: AdminSupportTicketsViewProp
         ticketCode,
         tenantId: matchedTenant?.tenantId || null,
         tenantName: matchedTenant?.businessName || null,
-        requesterName: requesterName.trim() || matchedTenant?.ownerName || 'কাস্টমার',
-        requesterEmail: requesterEmail.trim() || matchedTenant?.ownerEmail || adminUser.email,
+        requesterName: requesterName.trim(),
+        requesterEmail: requesterEmail.trim(),
         subject: subject.trim().slice(0, 200),
         message: message.trim().slice(0, 2500),
         category,
@@ -180,14 +206,10 @@ export function AdminSupportTicketsView({ tenants }: AdminSupportTicketsViewProp
 
       setSelectedId(ref.id);
       setShowCreate(false);
-      setSubject('');
-      setMessage('');
-      setTenantId('');
-      setRequesterName('');
-      setRequesterEmail('');
+      resetCreateForm();
       setFeedback(`সাপোর্ট টিকিট ${ticketCode} তৈরি হয়েছে।`);
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'টিকিট তৈরি করা যায়নি।');
+      setCreateError(err instanceof Error ? err.message : 'টিকিট তৈরি করা যায়নি।');
     } finally {
       setCreating(false);
     }
@@ -235,17 +257,23 @@ export function AdminSupportTicketsView({ tenants }: AdminSupportTicketsViewProp
             খোলা: {formatBnNumber(openCount)}টি · চলমান: {formatBnNumber(inProgressCount)}টি · মোট: {formatBnNumber(tickets.length)}টি
           </p>
           <h1 className="mt-1 font-serif-bn text-2xl sm:text-3xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            সাপোর্ট টিকিট ইনবক্স
+            সাপোর্ট টিকিট
           </h1>
+          <p className="mt-1 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+            ব্যবসার সমস্যা, চ্যাট এস্কেলেশন ও মিসড সাপোর্ট কলের একীভূত টিকিট ইনবক্স।
+          </p>
         </div>
 
         <button
           type="button"
-          onClick={() => setShowCreate((v) => !v)}
+          onClick={() => {
+            resetCreateForm();
+            setShowCreate(true);
+          }}
           className="xona-btn-primary px-4 py-2.5 text-xs cursor-pointer"
         >
           <Plus className="h-3.5 w-3.5" />
-          <span>{showCreate ? 'ফর্ম বন্ধ করুন' : 'নতুন টিকিট লগ করুন'}</span>
+          <span>নতুন টিকিট</span>
         </button>
       </div>
 
@@ -255,135 +283,203 @@ export function AdminSupportTicketsView({ tenants }: AdminSupportTicketsViewProp
         </div>
       )}
 
+      {/* Slide-over Create Ticket Drawer */}
       {showCreate && (
-        <form onSubmit={handleCreateTicket} className="xona-glass p-5 space-y-4">
-          <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-            নতুন সাপোর্ট টিকিট তৈরি করুন
-          </h2>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-            <div>
-              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
-                সংশ্লিষ্ট টেন্যান্ট (ঐচ্ছিক)
-              </label>
-              <select
-                value={tenantId}
-                onChange={(e) => handleSelectTenant(e.target.value)}
-                className="xona-input text-xs"
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-[#06231E]/60 backdrop-blur-sm"
+          onClick={() => setShowCreate(false)}
+        >
+          <form
+            onSubmit={handleCreateTicket}
+            onClick={(e) => e.stopPropagation()}
+            className="h-full w-full max-w-lg bg-[#FAF6F0] dark:bg-[#0A2E27] border-l border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 shadow-2xl flex flex-col"
+          >
+            <div className="px-6 py-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex items-center justify-between gap-2">
+              <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                নতুন সাপোর্ট টিকিট
+              </h2>
+              <button
+                type="button"
+                aria-label="ড্রয়ার বন্ধ করুন"
+                onClick={() => setShowCreate(false)}
+                className="h-8 w-8 inline-flex items-center justify-center rounded-full border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/16 cursor-pointer"
               >
-                <option value="">সাধারণ / টেন্যান্টবিহীন</option>
-                {tenants.map((t) => (
-                  <option key={t.tenantId} value={t.tenantId}>
-                    {t.businessName} ({t.ownerEmail})
-                  </option>
-                ))}
-              </select>
+                <X className="h-4 w-4" />
+              </button>
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
-                অনুরোধকারীর নাম
-              </label>
-              <input
-                type="text"
-                required
-                value={requesterName}
-                onChange={(e) => setRequesterName(e.target.value)}
-                placeholder="মার্চেন্ট বা কাস্টমারের নাম"
-                className="xona-input text-xs"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
-                ইমেইল
-              </label>
-              <input
-                type="email"
-                required
-                value={requesterEmail}
-                onChange={(e) => setRequesterEmail(e.target.value)}
-                placeholder="merchant@example.com"
-                className="xona-input text-xs"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
-                বিভাগ
-              </label>
-              <select
-                value={category}
-                onChange={(e) => setCategory(e.target.value as SupportTicketRecord['category'])}
-                className="xona-input text-xs"
-              >
-                {Object.entries(CATEGORY_LABELS).map(([k, v]) => (
-                  <option key={k} value={k}>
-                    {v}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
-                অগ্রাধিকার
-              </label>
-              <select
-                value={priority}
-                onChange={(e) => setPriority(e.target.value as SupportTicketPriority)}
-                className="xona-input text-xs"
-              >
-                <option value="low">কম</option>
-                <option value="normal">সাধারণ</option>
-                <option value="high">উচ্চ</option>
-                <option value="urgent">জরুরি</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
-                বিষয়
-              </label>
-              <input
-                type="text"
-                required
-                maxLength={200}
-                value={subject}
-                onChange={(e) => setSubject(e.target.value)}
-                placeholder="সমস্যার সংক্ষিপ্ত শিরোনাম"
-                className="xona-input text-xs"
-              />
-            </div>
-          </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
-              বিস্তারিত বার্তা
-            </label>
-            <textarea
-              rows={3}
-              required
-              maxLength={2500}
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              placeholder="কাস্টমারের অনুরোধ বা সমস্যার পূর্ণ বিবরণ লিখুন..."
-              className="xona-input text-xs"
-            />
-          </div>
+            <div className="flex-1 overflow-y-auto xona-scroll-clean p-6 space-y-4">
+              {createError && (
+                <div className="rounded-xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-3.5 py-2.5 text-xs font-semibold text-[#B53714] dark:text-[#FFB09A]">
+                  {createError}
+                </div>
+              )}
 
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setShowCreate(false)}
-              className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
-            >
-              বাতিল
-            </button>
-            <button
-              type="submit"
-              disabled={creating}
-              className="xona-btn-primary px-5 py-2 text-xs cursor-pointer disabled:opacity-50"
-            >
-              {creating && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              <span>টিকিট সংরক্ষণ করুন</span>
-            </button>
-          </div>
-        </form>
+              <div>
+                <label className="block text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
+                  সংশ্লিষ্ট ব্যবসা (ঐচ্ছিক)
+                </label>
+                <select
+                  value={tenantId}
+                  onChange={(e) => handleSelectTenant(e.target.value)}
+                  className="xona-input text-xs"
+                >
+                  <option value="">নির্বাচন করুন (সাধারণ / ব্যবসা-বহির্ভূত)</option>
+                  {tenants.map((t) => (
+                    <option key={t.tenantId} value={t.tenantId}>
+                      {t.businessName} ({t.ownerEmail})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="flex items-center justify-between text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
+                    <span>অনুরোধকারীর নাম *</span>
+                    {!requesterName.trim() && (
+                      <span className="rounded bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#9A650B] dark:text-[#F6CB73]">
+                        খালি
+                      </span>
+                    )}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={requesterName}
+                    onChange={(e) => setRequesterName(e.target.value)}
+                    placeholder="যেমন: রাশেদ মাহমুদ"
+                    className="xona-input text-xs placeholder:italic"
+                  />
+                </div>
+                <div>
+                  <label className="flex items-center justify-between text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
+                    <span>ইমেইল *</span>
+                    {!requesterEmail.trim() && (
+                      <span className="rounded bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#9A650B] dark:text-[#F6CB73]">
+                        খালি
+                      </span>
+                    )}
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={requesterEmail}
+                    onChange={(e) => setRequesterEmail(e.target.value)}
+                    placeholder="যেমন: merchant@yourshop.com.bd"
+                    className="xona-input text-xs placeholder:italic"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="flex items-center justify-between text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
+                    <span>বিভাগ *</span>
+                    {!category && (
+                      <span className="rounded bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#9A650B] dark:text-[#F6CB73]">
+                        খালি
+                      </span>
+                    )}
+                  </label>
+                  <select
+                    value={category}
+                    onChange={(e) =>
+                      setCategory(e.target.value as SupportTicketRecord['category'] | '')
+                    }
+                    className="xona-input text-xs"
+                  >
+                    <option value="">বিভাগ নির্বাচন করুন</option>
+                    {Object.entries(CATEGORY_LABELS).map(([k, v]) => (
+                      <option key={k} value={k}>
+                        {v}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="flex items-center justify-between text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
+                    <span>অগ্রাধিকার *</span>
+                    {!priority && (
+                      <span className="rounded bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#9A650B] dark:text-[#F6CB73]">
+                        খালি
+                      </span>
+                    )}
+                  </label>
+                  <select
+                    value={priority}
+                    onChange={(e) => setPriority(e.target.value as SupportTicketPriority | '')}
+                    className="xona-input text-xs"
+                  >
+                    <option value="">অগ্রাধিকার নির্বাচন করুন</option>
+                    <option value="low">কম</option>
+                    <option value="normal">সাধারণ</option>
+                    <option value="high">উচ্চ</option>
+                    <option value="urgent">জরুরি</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="flex items-center justify-between text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
+                  <span>বিষয় *</span>
+                  {!subject.trim() && (
+                    <span className="rounded bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#9A650B] dark:text-[#F6CB73]">
+                      খালি
+                    </span>
+                  )}
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={200}
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value)}
+                  placeholder="যেমন: উইজেট কল সংযোগে সমস্যা"
+                  className="xona-input text-xs placeholder:italic"
+                />
+              </div>
+
+              <div>
+                <label className="flex items-center justify-between text-xs font-semibold text-[#355952] dark:text-[#B9CFC9] mb-1">
+                  <span>বিস্তারিত বার্তা *</span>
+                  {!message.trim() && (
+                    <span className="rounded bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#9A650B] dark:text-[#F6CB73]">
+                      খালি
+                    </span>
+                  )}
+                </label>
+                <textarea
+                  rows={5}
+                  required
+                  maxLength={2500}
+                  value={message}
+                  onChange={(e) => setMessage(e.target.value)}
+                  placeholder="যেমন: গ্রাহকের ওয়েবসাইটে কল বাটন চাপার পর অডিও চালু হচ্ছে না..."
+                  className="xona-input text-xs placeholder:italic"
+                />
+              </div>
+            </div>
+
+            <div className="px-6 py-4 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowCreate(false)}
+                className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="submit"
+                disabled={creating || !category || !priority}
+                className="xona-btn-primary px-5 py-2 text-xs cursor-pointer disabled:opacity-50"
+              >
+                {creating && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>টিকিট তৈরি করুন</span>
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {/* Split Master-Detail Ticket Desk */}
@@ -396,8 +492,8 @@ export function AdminSupportTicketsView({ tenants }: AdminSupportTicketsViewProp
               type="search"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="TK-xxxxxx, বিষয় বা ইমেইল খুঁজুন..."
-              className="xona-input pl-9 py-2 text-xs"
+              placeholder="যেমন: TK-১২৩৪৫৬, বিষয় বা ইমেইল..."
+              className="xona-input pl-9 py-2 text-xs placeholder:italic"
             />
           </div>
 

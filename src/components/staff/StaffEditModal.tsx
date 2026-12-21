@@ -124,7 +124,7 @@ export function StaffEditModal({
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-[#274640] dark:text-[#B9CFC9] mb-1.5">
-                  নাম
+                  নাম *
                 </label>
                 <input
                   type="text"
@@ -132,13 +132,14 @@ export function StaffEditModal({
                   maxLength={100}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  className="xona-input text-sm"
+                  placeholder="যেমন: রাহাত আহমেদ"
+                  className="xona-input text-sm placeholder:italic"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-[#274640] dark:text-[#B9CFC9] mb-1.5">
-                  এক্সটেনশন নাম্বার (১০০ - ৯৯৯৯)
+                  এক্সটেনশন নম্বর (১০০ - ৯৯৯৯) *
                 </label>
                 <div className="relative">
                   <Hash
@@ -152,20 +153,15 @@ export function StaffEditModal({
                     maxLength={4}
                     value={extensionText}
                     onChange={(e) => setExtensionText(e.target.value.replace(/[^\d]/g, ''))}
-                    className="xona-input pl-10 text-sm font-semibold tabular-nums"
+                    placeholder="যেমন: 101"
+                    className="xona-input pl-10 text-sm font-semibold tabular-nums xona-digits placeholder:italic"
                   />
                 </div>
               </div>
 
               {staff.role === 'staff' && (
-                <label className="flex items-start gap-2.5 rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 px-3.5 py-3 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={canExportCrm}
-                    onChange={(e) => setCanExportCrm(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 rounded accent-[#0E6B5C] shrink-0"
-                  />
-                  <div className="space-y-0.5">
+                <div className="flex items-start justify-between gap-3 rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 px-3.5 py-3">
+                  <div className="space-y-0.5 min-w-0">
                     <span className="block text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0]">
                       কাস্টমার CSV এক্সপোর্ট অনুমতি
                     </span>
@@ -173,7 +169,25 @@ export function StaffEditModal({
                       চালু থাকলে এই স্টাফ কাস্টমার ট্যাব থেকে CSV ডাউনলোড করতে পারবেন (সব এক্সপোর্ট অডিট লগে থাকবে)।
                     </span>
                   </div>
-                </label>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={canExportCrm}
+                    aria-label="কাস্টমার CSV এক্সপোর্ট অনুমতি"
+                    onClick={() => setCanExportCrm((prev) => !prev)}
+                    className={`relative mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                      canExportCrm
+                        ? 'bg-[#0E6B5C] dark:bg-[#E9A426]'
+                        : 'bg-[#0E6B5C]/22 dark:bg-[#FAF6F0]/18'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                        canExportCrm ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
               )}
 
               {error && (

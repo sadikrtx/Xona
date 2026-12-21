@@ -37,23 +37,7 @@ export default function App() {
                 <Route path="/widget" element={<WidgetCallPage />} />
 
                 <Route
-                  path="/app"
-                  element={
-                    <ProtectedRoute>
-                      <TenantPanel />
-                    </ProtectedRoute>
-                  }
-                />
-                <Route
-                  path="/app/:tab"
-                  element={
-                    <ProtectedRoute>
-                      <TenantPanel />
-                    </ProtectedRoute>
-                  }
-                />
-                <Route
-                  path="/app/:tab/:subtab"
+                  path="/app/:tab?/:subtab?"
                   element={
                     <ProtectedRoute>
                       <TenantPanel />
@@ -70,23 +54,7 @@ export default function App() {
                 />
 
                 <Route
-                  path="/admin"
-                  element={
-                    <ProtectedRoute requireSuperAdmin>
-                      <AdminPanel />
-                    </ProtectedRoute>
-                  }
-                />
-                <Route
-                  path="/admin/:tab"
-                  element={
-                    <ProtectedRoute requireSuperAdmin>
-                      <AdminPanel />
-                    </ProtectedRoute>
-                  }
-                />
-                <Route
-                  path="/admin/:tab/:subtab"
+                  path="/admin/:tab?/:subtab?"
                   element={
                     <ProtectedRoute requireSuperAdmin>
                       <AdminPanel />

@@ -363,7 +363,7 @@ export function LiveDataCard({ tenant, onSavedToast }: LiveDataCardProps) {
           : 'ব্রাউজার থেকে সরাসরি সংযোগ ব্যর্থ (CORS বা নেটওয়ার্ক ব্লক)';
         detailMessage =
           workerNote ||
-          'আপনার সার্ভারে CORS হেডার অথবা Worker প্রক্সি রুট (/live-data/test) সক্রিয় আছে কি না দেখুন।';
+          'আপনার সার্ভারে CORS হেডার অথবা এক্সটার্নাল প্রক্সি সংযোগ সক্রিয় আছে কি না দেখুন।';
       } finally {
         window.clearTimeout(directTimer);
       }
@@ -390,14 +390,14 @@ export function LiveDataCard({ tenant, onSavedToast }: LiveDataCardProps) {
         if (workerRes.status === 404 || workerRes.status === 405) {
           // Worker live-data proxy route not deployed yet — verify Worker /health honestly and fall back to direct fetch
           via = 'direct';
-          let workerHealthNote = 'Worker সক্রিয়, তবে /live-data/test রুট নেই — সরাসরি যাচাই করা হয়েছে';
+          let workerHealthNote = 'সার্ভার সক্রিয়, তবে লাইভ যাচাই রুট নেই — সরাসরি যাচাই করা হয়েছে';
           try {
             const hRes = await fetch(`${cleanWorkerUrl}/health`, { method: 'GET' });
             workerHealthNote = hRes.ok
-              ? `Worker /health সক্রিয় (HTTP ${toBanglaNumber(hRes.status)}) · এন্ডপয়েন্ট সরাসরি যাচাই করা হয়েছে`
-              : `Worker /health স্ট্যাটাস ${toBanglaNumber(hRes.status)} · সরাসরি যাচাই করা হয়েছে`;
+              ? `সার্ভার সক্রিয় (HTTP ${toBanglaNumber(hRes.status)}) · এন্ডপয়েন্ট সরাসরি যাচাই করা হয়েছে`
+              : `সার্ভার স্ট্যাটাস ${toBanglaNumber(hRes.status)} · সরাসরি যাচাই করা হয়েছে`;
           } catch {
-            workerHealthNote = 'Worker /health সাড়া দেয়নি · সরাসরি যাচাই করা হয়েছে';
+            workerHealthNote = 'সার্ভার সাড়া দেয়নি — সরাসরি যাচাই করা হয়েছে';
           }
           window.clearTimeout(timer);
           await runDirectFetch(workerHealthNote);
@@ -422,26 +422,26 @@ export function LiveDataCard({ tenant, onSavedToast }: LiveDataCardProps) {
 
           if (workerRes.ok && (payload?.ok ?? true)) {
             ok = true;
-            reasonMessage = `Worker যাচাই সফল (HTTP ${toBanglaNumber(statusCode)})`;
+            reasonMessage = `সার্ভার যাচাই সফল (HTTP ${toBanglaNumber(statusCode)})`;
             detailMessage = payload?.summary || payload?.sample || 'এন্ডপয়েন্ট সঠিকভাবে ডেটা পাঠিয়েছে।';
           } else {
             ok = false;
-            reasonMessage = `Worker যাচাই ব্যর্থ (HTTP ${toBanglaNumber(statusCode)})`;
+            reasonMessage = `সার্ভার যাচাই ব্যর্থ (HTTP ${toBanglaNumber(statusCode)})`;
             detailMessage =
               payload?.error ||
               payload?.summary ||
-              'আপনার এন্ডপয়েন্ট Worker থেকে সঠিক উত্তর পাঠায়নি।';
+              'আপনার এন্ডপয়েন্ট সার্ভার থেকে সঠিক উত্তর পাঠায়নি।';
           }
         }
       } catch {
         via = 'direct';
-        await runDirectFetch('Worker প্রক্সি রুট পৌঁছানো যায়নি — সরাসরি যাচাই চেষ্টা করা হয়েছে');
+        await runDirectFetch('নিরাপদ প্রক্সি পৌঁছানো যায়নি — সরাসরি যাচাই চেষ্টা করা হয়েছে');
       } finally {
         window.clearTimeout(timer);
       }
     } else {
       via = 'direct';
-      await runDirectFetch('Worker URL সেট করা নেই — সরাসরি ব্রাউজার থেকে যাচাই করা হয়েছে');
+      await runDirectFetch('নিরাপদ প্রক্সি সেট করা নেই — সরাসরি ব্রাউজার থেকে যাচাই করা হয়েছে');
     }
 
     const summaryToSave = [reasonMessage, detailMessage].filter(Boolean).join(' — ').slice(0, 280);
@@ -586,7 +586,7 @@ export function LiveDataCard({ tenant, onSavedToast }: LiveDataCardProps) {
             </div>
 
             <span className="text-[11px] font-semibold text-[#4C7169] dark:text-[#B9CFC9] shrink-0">
-              {cleanWorkerUrl ? 'Worker প্রক্সি প্রস্তুত' : 'Worker URL অনুপস্থিত'}
+              {cleanWorkerUrl ? 'নিরাপদ প্রক্সি প্রস্তুত' : 'সরাসরি যাচাই মোড'}
             </span>
           </div>
 
@@ -719,8 +719,8 @@ export function LiveDataCard({ tenant, onSavedToast }: LiveDataCardProps) {
                     maxLength={300}
                     value={rotateKeyInput}
                     onChange={(e) => setRotateKeyInput(e.target.value)}
-                    placeholder="নতুন API key পেস্ট বা তৈরি করুন"
-                    className="xona-input font-mono text-xs sm:text-sm pr-16"
+                    placeholder="যেমন: নতুন API key পেস্ট বা তৈরি করুন"
+                    className="xona-input font-mono text-xs sm:text-sm pr-16 placeholder:italic"
                   />
                   <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
                     {rotateKeyInput.trim().length > 0 && (
@@ -823,7 +823,7 @@ export function LiveDataCard({ tenant, onSavedToast }: LiveDataCardProps) {
                     <span className="xona-digits">{testFeedback.message}</span>
                   </span>
                   <span className="text-[11px] font-semibold opacity-85 xona-digits">
-                    {testFeedback.via === 'worker' ? 'মাধ্যম: Worker' : 'মাধ্যম: সরাসরি'}
+                    {testFeedback.via === 'worker' ? 'মাধ্যম: Xona সার্ভার' : 'মাধ্যম: সরাসরি'}
                     {testFeedback.latencyMs
                       ? ` · ${toBanglaNumber(testFeedback.latencyMs)} মি.সে.`
                       : ''}
@@ -888,8 +888,8 @@ export function LiveDataCard({ tenant, onSavedToast }: LiveDataCardProps) {
               maxLength={500}
               value={endpointUrl}
               onChange={(e) => setEndpointUrl(e.target.value)}
-              placeholder="https://api.yourshop.com.bd/xona/live"
-              className="xona-input font-mono text-sm"
+              placeholder="যেমন: https://api.yourshop.com.bd/xona/live"
+              className="xona-input font-mono text-sm placeholder:italic"
             />
           </div>
 
@@ -917,7 +917,7 @@ export function LiveDataCard({ tenant, onSavedToast }: LiveDataCardProps) {
                 value={newApiKey}
                 onChange={(e) => setNewApiKey(e.target.value)}
                 placeholder={savedHasKey ? 'নতুন API key লিখুন (ঐচ্ছিক)' : 'আপনার API key লিখুন'}
-                className="xona-input font-mono text-sm pr-10"
+                className="xona-input font-mono text-sm pr-10 placeholder:italic"
               />
               <button
                 type="button"
@@ -1048,7 +1048,7 @@ export function LiveDataCard({ tenant, onSavedToast }: LiveDataCardProps) {
                   <span className="xona-digits">{testFeedback.message}</span>
                 </span>
                 <span className="text-[11px] font-semibold opacity-85 xona-digits">
-                  {testFeedback.via === 'worker' ? 'মাধ্যম: Worker' : 'মাধ্যম: সরাসরি'}
+                  {testFeedback.via === 'worker' ? 'মাধ্যম: Xona সার্ভার' : 'মাধ্যম: সরাসরি'}
                   {testFeedback.latencyMs
                     ? ` · ${toBanglaNumber(testFeedback.latencyMs)} মি.সে.`
                     : ''}
@@ -1065,11 +1065,11 @@ export function LiveDataCard({ tenant, onSavedToast }: LiveDataCardProps) {
         </form>
       )}
 
-      {/* Honest Worker Status Footer */}
-      <p className="mt-6 pt-4 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 text-xs text-[#4C7169] dark:text-[#B9CFC9] break-all">
+      {/* Connection Status Footer */}
+      <p className="mt-6 pt-4 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 text-xs text-[#4C7169] dark:text-[#B9CFC9]">
         {cleanWorkerUrl
-          ? `Worker সংযুক্ত (${cleanWorkerUrl}) — সক্রিয় থাকলে AI লাইভ কলের সময় এই এন্ডপয়েন্ট থেকে তথ্য নেবে।`
-          : 'সুপার অ্যাডমিন সেটিংসে Worker URL যুক্ত হলে এই এন্ডপয়েন্ট Worker-এর মাধ্যমে লাইভ কলে যুক্ত হবে।'}
+          ? 'নিরাপদ সার্ভার সংযোগ প্রস্তুত — সক্রিয় থাকলে AI লাইভ কলের সময় এই এন্ডপয়েন্ট থেকে তথ্য নেবে।'
+          : 'সরাসরি সংযোগ মোড — লাইভ ডেটা এন্ডপয়েন্টে CORS সক্রিয় রাখুন।'}
       </p>
     </section>
   );

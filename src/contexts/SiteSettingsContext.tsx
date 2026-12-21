@@ -163,10 +163,8 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
           const rawWorker =
             typeof data?.workerUrl === 'string' && data.workerUrl.trim().length > 0
               ? data.workerUrl.trim().replace(/\/+$/, '')
-              : data?.workerUrl === ''
-                ? ''
-                : DEFAULT_WORKER_URL;
-          const configuredWorker = sanitizeWorkerUrlForEnv(rawWorker);
+              : DEFAULT_WORKER_URL;
+          const configuredWorker = sanitizeWorkerUrlForEnv(rawWorker) || DEFAULT_WORKER_URL;
           setWorkerUrl(configuredWorker);
           const hasSiteTrial =
             data?.trialMinutes !== null &&
@@ -612,7 +610,7 @@ export function SiteSettingsProvider({ children }: { children: React.ReactNode }
       console.info(`[LaunchControl] START section=${section} path=settings/launch`);
       try {
         await setDoc(doc(adminDb, 'settings', 'launch'), cleanDoc);
-        if (section === 'demo_hero') {
+        if (section === 'demo_hero' && patch.trialMinutes !== undefined) {
           await setDoc(
             doc(adminDb, 'settings', 'site'),
             { trialMinutes: Math.max(0, Math.min(60, Math.round(merged.trialMinutes))), updatedAt: serverTimestamp() },

@@ -855,8 +855,22 @@ export function TenantBillingTab({
       ? `${origin}/app/billing?orderId=${encodeURIComponent(orderId)}&payment=cancel`
       : undefined;
 
-    const amountPaisa = Math.round(Number(plan.priceBdt || 0) * 100);
-    const totalMinutes = computeTotalPlanMinutes(plan.minutes, plan.bonusMinutes);
+    const catalogPlan = plans.find(
+      (p) => p.planId === plan.planId || p.id === plan.id,
+    );
+    const resolvedPriceBdt =
+      Number(plan.priceBdt) > 0
+        ? Number(plan.priceBdt)
+        : Number(catalogPlan?.priceBdt || 0);
+    const resolvedMinutes = Math.max(
+      0,
+      computeTotalPlanMinutes(plan.minutes, plan.bonusMinutes) ||
+        (catalogPlan
+          ? computeTotalPlanMinutes(catalogPlan.minutes, catalogPlan.bonusMinutes)
+          : 0),
+    );
+    const amountPaisa = Math.round(resolvedPriceBdt * 100);
+    const totalMinutes = resolvedMinutes;
 
     const sessionRes = await createWorkerBillingOrderSession(workerUrl, tenantId, orderId, {
       amountPaisa,
@@ -948,15 +962,32 @@ export function TenantBillingTab({
   };
 
   const handleResumePendingOrder = async (ord: BillingOrderRecord) => {
+    const matchedPlan = plans.find((p) => p.planId === ord.planId || p.id === ord.planId);
+    const snapMinutes = Number(ord.planSnapshot?.minutes) || 0;
+    const snapBonus = Number(ord.planSnapshot?.bonusMinutes) || 0;
+    const snapTotal = Number(ord.planSnapshot?.totalMinutes) || 0;
+    const resolvedMinutes =
+      snapMinutes > 0
+        ? snapMinutes
+        : snapTotal > 0
+          ? Math.max(1, snapTotal - snapBonus)
+          : matchedPlan?.minutes || 0;
+    const resolvedBonus =
+      snapMinutes > 0 ? snapBonus : snapTotal > 0 ? snapBonus : matchedPlan?.bonusMinutes || 0;
+    const resolvedPriceBdt =
+      Number(ord.amountBdt) > 0
+        ? Number(ord.amountBdt)
+        : Number(ord.planSnapshot?.priceBdt || matchedPlan?.priceBdt || 0);
+
     const fallbackPlan: BillingPlanRecord = {
       id: ord.planId,
       planId: ord.planId,
-      name: ord.planSnapshot.name,
-      minutes: ord.planSnapshot.minutes,
-      bonusMinutes: ord.planSnapshot.bonusMinutes,
-      priceBdt: ord.amountBdt,
-      validityDays: ord.planSnapshot.validityDays,
-      type: 'package',
+      name: ord.planSnapshot?.name || matchedPlan?.name || 'প্যাকেজ',
+      minutes: resolvedMinutes,
+      bonusMinutes: resolvedBonus,
+      priceBdt: resolvedPriceBdt,
+      validityDays: ord.planSnapshot?.validityDays ?? matchedPlan?.validityDays ?? 30,
+      type: matchedPlan?.type || 'package',
       isActive: true,
       sortOrder: 0,
     };
@@ -1134,7 +1165,7 @@ export function TenantBillingTab({
                     />
                     <span>
                       মেয়াদ শেষ:{' '}
-                      <strong className="text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+                      <strong className="text-[#06231E] dark:text-[#FAF6F0] tabular-nums xona-digits">
                         {formatBnDateTime(new Date(soonestExpiry.expiresAtMs).toISOString())}
                       </strong>
                     </span>
@@ -1148,7 +1179,7 @@ export function TenantBillingTab({
                       className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426] shrink-0"
                       strokeWidth={1.9}
                     />
-                    <span className="tabular-nums">
+                    <span className="tabular-nums xona-digits">
                       আনুমানিক কল:{' '}
                       <strong className="text-[#06231E] dark:text-[#FAF6F0]">
                         ~{formatBnNumber(usageMetrics.estimatedCallsLeft)}টি
@@ -2043,14 +2074,14 @@ export function TenantBillingTab({
             <div className="rounded-2xl border border-[#0E6B5C]/14 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.05] dark:bg-[#06231E]/65 p-4 space-y-2.5 text-sm">
               <div className="flex items-center justify-between">
                 <span className="text-[#4C7169] dark:text-[#B9CFC9]">মূল মিনিট</span>
-                <span className="font-bold tabular-nums">
+                <span className="font-bold tabular-nums xona-digits">
                   {formatBnNumber(confirmPlan.minutes)} মিনিট
                 </span>
               </div>
               {confirmPlan.bonusMinutes > 0 && (
                 <div className="flex items-center justify-between text-[#0E6B5C] dark:text-[#E9A426]">
                   <span>বোনাস মিনিট</span>
-                  <span className="font-bold tabular-nums">
+                  <span className="font-bold tabular-nums xona-digits">
                     +{formatBnNumber(confirmPlan.bonusMinutes)} মিনিট
                   </span>
                 </div>
@@ -2063,7 +2094,7 @@ export function TenantBillingTab({
               </div>
               <div className="pt-2.5 border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 flex items-center justify-between text-base font-extrabold">
                 <span>মোট প্রদেয়</span>
-                <span className="text-xl text-[#0E6B5C] dark:text-[#E9A426] tabular-nums">
+                <span className="text-xl text-[#0E6B5C] dark:text-[#E9A426] tabular-nums xona-digits">
                   {formatBnBdt(confirmPlan.priceBdt)}
                 </span>
               </div>
@@ -2134,7 +2165,7 @@ export function TenantBillingTab({
                     <span>কপি</span>
                   </button>
                 </div>
-                <h3 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+                <h3 className="mt-1 font-serif-bn text-xl font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums xona-digits">
                   {paymentModal.plan.name} — {formatBnBdt(paymentModal.plan.priceBdt)}
                 </h3>
               </div>
@@ -2162,7 +2193,7 @@ export function TenantBillingTab({
                   <p className="text-sm text-[#355952] dark:text-[#B9CFC9]">
                     {paymentModal.pollMessage || 'আপনার ওয়ালেটে মিনিট যোগ করা হয়েছে।'}
                   </p>
-                  <p className="text-lg font-extrabold text-[#0E6B5C] dark:text-[#E9A426] pt-1 tabular-nums">
+                  <p className="text-lg font-extrabold text-[#0E6B5C] dark:text-[#E9A426] pt-1 tabular-nums xona-digits">
                     নতুন ব্যালান্স: {formatBnNumber(minutesBalance)} মিনিট
                   </p>
                 </div>
@@ -2269,8 +2300,8 @@ export function TenantBillingTab({
                       maxLength={160}
                       value={trxNoteInput}
                       onChange={(e) => setTrxNoteInput(e.target.value)}
-                      placeholder="যেমন: bKash TrxID ABC123XYZ"
-                      className="xona-input font-mono text-xs py-2"
+                      placeholder="যেমন: ABC123XYZ"
+                      className="xona-input font-mono text-xs py-2 placeholder:italic"
                     />
                     <button
                       type="submit"
@@ -2319,7 +2350,7 @@ export function TenantBillingTab({
                       মাধ্যম: {paymentModal.method || 'মোবাইল ব্যাংকিং'}
                     </span>
                     {paymentModal.expiresAtIso && (
-                      <span className="inline-flex items-center gap-1 font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+                      <span className="inline-flex items-center gap-1 font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums xona-digits">
                         <Clock className="h-3.5 w-3.5 text-[#E9A426]" strokeWidth={2} />
                         <span>{toBanglaNumber(countdown.label)}</span>
                       </span>
@@ -2330,7 +2361,7 @@ export function TenantBillingTab({
                     <div className="flex items-center justify-between gap-3 rounded-xl bg-[#FAF6F0] dark:bg-[#06231E] border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 px-3.5 py-2.5">
                       <div className="min-w-0">
                         <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
-                          পেমেন্ট ওয়ালেট নাম্বার
+                          পেমেন্ট ওয়ালেট নম্বর
                         </p>
                         <p className="font-mono text-lg font-extrabold tracking-wide text-[#06231E] dark:text-[#FAF6F0]">
                           {paymentModal.walletNumber}
@@ -2358,7 +2389,7 @@ export function TenantBillingTab({
 
                   <div className="flex items-center justify-between text-xs text-[#355952] dark:text-[#B9CFC9]">
                     <span>ঠিক কত পাঠাবেন</span>
-                    <span className="text-base font-extrabold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+                    <span className="text-base font-extrabold text-[#06231E] dark:text-[#FAF6F0] tabular-nums xona-digits">
                       {formatBnBdt(paymentModal.plan.priceBdt)}
                     </span>
                   </div>
@@ -2414,8 +2445,8 @@ export function TenantBillingTab({
                       maxLength={160}
                       value={trxNoteInput}
                       onChange={(e) => setTrxNoteInput(e.target.value)}
-                      placeholder="TrxID লিখুন..."
-                      className="xona-input font-mono text-xs py-2"
+                      placeholder="যেমন: ABC123XYZ"
+                      className="xona-input font-mono text-xs py-2 placeholder:italic"
                     />
                     <button
                       type="submit"

@@ -452,8 +452,8 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
             statusMeta.state === 'active'
               ? 'bg-[#2FBF71]/15 text-[#177442] dark:text-[#7CE8AB]'
               : statusMeta.state === 'configured'
-                ? 'bg-[#0E6B5C]/12 text-[#0E6B5C] dark:bg-[#0E6B5C]/30 dark:text-[#8CE7D1]'
-                : 'bg-[#E9A426]/15 text-[#8F5F09] dark:text-[#E9A426]'
+                ? 'bg-[#E9A426]/16 text-[#8F5F09] dark:text-[#E9A426]'
+                : 'bg-[#0E6B5C]/10 text-[#4C7169] dark:bg-[#FAF6F0]/10 dark:text-[#B9CFC9]'
           }`}
         >
           {statusMeta.state === 'active' ? (
@@ -461,7 +461,13 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
           ) : (
             <ShieldAlert className="h-3.5 w-3.5" strokeWidth={2} />
           )}
-          <span>PayVerify · {statusMeta.labelBn}</span>
+          <span>
+            {statusMeta.state === 'active'
+              ? 'চালু'
+              : statusMeta.state === 'configured'
+                ? 'বন্ধ'
+                : 'সংযোগ হয়নি'}
+          </span>
         </span>
       </div>
 
@@ -470,11 +476,11 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-7 space-y-4">
-            {/* Explicit Enable Toggle — Always directly accessible */}
-            <label className="flex items-center justify-between gap-3 rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/65 px-4 py-3.5 cursor-pointer">
+            {/* Explicit Enable Toggle — Accessible role="switch" directly enables/disables */}
+            <div className="flex items-center justify-between gap-4 rounded-2xl border border-[#0E6B5C]/16 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/65 px-4 py-3.5">
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
-                  PayVerify পেমেন্ট চালু রাখুন
+                  PayVerify পেমেন্ট {payVerifyEnabled ? 'চালু' : 'বন্ধ'}
                 </p>
                 <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
                   চালু থাকলে মার্চেন্ট বিলিংয়ে স্বয়ংক্রিয় মোবাইল ব্যাংকিং পেমেন্ট সচল হয়
@@ -484,15 +490,27 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
                 {togglingEnabled && (
                   <Loader2 className="h-4 w-4 animate-spin text-[#0E6B5C] dark:text-[#E9A426]" />
                 )}
-                <input
-                  type="checkbox"
-                  checked={payVerifyEnabled}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={payVerifyEnabled}
+                  aria-label="PayVerify পেমেন্ট চালু বা বন্ধ করুন"
                   disabled={togglingEnabled || savingPayment}
-                  onChange={(e) => void handleTogglePayVerifyEnabled(e.target.checked)}
-                  className="h-5 w-5 accent-[#0E6B5C] dark:accent-[#E9A426] cursor-pointer"
-                />
+                  onClick={() => void handleTogglePayVerifyEnabled(!payVerifyEnabled)}
+                  className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
+                    payVerifyEnabled
+                      ? 'border-[#0E6B5C] bg-[#0E6B5C] dark:border-[#2FBF71] dark:bg-[#2FBF71]'
+                      : 'border-[#0E6B5C]/25 bg-[#0E6B5C]/15 dark:border-[#FAF6F0]/20 dark:bg-[#FAF6F0]/12'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                      payVerifyEnabled ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
               </div>
-            </label>
+            </div>
 
             {paymentError && (
               <p className="text-xs sm:text-sm font-medium text-[#E4572E]" role="alert">
@@ -526,29 +544,57 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <div className="rounded-xl bg-white/80 dark:bg-[#0A2E27]/80 border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 p-3">
-                    <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">
-                      PayVerify API Base URL
-                    </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">
+                        PayVerify API Base URL
+                      </p>
+                      {!savedPrivate?.apiBaseUrl && (
+                        <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                          খালি
+                        </span>
+                      )}
+                    </div>
                     <p className="mt-1 font-mono font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
                       {savedPrivate?.apiBaseUrl || 'সেট করা নেই'}
                     </p>
                   </div>
                   <div className="rounded-xl bg-white/80 dark:bg-[#0A2E27]/80 border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 p-3">
-                    <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">PayVerify Web URL</p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">PayVerify Web URL</p>
+                      {!savedPrivate?.webUrl && (
+                        <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                          খালি
+                        </span>
+                      )}
+                    </div>
                     <p className="mt-1 font-mono font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
                       {savedPrivate?.webUrl || 'সেট করা নেই'}
                     </p>
                   </div>
                   <div className="rounded-xl bg-white/80 dark:bg-[#0A2E27]/80 border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 p-3">
-                    <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">Store ID</p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">Store ID</p>
+                      {!savedPrivate?.storeId && (
+                        <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                          খালি
+                        </span>
+                      )}
+                    </div>
                     <p className="mt-1 font-mono font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
                       {savedPrivate?.storeId ? maskSecretValue(savedPrivate.storeId, 4) : 'সেট করা নেই'}
                     </p>
                   </div>
                   <div className="rounded-xl bg-white/80 dark:bg-[#0A2E27]/80 border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 p-3">
-                    <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">
-                      Store Key (সুরক্ষিত)
-                    </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">
+                        Store Key (সুরক্ষিত)
+                      </p>
+                      {!savedPrivate?.storeKey && (
+                        <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                          খালি
+                        </span>
+                      )}
+                    </div>
                     <p className="mt-1 font-mono font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
                       {savedPrivate?.storeKey
                         ? maskSecretValue(savedPrivate.storeKey, 4)
@@ -556,9 +602,16 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
                     </p>
                   </div>
                   <div className="sm:col-span-2 rounded-xl bg-white/80 dark:bg-[#0A2E27]/80 border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 p-3">
-                    <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">
-                      Webhook Secret (সুরক্ষিত)
-                    </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] text-[#4C7169] dark:text-[#9CB7B0]">
+                        Webhook Secret (সুরক্ষিত)
+                      </p>
+                      {!savedPrivate?.webhookSecret && (
+                        <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                          খালি
+                        </span>
+                      )}
+                    </div>
                     <p className="mt-1 font-mono font-semibold text-[#06231E] dark:text-[#FAF6F0] truncate">
                       {savedPrivate?.webhookSecret
                         ? maskSecretValue(savedPrivate.webhookSecret, 4)
@@ -572,12 +625,19 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
               <form onSubmit={handleSavePaymentSettings} className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label
-                      htmlFor="pay-base-url"
-                      className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
-                    >
-                      PayVerify API Base URL
-                    </label>
+                    <div className="flex items-center gap-2 mb-1.5">
+                      <label
+                        htmlFor="pay-base-url"
+                        className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0]"
+                      >
+                        PayVerify API Base URL
+                      </label>
+                      {!payBaseUrl.trim() && (
+                        <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                          খালি
+                        </span>
+                      )}
+                    </div>
                     <input
                       id="pay-base-url"
                       type="url"
@@ -589,20 +649,27 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
                       }}
                       placeholder={
                         IS_TEST
-                          ? 'https://pay-verify-test.example.workers.dev'
-                          : DEFAULT_PAYVERIFY_BASE_URL
+                          ? 'যেমন: https://pay-verify-test.workers.dev'
+                          : `যেমন: ${DEFAULT_PAYVERIFY_BASE_URL}`
                       }
-                      className="xona-input font-mono text-xs"
+                      className="xona-input font-mono text-xs placeholder:italic placeholder:opacity-60"
                     />
                   </div>
 
                   <div>
-                    <label
-                      htmlFor="pay-web-url"
-                      className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
-                    >
-                      PayVerify Web URL
-                    </label>
+                    <div className="flex items-center gap-2 mb-1.5">
+                      <label
+                        htmlFor="pay-web-url"
+                        className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0]"
+                      >
+                        PayVerify Web URL
+                      </label>
+                      {!payWebUrl.trim() && (
+                        <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                          খালি
+                        </span>
+                      )}
+                    </div>
                     <input
                       id="pay-web-url"
                       type="url"
@@ -613,19 +680,28 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
                         setPayWebUrl(e.target.value);
                       }}
                       placeholder={
-                        IS_TEST ? 'https://pay-verify-test.web.app' : DEFAULT_PAYVERIFY_WEB_URL
+                        IS_TEST
+                          ? 'যেমন: https://pay-verify-test.web.app'
+                          : `যেমন: ${DEFAULT_PAYVERIFY_WEB_URL}`
                       }
-                      className="xona-input font-mono text-xs"
+                      className="xona-input font-mono text-xs placeholder:italic placeholder:opacity-60"
                     />
                   </div>
 
                   <div>
-                    <label
-                      htmlFor="pay-store-id"
-                      className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
-                    >
-                      PayVerify Store ID
-                    </label>
+                    <div className="flex items-center gap-2 mb-1.5">
+                      <label
+                        htmlFor="pay-store-id"
+                        className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0]"
+                      >
+                        PayVerify Store ID
+                      </label>
+                      {!storeId.trim() && (
+                        <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                          খালি
+                        </span>
+                      )}
+                    </div>
                     <input
                       id="pay-store-id"
                       type="text"
@@ -635,18 +711,25 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
                         paymentDirtyRef.current = true;
                         setStoreId(e.target.value);
                       }}
-                      placeholder={IS_TEST ? 'store_test_...' : 'store_live_...'}
-                      className="xona-input font-mono text-xs"
+                      placeholder={IS_TEST ? 'যেমন: store_test_...' : 'যেমন: store_live_...'}
+                      className="xona-input font-mono text-xs placeholder:italic placeholder:opacity-60"
                     />
                   </div>
 
                   <div>
-                    <label
-                      htmlFor="pay-store-key"
-                      className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
-                    >
-                      PayVerify Store Key (সুরক্ষিত)
-                    </label>
+                    <div className="flex items-center gap-2 mb-1.5">
+                      <label
+                        htmlFor="pay-store-key"
+                        className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0]"
+                      >
+                        PayVerify Store Key (সুরক্ষিত)
+                      </label>
+                      {!storeKey.trim() && (
+                        <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                          খালি
+                        </span>
+                      )}
+                    </div>
                     <input
                       id="pay-store-key"
                       type="password"
@@ -656,18 +739,25 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
                         paymentDirtyRef.current = true;
                         setStoreKey(e.target.value);
                       }}
-                      placeholder={IS_TEST ? 'pv_test_...' : 'pv_live_...'}
-                      className="xona-input font-mono text-xs"
+                      placeholder={IS_TEST ? 'যেমন: pv_test_...' : 'যেমন: pv_live_...'}
+                      className="xona-input font-mono text-xs placeholder:italic placeholder:opacity-60"
                     />
                   </div>
 
                   <div className="sm:col-span-2">
-                    <label
-                      htmlFor="pay-webhook-secret"
-                      className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1.5"
-                    >
-                      PayVerify Webhook Secret (সুরক্ষিত)
-                    </label>
+                    <div className="flex items-center gap-2 mb-1.5">
+                      <label
+                        htmlFor="pay-webhook-secret"
+                        className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0]"
+                      >
+                        PayVerify Webhook Secret (সুরক্ষিত)
+                      </label>
+                      {!webhookSecret.trim() && (
+                        <span className="rounded-md bg-[#E9A426]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#8F5F09] dark:text-[#E9A426]">
+                          খালি
+                        </span>
+                      )}
+                    </div>
                     <input
                       id="pay-webhook-secret"
                       type="password"
@@ -677,8 +767,8 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
                         paymentDirtyRef.current = true;
                         setWebhookSecret(e.target.value);
                       }}
-                      placeholder="whsec_..."
-                      className="xona-input font-mono text-xs"
+                      placeholder="যেমন: whsec_..."
+                      className="xona-input font-mono text-xs placeholder:italic placeholder:opacity-60"
                     />
                   </div>
                 </div>
@@ -812,14 +902,12 @@ export function PayVerifyConnectionCard({ id = 'settings-payment' }: { id?: stri
             </div>
 
             <div className="pt-2 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/10 text-xs text-[#355952] dark:text-[#B9CFC9] space-y-1.5 leading-relaxed">
-              <p className="font-semibold text-[#06231E] dark:text-[#FAF6F0]">
-                Worker Secrets চেকলিস্ট:
+              <p className="inline-flex items-center gap-1.5 font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                <Lock className="h-3.5 w-3.5 text-[#0E6B5C] dark:text-[#E9A426]" />
+                <span>সুরক্ষিত সংরক্ষণ নীতি</span>
               </p>
-              <p className="font-mono">PAYVERIFY_STORE_KEY</p>
-              <p className="font-mono">PAYVERIFY_WEBHOOK_SECRET</p>
-              <p className="font-mono">PAYVERIFY_BASE_URL · PAYVERIFY_WEB_URL</p>
-              <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]/80">
-                সব পেমেন্ট স্বয়ংক্রিয়ভাবে কেবল সার্ভার-সাইড webhook ভেরিফিকেশনের পরই মিনিট ক্রেডিট করবে।
+              <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]/85">
+                সব কী শুধুমাত্র এই অ্যাডমিন প্যানেল থেকে একবার সংরক্ষণ করা হয় ও লক থাকে। মার্চেন্ট প্যানেল কখনোই PayVerify নাম বা কোনো সিক্রেট কী দেখতে পায় না।
               </p>
             </div>
           </div>

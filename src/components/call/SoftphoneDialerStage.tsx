@@ -137,7 +137,7 @@ export function SoftphoneDialerStage({
   const [customerName, setCustomerName] = useState('');
   const [simOrderId, setSimOrderId] = useState('');
   const [simNote, setSimNote] = useState('');
-  const [callPurpose, setCallPurpose] = useState('অর্ডার কনফার্মেশন');
+  const [callPurpose, setCallPurpose] = useState('');
   const [extraInstruction, setExtraInstruction] = useState('');
   const [consentChecked, setConsentChecked] = useState(false);
   const [recognizedCustomer, setRecognizedCustomer] =
@@ -942,7 +942,7 @@ export function SoftphoneDialerStage({
       return 'AI সার্ভিস এখনো চালু হয়নি, অ্যাডমিনের সাথে যোগাযোগ করুন।';
     }
     if (!tenant?.widgetKey) {
-      return 'AI আউটবাউন্ড কলের জন্য নাম্বার ট্যাব থেকে ওয়েবসাইট উইজেট চালু থাকতে হবে।';
+      return 'AI আউটবাউন্ড কলের জন্য চ্যানেল ট্যাব থেকে ওয়েবসাইট উইজেট চালু থাকতে হবে।';
     }
     return null;
   }, [settingsLoaded, tenant?.minutesBalance, tenant?.widgetKey, workerUrl]);
@@ -1042,7 +1042,7 @@ export function SoftphoneDialerStage({
             </li>
             <li className="rounded-xl bg-[#FAF6F0]/75 dark:bg-[#06231E]/65 px-3 py-2">
               <span className="font-bold text-[#0E6B5C] dark:text-[#E9A426] xona-digits">২. </span>
-              নাম্বার ট্যাবে SIP হোস্ট, WSS URL ও ক্রেডেনশিয়াল সেভ করে কানেকশন টেস্ট করুন।
+              চ্যানেল ট্যাবে SIP হোস্ট, WSS URL ও ক্রেডেনশিয়াল সেভ করে কানেকশন টেস্ট করুন।
             </li>
             <li className="rounded-xl bg-[#FAF6F0]/75 dark:bg-[#06231E]/65 px-3 py-2">
               <span className="font-bold text-[#0E6B5C] dark:text-[#E9A426] xona-digits">৩. </span>
@@ -1183,9 +1183,9 @@ export function SoftphoneDialerStage({
                       setPhoneInput(e.target.value);
                       if (phoneError) setPhoneError(null);
                     }}
-                    placeholder="01XXXXXXXXX"
+                    placeholder="যেমন: 017XXXXXXXX"
                     aria-label="কাস্টমারের মোবাইল নাম্বার"
-                    className="w-full bg-transparent text-center font-mono text-2xl sm:text-3xl font-bold tracking-wider text-[#FAF6F0] placeholder:text-[#7D928C]/70 focus:outline-none tabular-nums"
+                    className="w-full bg-transparent text-center font-mono text-2xl sm:text-3xl font-bold tracking-wider text-[#FAF6F0] placeholder:italic placeholder:text-[#7D928C]/70 focus:outline-none tabular-nums"
                   />
                   <button
                     type="button"
@@ -1312,8 +1312,8 @@ export function SoftphoneDialerStage({
                             type="search"
                             value={contactSearch}
                             onChange={(e) => setContactSearch(e.target.value)}
-                            placeholder="কন্টাক্টের নাম বা নাম্বার খুঁজুন..."
-                            className="w-full rounded-xl border border-[#FAF6F0]/14 bg-[#0A2E27]/75 pl-8 pr-3 py-1.5 text-xs text-[#FAF6F0] placeholder:text-[#7D928C] focus:border-[#E9A426] focus:outline-none"
+                            placeholder="যেমন: কন্টাক্টের নাম বা নম্বর খুঁজুন..."
+                            className="w-full rounded-xl border border-[#FAF6F0]/14 bg-[#0A2E27]/75 pl-8 pr-3 py-1.5 text-xs text-[#FAF6F0] placeholder:italic placeholder:text-[#7D928C] focus:border-[#E9A426] focus:outline-none"
                           />
                         </div>
                         {filteredCrmContacts.length === 0 ? (
@@ -1336,7 +1336,7 @@ export function SoftphoneDialerStage({
                                 <span className="text-xs font-semibold text-[#FAF6F0] truncate">
                                   {c.name}
                                   {c.doNotCall && (
-                                    <span className="ml-1.5 text-[10px] text-[#FFB09A]">(DNC)</span>
+                                    <span className="ml-1.5 text-[10px] text-[#FFB09A]">(কল নিষেধ)</span>
                                   )}
                                 </span>
                                 <span className="font-mono text-[11px] text-[#E9A426] shrink-0">
@@ -1380,18 +1380,18 @@ export function SoftphoneDialerStage({
                           maxLength={80}
                           value={customerName}
                           onChange={(e) => setCustomerName(e.target.value)}
-                          placeholder="কাস্টমারের নাম"
+                          placeholder="যেমন: নুসরাত জাহান"
                           aria-label="কাস্টমারের নাম"
-                          className="w-full rounded-xl border border-[#FAF6F0]/16 bg-[#0A2E27]/80 px-3.5 py-2.5 text-sm text-[#FAF6F0] placeholder:text-[#7D928C] focus:border-[#E9A426] focus:outline-none"
+                          className="w-full rounded-xl border border-[#FAF6F0]/16 bg-[#0A2E27]/80 px-3.5 py-2.5 text-sm text-[#FAF6F0] placeholder:italic placeholder:text-[#7D928C] focus:border-[#E9A426] focus:outline-none"
                         />
                         <input
                           type="text"
                           maxLength={40}
                           value={simOrderId}
                           onChange={(e) => setSimOrderId(e.target.value)}
-                          placeholder="অর্ডার আইডি (যেমন: ORD-1042)"
+                          placeholder="যেমন: ORD-1042"
                           aria-label="অর্ডার আইডি"
-                          className="w-full rounded-xl border border-[#FAF6F0]/16 bg-[#0A2E27]/80 px-3.5 py-2.5 text-sm font-mono text-[#FAF6F0] placeholder:text-[#7D928C] focus:border-[#E9A426] focus:outline-none"
+                          className="w-full rounded-xl border border-[#FAF6F0]/16 bg-[#0A2E27]/80 px-3.5 py-2.5 text-sm font-mono text-[#FAF6F0] placeholder:italic placeholder:text-[#7D928C] focus:border-[#E9A426] focus:outline-none"
                         />
                       </div>
                       <input
@@ -1399,9 +1399,9 @@ export function SoftphoneDialerStage({
                         maxLength={180}
                         value={simNote}
                         onChange={(e) => setSimNote(e.target.value)}
-                        placeholder="সংক্ষিপ্ত নোট (যেমন: ক্যাশ অন ডেলিভারি ১,২৫০ টাকা)"
+                        placeholder="যেমন: ক্যাশ অন ডেলিভারি ১,২৫০ টাকা"
                         aria-label="সংক্ষিপ্ত নোট"
-                        className="w-full rounded-xl border border-[#FAF6F0]/16 bg-[#0A2E27]/80 px-3.5 py-2.5 text-sm text-[#FAF6F0] placeholder:text-[#7D928C] focus:border-[#E9A426] focus:outline-none"
+                        className="w-full rounded-xl border border-[#FAF6F0]/16 bg-[#0A2E27]/80 px-3.5 py-2.5 text-sm text-[#FAF6F0] placeholder:italic placeholder:text-[#7D928C] focus:border-[#E9A426] focus:outline-none"
                       />
                     </div>
                   )}
@@ -1429,7 +1429,7 @@ export function SoftphoneDialerStage({
                           onClick={() => onNavigateTab('numbers')}
                           className="rounded-full bg-[#E9A426] px-3 py-1 font-bold text-[#06231E] cursor-pointer"
                         >
-                          নাম্বার দেখুন
+                          চ্যানেল দেখুন
                         </button>
                       )}
                     </div>
@@ -1450,7 +1450,7 @@ export function SoftphoneDialerStage({
                         value={customerName}
                         onChange={(e) => setCustomerName(e.target.value)}
                         placeholder="যেমন: তানভীর আহমেদ"
-                        className="w-full rounded-xl border border-[#FAF6F0]/18 bg-[#0A2E27]/80 px-3.5 py-2.5 text-sm text-[#FAF6F0] placeholder:text-[#7D928C] focus:border-[#E9A426] focus:outline-none"
+                        className="w-full rounded-xl border border-[#FAF6F0]/18 bg-[#0A2E27]/80 px-3.5 py-2.5 text-sm text-[#FAF6F0] placeholder:italic placeholder:text-[#7D928C] focus:border-[#E9A426] focus:outline-none"
                       />
                     </div>
 
@@ -1467,8 +1467,8 @@ export function SoftphoneDialerStage({
                         maxLength={160}
                         value={callPurpose}
                         onChange={(e) => setCallPurpose(e.target.value)}
-                        placeholder="অর্ডার কনফার্মেশন"
-                        className="w-full rounded-xl border border-[#FAF6F0]/18 bg-[#0A2E27]/80 px-3.5 py-2.5 text-sm text-[#FAF6F0] placeholder:text-[#7D928C] focus:border-[#E9A426] focus:outline-none"
+                        placeholder="যেমন: অর্ডার কনফার্মেশন"
+                        className="w-full rounded-xl border border-[#FAF6F0]/18 bg-[#0A2E27]/80 px-3.5 py-2.5 text-sm text-[#FAF6F0] placeholder:italic placeholder:text-[#7D928C] focus:border-[#E9A426] focus:outline-none"
                       />
                     </div>
                   </div>
@@ -1505,7 +1505,7 @@ export function SoftphoneDialerStage({
                       value={extraInstruction}
                       onChange={(e) => setExtraInstruction(e.target.value)}
                       placeholder="যেমন: আজ বিকেলে কুরিয়ার ডেলিভারি যাবে কিনা নিশ্চিত করে জানাবেন"
-                      className="w-full rounded-xl border border-[#FAF6F0]/18 bg-[#0A2E27]/80 px-3.5 py-2 text-sm text-[#FAF6F0] placeholder:text-[#7D928C] focus:border-[#E9A426] focus:outline-none resize-none"
+                      className="w-full rounded-xl border border-[#FAF6F0]/18 bg-[#0A2E27]/80 px-3.5 py-2 text-sm text-[#FAF6F0] placeholder:italic placeholder:text-[#7D928C] focus:border-[#E9A426] focus:outline-none resize-none"
                     />
                   </div>
 
@@ -1527,51 +1527,74 @@ export function SoftphoneDialerStage({
               )}
 
               {/* Primary Call Button */}
-              <div className="max-w-sm mx-auto pt-1">
-                <button
-                  type="button"
-                  disabled={
-                    startingDial ||
-                    (dialMode === 'sim'
-                      ? !simStatus.canDial ||
-                        (Boolean(recognizedCustomer?.doNotCall) && !dncOverrideConfirmed)
-                      : !sipReadyCheck.ready ||
-                        (dialMode === 'ai' &&
-                          (Boolean(aiUnavailableReason) ||
-                            !consentChecked ||
-                            Boolean(recognizedCustomer?.doNotCall))) ||
-                        (dialMode === 'staff' &&
-                          Boolean(recognizedCustomer?.doNotCall) &&
-                          !dncOverrideConfirmed))
+              {(() => {
+                const callDisabledReason = (() => {
+                  if (dialMode === 'sim') {
+                    if (!simStatus.canDial) return `SIM গেটওয়ে প্রস্তুত নয় (${simStatus.label})।`;
+                    if (recognizedCustomer?.doNotCall && !dncOverrideConfirmed) {
+                      return 'কল নিষেধ তালিকার নম্বরে ডায়াল করতে সতর্কতা টিক দিন।';
+                    }
+                    return null;
                   }
-                  onClick={() => void handleStartCall()}
-                  className="w-full min-h-[54px] inline-flex items-center justify-center gap-2.5 rounded-full bg-[#2FBF71] text-[#06231E] text-base font-extrabold shadow-[0_14px_34px_-8px_rgba(47,191,113,0.6)] hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-                >
-                  {startingDial ? (
-                    <>
-                      <Loader2 className="h-5 w-5 animate-spin" strokeWidth={2.2} />
-                      <span>
-                        {dialMode === 'sim' ? 'ফোনে কমান্ড যাচ্ছে...' : 'সংযোগ হচ্ছে...'}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      {dialMode === 'sim' ? (
-                        <Smartphone className="h-5 w-5" strokeWidth={2.2} />
+                  if (!sipReadyCheck.ready) {
+                    return '০৯৬ চ্যানেল সংযুক্ত নয় — চ্যানেল ট্যাব থেকে সেটআপ করুন।';
+                  }
+                  if (dialMode === 'ai') {
+                    if (aiUnavailableReason) return aiUnavailableReason;
+                    if (recognizedCustomer?.doNotCall) {
+                      return 'কল নিষেধ তালিকার নম্বরে AI কল করা যাবে না।';
+                    }
+                    if (!consentChecked) {
+                      return 'AI কল শুরু করতে উপরের সম্মতি বক্সে টিক দিন।';
+                    }
+                    return null;
+                  }
+                  if (recognizedCustomer?.doNotCall && !dncOverrideConfirmed) {
+                    return 'কল নিষেধ তালিকার নম্বরে ডায়াল করতে সতর্কতা টিক দিন।';
+                  }
+                  return null;
+                })();
+                const isCallDisabled = startingDial || Boolean(callDisabledReason);
+                return (
+                  <div className="max-w-sm mx-auto pt-1 space-y-2">
+                    <button
+                      type="button"
+                      disabled={isCallDisabled}
+                      onClick={() => void handleStartCall()}
+                      className="w-full min-h-[54px] inline-flex items-center justify-center gap-2.5 rounded-full bg-[#2FBF71] text-[#06231E] text-base font-extrabold shadow-[0_14px_34px_-8px_rgba(47,191,113,0.6)] hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer disabled:bg-[#1E3B35] disabled:text-[#7D928C] disabled:shadow-none disabled:cursor-not-allowed disabled:hover:brightness-100"
+                    >
+                      {startingDial ? (
+                        <>
+                          <Loader2 className="h-5 w-5 animate-spin" strokeWidth={2.2} />
+                          <span>
+                            {dialMode === 'sim' ? 'ফোনে কমান্ড যাচ্ছে...' : 'সংযোগ হচ্ছে...'}
+                          </span>
+                        </>
                       ) : (
-                        <PhoneCall className="h-5 w-5" strokeWidth={2.2} />
+                        <>
+                          {dialMode === 'sim' ? (
+                            <Smartphone className="h-5 w-5" strokeWidth={2.2} />
+                          ) : (
+                            <PhoneCall className="h-5 w-5" strokeWidth={2.2} />
+                          )}
+                          <span>
+                            {dialMode === 'sim'
+                              ? 'SIM থেকে কল পাঠান'
+                              : dialMode === 'ai'
+                                ? 'AI টেস্ট কল শুরু করুন'
+                                : 'কল করুন'}
+                          </span>
+                        </>
                       )}
-                      <span>
-                        {dialMode === 'sim'
-                          ? 'SIM থেকে কল পাঠান'
-                          : dialMode === 'ai'
-                            ? 'AI টেস্ট কল শুরু করুন'
-                            : 'কল করুন'}
-                      </span>
-                    </>
-                  )}
-                </button>
-              </div>
+                    </button>
+                    {!startingDial && callDisabledReason && (
+                      <p className="text-center text-[11px] text-[#B9CFC9]/90 leading-snug">
+                        {callDisabledReason}
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
             </>
           )}
 

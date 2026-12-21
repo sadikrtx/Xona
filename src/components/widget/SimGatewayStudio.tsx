@@ -336,9 +336,9 @@ export function SimGatewayStudio({
                   <h2 className="mt-0.5 font-serif-bn text-xl sm:text-2xl font-bold text-[#FAF6F0] truncate">
                     {simGatewayLink.deviceModel}
                   </h2>
-                  <p className="mt-0.5 text-xs text-[#B9CFC9] tabular-nums">
+                  <p className="mt-0.5 text-xs text-[#B9CFC9] xona-digits tabular-nums">
                     {simGatewayLink.operatorName || 'অপারেটর অজানা'}
-                    {simGatewayLink.activeSimSlot ? ` · SIM ${simGatewayLink.activeSimSlot}` : ''}
+                    {simGatewayLink.activeSimSlot ? ` · SIM ${toBanglaNumber(simGatewayLink.activeSimSlot)}` : ''}
                   </p>
                 </div>
               </div>
@@ -392,8 +392,8 @@ export function SimGatewayStudio({
                   )}
                   <span>ব্যাটারি</span>
                 </div>
-                <p className="mt-1.5 font-mono text-lg font-bold text-[#FAF6F0] tabular-nums">
-                  {batteryLevel !== null ? `${batteryLevel}%` : '—'}
+                <p className="mt-1.5 font-mono text-lg font-bold text-[#FAF6F0] xona-digits tabular-nums">
+                  {batteryLevel !== null ? `${toBanglaNumber(batteryLevel)}%` : '—'}
                 </p>
               </div>
 
@@ -412,8 +412,8 @@ export function SimGatewayStudio({
                   <ShieldCheck className="h-3.5 w-3.5 text-[#2FBF71]" strokeWidth={2} />
                   <span>দৈনিক সীমা</span>
                 </div>
-                <p className="mt-1.5 font-mono text-sm font-bold text-[#FAF6F0] tabular-nums">
-                  {simGatewayLink.dailyDialCount ?? 0} / {simGatewayLink.dailyDialLimit ?? 150}
+                <p className="mt-1.5 font-mono text-sm font-bold text-[#FAF6F0] xona-digits tabular-nums">
+                  {toBanglaNumber(simGatewayLink.dailyDialCount ?? 0)} / {toBanglaNumber(simGatewayLink.dailyDialLimit ?? 150)}
                 </p>
               </div>
             </div>
@@ -454,7 +454,7 @@ export function SimGatewayStudio({
                     <PhoneOutgoing className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" strokeWidth={1.9} />
                     <span>আউটগোয়িং কল</span>
                   </span>
-                  <span className="font-mono text-base font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+                  <span className="font-mono text-base font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits tabular-nums">
                     {toBanglaNumber(simGatewayLink.todayOutgoing ?? 0)}
                   </span>
                 </div>
@@ -464,7 +464,7 @@ export function SimGatewayStudio({
                     <PhoneIncoming className="h-4 w-4 text-[#2FBF71]" strokeWidth={1.9} />
                     <span>ইনকামিং কল</span>
                   </span>
-                  <span className="font-mono text-base font-bold text-[#06231E] dark:text-[#FAF6F0] tabular-nums">
+                  <span className="font-mono text-base font-bold text-[#06231E] dark:text-[#FAF6F0] xona-digits tabular-nums">
                     {toBanglaNumber(simGatewayLink.todayIncoming ?? 0)}
                   </span>
                 </div>
@@ -474,7 +474,7 @@ export function SimGatewayStudio({
                     <PhoneMissed className="h-4 w-4 text-[#E4572E]" strokeWidth={1.9} />
                     <span>মিসড কল</span>
                   </span>
-                  <span className="font-mono text-base font-bold text-[#E4572E] dark:text-[#FFB09A] tabular-nums">
+                  <span className="font-mono text-base font-bold text-[#E4572E] dark:text-[#FFB09A] xona-digits tabular-nums">
                     {toBanglaNumber(simGatewayLink.todayMissed ?? 0)}
                   </span>
                 </div>
@@ -562,8 +562,8 @@ export function SimGatewayStudio({
                     <p className="font-mono text-3xl sm:text-4xl font-extrabold tracking-[0.14em] text-[#FAF6F0] tabular-nums select-all">
                       {formatPairingCodeDisplay(pairingCode)}
                     </p>
-                    <p className="text-xs text-[#B9CFC9] tabular-nums">
-                      মেয়াদ বাকি: {formattedCountdown} · ফোন যুক্ত হলে স্ক্রিন স্বয়ংক্রিয়ভাবে আপডেট হবে
+                    <p className="text-xs text-[#B9CFC9] xona-digits tabular-nums">
+                      মেয়াদ বাকি: {toBanglaNumber(formattedCountdown)} · ফোন যুক্ত হলে স্ক্রিন স্বয়ংক্রিয়ভাবে আপডেট হবে
                     </p>
 
                     <div className="pt-2 flex flex-wrap items-center justify-center sm:justify-start gap-2.5">

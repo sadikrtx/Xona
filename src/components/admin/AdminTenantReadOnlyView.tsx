@@ -453,7 +453,7 @@ export function AdminTenantReadOnlyView({ tenant, onClose }: AdminTenantReadOnly
                         {formatBnNumber(tenant.minutesBalance)} মিনিট
                       </p>
                       <p className="mt-1 text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
-                        প্ল্যান: {getPlanLabel(tenant.plan)}
+                        প্যাকেজ: {getPlanLabel(tenant.plan)}
                       </p>
                     </div>
 
@@ -643,7 +643,7 @@ export function AdminTenantReadOnlyView({ tenant, onClose }: AdminTenantReadOnly
                         <dd className="font-semibold text-right">{tenant.businessName || '—'}</dd>
                       </div>
                       <div className="py-2 flex justify-between gap-3">
-                        <dt className="text-[#4C7169] dark:text-[#B9CFC9]">ফোন নাম্বার</dt>
+                        <dt className="text-[#4C7169] dark:text-[#B9CFC9]">ফোন নম্বর</dt>
                         <dd className="font-mono text-right">{tenant.phone || 'যোগ করা হয়নি'}</dd>
                       </div>
                       <div className="py-2 flex justify-between gap-3">

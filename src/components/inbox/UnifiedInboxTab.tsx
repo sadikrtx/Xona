@@ -10,6 +10,7 @@ import {
   Plus,
   Search,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   collection,
@@ -106,10 +107,11 @@ export function UnifiedInboxTab({
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [channel, setChannel] = useState<InboxTaskChannel>('call');
-  const [priority, setPriority] = useState<InboxTaskPriority>('high');
+  const [priority, setPriority] = useState<InboxTaskPriority>('normal');
   const [assigneeUid, setAssigneeUid] = useState('');
-  const [dueLabel, setDueLabel] = useState('আজকের মধ্যে');
+  const [dueAt, setDueAt] = useState('');
   const [note, setNote] = useState('');
+  const [composerOpen, setComposerOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -330,6 +332,16 @@ export function UnifiedInboxTab({
     try {
       const assigned = staffList.find((s) => s.uid === assigneeUid);
       const taskId = makeTaskId();
+      const parsedDueMs = dueAt ? Date.parse(dueAt) : NaN;
+      const formattedDue =
+        Number.isFinite(parsedDueMs) && parsedDueMs > 0
+          ? new Date(parsedDueMs).toLocaleString('bn-BD', {
+              month: 'short',
+              day: 'numeric',
+              hour: 'numeric',
+              minute: '2-digit',
+            })
+          : null;
       await setDoc(doc(db, 'tenants', tenantId, 'inboxTasks', taskId), {
         tenantId,
         title: cleanTitle,
@@ -341,7 +353,8 @@ export function UnifiedInboxTab({
         assigneeUid: assigned?.uid ?? null,
         assigneeName: assigned?.name ?? null,
         note: note.trim().slice(0, 600) || null,
-        dueLabel: dueLabel.trim().slice(0, 60) || null,
+        dueLabel: formattedDue,
+        dueAtIso: dueAt || null,
         createdByUid: currentUid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -349,7 +362,10 @@ export function UnifiedInboxTab({
       setTitle('');
       setCustomerName('');
       setCustomerPhone('');
+      setDueAt('');
+      setPriority('normal');
       setNote('');
+      setComposerOpen(false);
       onSavedToast('নতুন ফলো-আপ কাজ ইনবক্সে যুক্ত হয়েছে');
     } catch (err) {
       console.error('Create inbox task failed:', err);
@@ -417,87 +433,110 @@ export function UnifiedInboxTab({
           </p>
         </div>
 
-        <div className="inline-flex rounded-xl border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 p-1 bg-[#0E6B5C]/[0.04] dark:bg-[#0A2E27]">
-          {(
-            [
-              { id: 'open' as const, label: 'বাকি আছে' },
-              { id: 'done' as const, label: 'সম্পন্ন' },
-              { id: 'all' as const, label: 'সব' },
-            ] as const
-          ).map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              onClick={() => setStatusFilter(s.id)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer transition-colors ${
-                statusFilter === s.id
-                  ? 'bg-[#0E6B5C] text-[#FAF6F0] dark:bg-[#E9A426] dark:text-[#06231E]'
-                  : 'text-[#355952] dark:text-[#B9CFC9]'
-              }`}
-            >
-              {s.label}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex rounded-xl border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 p-1 bg-[#0E6B5C]/[0.04] dark:bg-[#0A2E27]">
+            {(
+              [
+                { id: 'open' as const, label: 'বাকি আছে' },
+                { id: 'done' as const, label: 'সম্পন্ন' },
+                { id: 'all' as const, label: 'সব' },
+              ] as const
+            ).map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setStatusFilter(s.id)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer transition-colors ${
+                  statusFilter === s.id
+                    ? 'bg-[#0E6B5C] text-[#FAF6F0] dark:bg-[#E9A426] dark:text-[#06231E]'
+                    : 'text-[#355952] dark:text-[#B9CFC9]'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setFormError(null);
+              setComposerOpen(true);
+            }}
+            className="xona-btn-primary px-4 py-2 text-xs sm:text-sm cursor-pointer"
+          >
+            <Plus className="h-4 w-4" strokeWidth={2.3} />
+            <span>নতুন কাজ যোগ করুন</span>
+          </button>
         </div>
       </header>
 
-      {/* 2-Pane Triage Layout: Queue (8 cols) + Quick Task Composer (4 cols) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left Queue */}
-        <div className="lg:col-span-8 space-y-4">
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-            <div className="relative flex-1">
-              <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#4C7169] dark:text-[#B9CFC9]" />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="নাম, ফোন বা নোট দিয়ে খুঁজুন..."
-                className="xona-input pl-10 py-2.5 text-sm"
-              />
-            </div>
-
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-              {(
-                [
-                  { id: 'all' as const, label: 'সব' },
-                  { id: 'callback' as const, label: 'কলব্যাক' },
-                  { id: 'missed' as const, label: 'মিসড কল' },
-                  { id: 'task' as const, label: 'কাজ' },
-                ] as const
-              ).map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setKindFilter(f.id)}
-                  className={`rounded-xl border px-3 py-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                    kindFilter === f.id
-                      ? 'border-[#E9A426] bg-[#E9A426]/16 text-[#06231E] dark:text-[#FAF6F0]'
-                      : 'border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9]'
-                  }`}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
+      {/* Full-Width Triage Queue */}
+      <div className="space-y-4">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#4C7169] dark:text-[#B9CFC9]" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="যেমন: নাম, ফোন বা নোট দিয়ে খুঁজুন..."
+              className="xona-input pl-10 py-2.5 text-sm placeholder:italic"
+            />
           </div>
 
-          {loading ? (
-            <div className="xona-glass p-10 flex items-center justify-center gap-2 text-sm text-[#4C7169] dark:text-[#B9CFC9]">
-              <Loader2 className="h-5 w-5 animate-spin text-[#E9A426]" />
-              <span>ইনবক্স লোড হচ্ছে...</span>
-            </div>
-          ) : filteredItems.length === 0 ? (
-            <div className="xona-glass p-10 text-center space-y-2">
-              <CheckCircle2 className="mx-auto h-9 w-9 text-[#2FBF71]" strokeWidth={1.8} />
-              <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                সব ফলো-আপ পরিষ্কার!
-              </h2>
-              <p className="text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9]">
-                এই ফিল্টারে কোনো অপেক্ষমাণ ফলো-আপ নেই। ডান পাশ থেকে নতুন ফলো-আপ কাজ যোগ করতে পারেন।
-              </p>
-            </div>
-          ) : (
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            {(
+              [
+                { id: 'all' as const, label: 'সব' },
+                { id: 'callback' as const, label: 'কলব্যাক' },
+                { id: 'missed' as const, label: 'মিসড কল' },
+                { id: 'task' as const, label: 'কাজ' },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setKindFilter(f.id)}
+                className={`rounded-xl border px-3 py-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                  kindFilter === f.id
+                    ? 'border-[#E9A426] bg-[#E9A426]/16 text-[#06231E] dark:text-[#FAF6F0]'
+                    : 'border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 text-[#355952] dark:text-[#B9CFC9]'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="xona-glass p-10 flex items-center justify-center gap-2 text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+            <Loader2 className="h-5 w-5 animate-spin text-[#E9A426]" />
+            <span>ইনবক্স লোড হচ্ছে...</span>
+          </div>
+        ) : filteredItems.length === 0 ? (
+          <div className="xona-glass p-10 text-center space-y-3">
+            <CheckCircle2 className="mx-auto h-9 w-9 text-[#2FBF71]" strokeWidth={1.8} />
+            <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+              সব ফলো-আপ পরিষ্কার!
+            </h2>
+            <p className="text-xs sm:text-sm text-[#4C7169] dark:text-[#B9CFC9]">
+              এই ফিল্টারে কোনো অপেক্ষমাণ ফলো-আপ নেই। উপরের বোতাম থেকে নতুন ফলো-আপ কাজ যোগ করতে পারেন।
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setFormError(null);
+                setComposerOpen(true);
+              }}
+              className="xona-btn-secondary px-4 py-2 text-xs inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>নতুন কাজ যোগ করুন</span>
+            </button>
+          </div>
+        ) : (
             <div className="space-y-2.5">
               {filteredItems.map((item) => {
                 const prio = PRIORITY_BADGE[item.priority];
@@ -597,172 +636,203 @@ export function UnifiedInboxTab({
               })}
             </div>
           )}
-        </div>
-
-        {/* Right Sticky Quick Composer */}
-        <aside className="lg:col-span-4 lg:sticky lg:top-24 xona-glass p-5 space-y-4">
-          <div>
-            <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              নতুন ফলো-আপ কাজ
-            </h2>
-            <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
-              যেকোনো কাস্টমার কলব্যাক বা টিম ফলো-আপ এখানে যোগ করুন।
-            </p>
-          </div>
-
-          {formError && (
-            <p
-              role="alert"
-              className="rounded-xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-3 py-2 text-xs text-[#B53714] dark:text-[#FFB09A]"
-            >
-              {formError}
-            </p>
-          )}
-
-          <form onSubmit={(e) => void handleCreateTask(e)} className="space-y-3">
-            <div>
-              <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1">
-                কাজের বিবরণ *
-              </label>
-              <input
-                type="text"
-                required
-                maxLength={180}
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="যেমন: ডেলিভারি ঠিকানা নিশ্চিত করতে কল"
-                className="xona-input text-sm"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1">
-                  কাস্টমারের নাম
-                </label>
-                <input
-                  type="text"
-                  maxLength={120}
-                  value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
-                  placeholder="নাজমুল হাসান"
-                  className="xona-input text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1">
-                  ফোন নাম্বার
-                </label>
-                <input
-                  type="tel"
-                  maxLength={30}
-                  value={customerPhone}
-                  onChange={(e) => setCustomerPhone(e.target.value)}
-                  placeholder="017XXXXXXXX"
-                  className="xona-input font-mono text-sm"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1">
-                  চ্যানেল
-                </label>
-                <select
-                  value={channel}
-                  onChange={(e) => setChannel(e.target.value as InboxTaskChannel)}
-                  className="xona-input text-xs"
-                >
-                  <option value="call">ফোন কল</option>
-                  <option value="callback">কলব্যাক</option>
-                  <option value="whatsapp">WhatsApp</option>
-                  <option value="order">অর্ডার</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1">
-                  অগ্রাধিকার
-                </label>
-                <select
-                  value={priority}
-                  onChange={(e) => setPriority(e.target.value as InboxTaskPriority)}
-                  className="xona-input text-xs"
-                >
-                  <option value="high">জরুরি</option>
-                  <option value="normal">সাধারণ</option>
-                  <option value="low">কম</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1">
-                  দায়িত্বপ্রাপ্ত স্টাফ
-                </label>
-                <select
-                  value={assigneeUid}
-                  onChange={(e) => setAssigneeUid(e.target.value)}
-                  className="xona-input text-xs"
-                >
-                  <option value="">যে কেউ</option>
-                  {staffList.map((st) => (
-                    <option key={st.uid} value={st.uid}>
-                      {st.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1">
-                  সময়সীমা
-                </label>
-                <input
-                  type="text"
-                  maxLength={60}
-                  value={dueLabel}
-                  onChange={(e) => setDueLabel(e.target.value)}
-                  placeholder="আজ বিকাল ৫টা"
-                  className="xona-input text-xs"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1">
-                নোট (ঐচ্ছিক)
-              </label>
-              <textarea
-                rows={2}
-                maxLength={600}
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder="বিস্তারিত নির্দেশনা..."
-                className="xona-input text-xs"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={creating}
-              className="xona-btn-primary w-full py-2.5 text-xs sm:text-sm cursor-pointer disabled:opacity-50"
-            >
-              {creating ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>যুক্ত হচ্ছে...</span>
-                </>
-              ) : (
-                <>
-                  <Plus className="h-4 w-4" strokeWidth={2.3} />
-                  <span>ইনবক্সে যোগ করুন</span>
-                </>
-              )}
-            </button>
-          </form>
-        </aside>
       </div>
+
+      {/* Create Follow-Up Task Modal / Mobile Bottom Sheet */}
+      {composerOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="নতুন ফলো-আপ কাজ"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-5 bg-[#06231E]/70 backdrop-blur-sm"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !creating) setComposerOpen(false);
+          }}
+        >
+          <div className="w-full max-w-lg max-h-[90vh] flex flex-col rounded-t-[26px] sm:rounded-[26px] border border-[#0E6B5C]/25 dark:border-[#FAF6F0]/14 bg-[#FAF6F0] dark:bg-[#0A2E27] shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10">
+              <div>
+                <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                  নতুন ফলো-আপ কাজ
+                </h2>
+                <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
+                  যেকোনো কাস্টমার কলব্যাক বা টিম ফলো-আপ এখানে যোগ করুন।
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setComposerOpen(false)}
+                aria-label="বন্ধ করুন"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl text-[#4C7169] hover:bg-[#0E6B5C]/10 cursor-pointer shrink-0"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => void handleCreateTask(e)}
+              className="flex-1 min-h-0 overflow-y-auto xona-scroll-clean p-5 space-y-3.5"
+            >
+              {formError && (
+                <p
+                  role="alert"
+                  className="rounded-xl border border-[#E4572E]/40 bg-[#E4572E]/10 px-3 py-2 text-xs text-[#B53714] dark:text-[#FFB09A]"
+                >
+                  {formError}
+                </p>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1">
+                  কাজের বিবরণ *
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={180}
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="যেমন: ডেলিভারি ঠিকানা নিশ্চিত করতে কল"
+                  className="xona-input text-sm placeholder:italic"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1">
+                    কাস্টমারের নাম (ঐচ্ছিক)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    placeholder="যেমন: নাজমুল হাসান"
+                    className="xona-input text-sm placeholder:italic"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1">
+                    ফোন নম্বর (ঐচ্ছিক)
+                  </label>
+                  <input
+                    type="tel"
+                    maxLength={30}
+                    value={customerPhone}
+                    onChange={(e) => setCustomerPhone(e.target.value)}
+                    placeholder="যেমন: 017XXXXXXXX"
+                    className="xona-input font-mono text-sm placeholder:italic"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1">
+                    চ্যানেল
+                  </label>
+                  <select
+                    value={channel}
+                    onChange={(e) => setChannel(e.target.value as InboxTaskChannel)}
+                    className="xona-input text-xs"
+                  >
+                    <option value="call">ফোন কল</option>
+                    <option value="callback">কলব্যাক</option>
+                    <option value="whatsapp">WhatsApp</option>
+                    <option value="order">অর্ডার</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1">
+                    অগ্রাধিকার
+                  </label>
+                  <select
+                    value={priority}
+                    onChange={(e) => setPriority(e.target.value as InboxTaskPriority)}
+                    className="xona-input text-xs"
+                  >
+                    <option value="normal">সাধারণ</option>
+                    <option value="high">জরুরি</option>
+                    <option value="low">কম</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1">
+                    দায়িত্বপ্রাপ্ত স্টাফ (ঐচ্ছিক)
+                  </label>
+                  <select
+                    value={assigneeUid}
+                    onChange={(e) => setAssigneeUid(e.target.value)}
+                    className="xona-input text-xs"
+                  >
+                    <option value="">যে কেউ</option>
+                    {staffList.map((st) => (
+                      <option key={st.uid} value={st.uid}>
+                        {st.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1">
+                    সময়সীমা (ঐচ্ছিক)
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={dueAt}
+                    onChange={(e) => setDueAt(e.target.value)}
+                    className="xona-input text-xs"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#274640] dark:text-[#FAF6F0] mb-1">
+                  নোট (ঐচ্ছিক)
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={600}
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="যেমন: সন্ধ্যার পর কল করে ঠিকানা নিশ্চিত করুন..."
+                  className="xona-input text-xs placeholder:italic"
+                />
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setComposerOpen(false)}
+                  className="xona-btn-secondary px-4 py-2 text-xs cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="submit"
+                  disabled={creating}
+                  className="xona-btn-primary px-5 py-2.5 text-xs sm:text-sm cursor-pointer disabled:opacity-50"
+                >
+                  {creating ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>যুক্ত হচ্ছে...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="h-4 w-4" strokeWidth={2.3} />
+                      <span>ইনবক্সে যোগ করুন</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

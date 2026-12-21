@@ -22,7 +22,25 @@ import {
   SUPPORT_WIDGET_KEY,
   type MerchantAccountSupportSnapshot,
 } from './supportKnowledge';
-import type { SupportTicketRecord } from '../types/xona';
+import type { ChatbotSource, SupportPublicStatus, SupportTicketRecord } from '../types/xona';
+
+/**
+ * Resolves the active chatbot source consistently across Admin, Landing, and Merchant Support.
+ * Backwards compatible with legacy docs that only saved `chatEnabled` before Prompt 35.
+ */
+export function resolveChatbotSource(
+  status?: Partial<SupportPublicStatus> | null,
+  xadikEnabledFallback?: boolean,
+): ChatbotSource {
+  const raw = status?.chatbotSource;
+  if (raw === 'off' || raw === 'builtin' || raw === 'xadik') {
+    return raw;
+  }
+  if (status?.chatEnabled === true || xadikEnabledFallback === true) {
+    return 'xadik';
+  }
+  return 'off';
+}
 
 export interface SupportChatTurn {
   role: 'user' | 'assistant';

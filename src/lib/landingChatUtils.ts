@@ -19,7 +19,7 @@ import {
 import { getDhakaDateKey } from './launchDefaults';
 import { normalizeBdPhone } from './sipUtils';
 import { detectSecurityProbingQuery } from './supportKnowledge';
-import type { BillingPlanRecord } from '../types/xona';
+import type { BillingPlanRecord, ChatbotSource } from '../types/xona';
 
 export const MAX_LANDING_CHAT_MESSAGE_LENGTH = 500;
 const MAX_MESSAGES_PER_MINUTE = 12;
@@ -38,6 +38,7 @@ export interface LandingChatTurn {
 export type LandingChatReplyResult = {
   reply: string;
   usedFallback: boolean;
+  xadikFailed?: boolean;
   openOrderCard?: boolean;
   matchedPlan?: BillingPlanRecord | null;
   openStaffForm?: boolean;
@@ -352,15 +353,28 @@ function buildSmartBanglaFallbackReply(params: {
   };
 }
 
+function buildXadikUnavailableFallbackReply(): LandingChatReplyResult {
+  return {
+    reply:
+      'XADIK AI চ্যাটবট এই মুহূর্তে সাড়া দিচ্ছে না বা সংযুক্ত হয়নি। অনুগ্রহ করে একটু পর আবার চেষ্টা করুন অথবা নিচে থেকে সরাসরি স্টাফ কলব্যাক ফর্ম পূরণ করুন।',
+    usedFallback: true,
+    xadikFailed: true,
+    openStaffForm: true,
+    offerDemoCall: false,
+  };
+}
+
 /**
- * Sends a public landing visitor chat message to Xona Worker's XADIK AI proxy (`/v1/public/chat`).
- * SECURITY: Visitor browser NEVER sees XADIK API keys or XADIK Worker URLs.
- * If XADIK chat is not configured/connected, smoothly serves built-in live-plan Bangla
- * Xona knowledge with zero errors or "not connected" messages.
+ * Sends a public landing visitor chat message using ONLY the Super Admin selected source:
+ * - `'off'`     : chat disabled (never invokes built-in or XADIK)
+ * - `'builtin'` : current internal live-plan Bangla bot ONLY (never calls Worker/XADIK)
+ * - `'xadik'`   : Worker server-side proxy `/v1/public/chat` ONLY; if XADIK fails or is
+ *                 unconfigured, returns an explicit fallback message (NO silent built-in!).
  */
 export async function sendLandingXadikChatMessage(params: {
   workerUrl: string;
   chatEnabled: boolean;
+  chatbotSource?: ChatbotSource;
   siteName: string;
   trialMinutes: number;
   plans: BillingPlanRecord[];
@@ -370,6 +384,14 @@ export async function sendLandingXadikChatMessage(params: {
   visitorId: string;
 }): Promise<LandingChatReplyResult> {
   const cleanMsg = params.message.trim().slice(0, MAX_LANDING_CHAT_MESSAGE_LENGTH);
+  const source: ChatbotSource =
+    params.chatbotSource === 'off' ||
+    params.chatbotSource === 'builtin' ||
+    params.chatbotSource === 'xadik'
+      ? params.chatbotSource
+      : params.chatEnabled
+        ? 'xadik'
+        : 'off';
 
   // Defense-in-depth Security Silence guard
   if (detectSecurityProbingQuery(cleanMsg)) {
@@ -380,12 +402,16 @@ export async function sendLandingXadikChatMessage(params: {
     };
   }
 
-  const matchedPlan = matchPlanFromInput(params.plans, cleanMsg);
-  const wantsBuy = BUY_PACKAGE_RE.test(cleanMsg) || Boolean(matchedPlan);
-  const wantsStaff = EXPLICIT_STAFF_HUMAN_RE.test(cleanMsg);
+  if (source === 'off') {
+    return {
+      reply:
+        'চ্যাট সাপোর্ট এই মুহূর্তে বন্ধ আছে। জরুরি সহায়তার জন্য নিচে থেকে স্টাফ কলব্যাক অনুরোধ পাঠান।',
+      usedFallback: true,
+      openStaffForm: true,
+    };
+  }
 
-  const base = (params.workerUrl || '').trim().replace(/\/+$/, '');
-  if (!params.chatEnabled || !isSafeHttpsUrl(base)) {
+  if (source === 'builtin') {
     return buildSmartBanglaFallbackReply({
       message: cleanMsg,
       siteName: params.siteName,
@@ -394,6 +420,16 @@ export async function sendLandingXadikChatMessage(params: {
       plansLoaded: params.plansLoaded,
       afterAiFailure: false,
     });
+  }
+
+  // source === 'xadik' — server-side proxy ONLY, NO silent built-in fallback!
+  const matchedPlan = matchPlanFromInput(params.plans, cleanMsg);
+  const wantsBuy = BUY_PACKAGE_RE.test(cleanMsg) || Boolean(matchedPlan);
+  const wantsStaff = EXPLICIT_STAFF_HUMAN_RE.test(cleanMsg);
+
+  const base = (params.workerUrl || '').trim().replace(/\/+$/, '');
+  if (!isSafeHttpsUrl(base)) {
+    return buildXadikUnavailableFallbackReply();
   }
 
   const systemPrompt = buildLandingChatSystemPrompt({
@@ -412,6 +448,7 @@ export async function sendLandingXadikChatMessage(params: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         source: 'landing-chat',
+        chatbotSource: 'xadik',
         visitorId: params.visitorId,
         message: cleanMsg,
         history: params.history.slice(-10),
@@ -421,14 +458,7 @@ export async function sendLandingXadikChatMessage(params: {
     });
 
     if (res.status === 404 || res.status === 501 || res.status === 503) {
-      return buildSmartBanglaFallbackReply({
-        message: cleanMsg,
-        siteName: params.siteName,
-        trialMinutes: params.trialMinutes,
-        plans: params.plans,
-        plansLoaded: params.plansLoaded,
-        afterAiFailure: false,
-      });
+      return buildXadikUnavailableFallbackReply();
     }
 
     let body: Record<string, unknown> | null = null;
@@ -440,27 +470,11 @@ export async function sendLandingXadikChatMessage(params: {
 
     if (
       body?.code === 'not_configured' ||
-      body?.code === 'xadik_not_configured'
+      body?.code === 'xadik_not_configured' ||
+      !res.ok ||
+      body?.ok === false
     ) {
-      return buildSmartBanglaFallbackReply({
-        message: cleanMsg,
-        siteName: params.siteName,
-        trialMinutes: params.trialMinutes,
-        plans: params.plans,
-        plansLoaded: params.plansLoaded,
-        afterAiFailure: false,
-      });
-    }
-
-    if (!res.ok || body?.ok === false) {
-      return buildSmartBanglaFallbackReply({
-        message: cleanMsg,
-        siteName: params.siteName,
-        trialMinutes: params.trialMinutes,
-        plans: params.plans,
-        plansLoaded: params.plansLoaded,
-        afterAiFailure: true,
-      });
+      return buildXadikUnavailableFallbackReply();
     }
 
     const rawReply =
@@ -472,14 +486,7 @@ export async function sendLandingXadikChatMessage(params: {
 
     const cleanReply = sanitizePublicReply(rawReply);
     if (!cleanReply) {
-      return buildSmartBanglaFallbackReply({
-        message: cleanMsg,
-        siteName: params.siteName,
-        trialMinutes: params.trialMinutes,
-        plans: params.plans,
-        plansLoaded: params.plansLoaded,
-        afterAiFailure: true,
-      });
+      return buildXadikUnavailableFallbackReply();
     }
 
     return {
@@ -497,14 +504,7 @@ export async function sendLandingXadikChatMessage(params: {
       offerDemoCall: HOW_IT_WORKS_RE.test(cleanMsg),
     };
   } catch {
-    return buildSmartBanglaFallbackReply({
-      message: cleanMsg,
-      siteName: params.siteName,
-      trialMinutes: params.trialMinutes,
-      plans: params.plans,
-      plansLoaded: params.plansLoaded,
-      afterAiFailure: true,
-    });
+    return buildXadikUnavailableFallbackReply();
   } finally {
     window.clearTimeout(timer);
   }

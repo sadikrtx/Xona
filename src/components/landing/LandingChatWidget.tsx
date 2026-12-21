@@ -59,8 +59,14 @@ import {
   tryPingLandingStaffRing,
   type LandingChatTurn,
 } from '../../lib/landingChatUtils';
+import { resolveChatbotSource } from '../../lib/supportAssistantUtils';
 import { evaluatePublicDemoAvailability, getDhakaDateKey } from '../../lib/launchDefaults';
-import type { BillingPlanRecord, DemoPackageOrderRecord } from '../../types/xona';
+import type {
+  BillingPlanRecord,
+  ChatbotSource,
+  DemoPackageOrderRecord,
+  SupportPublicStatus,
+} from '../../types/xona';
 import { CallStage, type DemoSalesStageConfig } from '../call/CallStage';
 import { VoiceOrb } from '../VoiceOrb';
 
@@ -125,6 +131,7 @@ export function LandingChatWidget() {
   const [open, setOpen] = useState(false);
   const [viewMode, setViewMode] = useState<WidgetViewMode>('chat');
   const [chatEnabled, setChatEnabled] = useState(false);
+  const [chatbotSource, setChatbotSource] = useState<ChatbotSource>('off');
 
   // Stable session ID per widget session -> deterministic orderId prevents duplicate orders
   const chatSessionIdRef = useRef<string>(createChatSessionId());
@@ -186,7 +193,13 @@ export function LandingChatWidget() {
       doc(db, 'settings', 'supportStatus'),
       (snap) => {
         if (snap.exists()) {
-          setChatEnabled(Boolean(snap.data()?.chatEnabled));
+          const data = snap.data() as Partial<SupportPublicStatus>;
+          const source = resolveChatbotSource(data);
+          setChatbotSource(source);
+          setChatEnabled(source !== 'off');
+        } else {
+          setChatbotSource('off');
+          setChatEnabled(false);
         }
       },
       () => undefined,
@@ -424,6 +437,7 @@ export function LandingChatWidget() {
       const res = await sendLandingXadikChatMessage({
         workerUrl,
         chatEnabled,
+        chatbotSource,
         siteName,
         trialMinutes,
         plans: sellablePlans,
@@ -771,20 +785,42 @@ export function LandingChatWidget() {
                   ref={chatScrollRef}
                   className="flex-1 overflow-y-auto px-3.5 py-3 space-y-2.5 min-h-[280px]"
                 >
-                  {/* QUICK-QUESTION CHIPS */}
-                  <div className="flex flex-wrap gap-1.5 pb-1">
-                    {QUICK_CHIPS.map((chip) => (
+                  {/* CHAT DISABLED NOTICE */}
+                  {chatbotSource === 'off' && (
+                    <div className="rounded-2xl border border-[#E9A426]/40 bg-[#E9A426]/10 p-3.5 text-center space-y-2">
+                      <p className="text-xs font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                        চ্যাটবট এই মুহূর্তে বন্ধ আছে
+                      </p>
+                      <p className="text-[11px] text-[#4C7169] dark:text-[#B9CFC9]">
+                        প্যাকেজ অর্ডার, কলব্যাক অনুরোধ বা লাইভ ডেমো কলের জন্য নিচের অপশনগুলো ব্যবহার করুন।
+                      </p>
                       <button
-                        key={chip.label}
                         type="button"
-                        disabled={typing}
-                        onClick={() => void handleSendChat(chip.prompt)}
-                        className="rounded-lg border border-[#0E6B5C]/25 dark:border-[#E9A426]/30 bg-white dark:bg-[#0A2E27] px-2.5 py-1.5 text-[11px] font-semibold text-[#0A3A31] dark:text-[#EAE4D8] hover:border-[#E9A426] hover:bg-[#E9A426]/10 transition-colors cursor-pointer"
+                        onClick={() => setViewMode('staff')}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#0E6B5C] text-[#FAF6F0] px-3 py-1.5 text-[11px] font-bold cursor-pointer"
                       >
-                        {chip.label}
+                        <UserCheck className="h-3 w-3" />
+                        <span>স্টাফ কলব্যাক ফর্ম</span>
                       </button>
-                    ))}
-                  </div>
+                    </div>
+                  )}
+
+                  {/* QUICK-QUESTION CHIPS */}
+                  {chatbotSource !== 'off' && (
+                    <div className="flex flex-wrap gap-1.5 pb-1">
+                      {QUICK_CHIPS.map((chip) => (
+                        <button
+                          key={chip.label}
+                          type="button"
+                          disabled={typing}
+                          onClick={() => void handleSendChat(chip.prompt)}
+                          className="rounded-lg border border-[#0E6B5C]/25 dark:border-[#E9A426]/30 bg-white dark:bg-[#0A2E27] px-2.5 py-1.5 text-[11px] font-semibold text-[#0A3A31] dark:text-[#EAE4D8] hover:border-[#E9A426] hover:bg-[#E9A426]/10 transition-colors cursor-pointer"
+                        >
+                          {chip.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
                   {/* MESSAGE BUBBLES */}
                   {messages.map((msg) => (
@@ -1059,6 +1095,7 @@ export function LandingChatWidget() {
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
+                      if (chatbotSource === 'off') return;
                       void handleSendChat();
                     }}
                     className="flex items-center gap-2"
@@ -1068,13 +1105,17 @@ export function LandingChatWidget() {
                       value={input}
                       onChange={(e) => setInput(e.target.value.slice(0, MAX_LANDING_CHAT_MESSAGE_LENGTH))}
                       maxLength={MAX_LANDING_CHAT_MESSAGE_LENGTH}
-                      placeholder="আপনার প্রশ্ন লিখুন…"
-                      disabled={typing}
-                      className="flex-1 min-w-0 rounded-xl border border-[#06231E]/15 dark:border-[#FAF6F0]/18 bg-[#FAF6F0] dark:bg-[#0A2E27] px-3 py-2.5 text-xs text-[#06231E] dark:text-[#FAF6F0] placeholder:text-[#6B867E] focus:outline-none focus:border-[#0E6B5C] dark:focus:border-[#E9A426]"
+                      placeholder={
+                        chatbotSource === 'off'
+                          ? 'চ্যাটবট এই মুহূর্তে বন্ধ আছে…'
+                          : 'আপনার প্রশ্ন লিখুন…'
+                      }
+                      disabled={typing || chatbotSource === 'off'}
+                      className="flex-1 min-w-0 rounded-xl border border-[#06231E]/15 dark:border-[#FAF6F0]/18 bg-[#FAF6F0] dark:bg-[#0A2E27] px-3 py-2.5 text-xs text-[#06231E] dark:text-[#FAF6F0] placeholder:text-[#6B867E] focus:outline-none focus:border-[#0E6B5C] dark:focus:border-[#E9A426] disabled:opacity-55"
                     />
                     <button
                       type="submit"
-                      disabled={typing || !input.trim()}
+                      disabled={typing || chatbotSource === 'off' || !input.trim()}
                       aria-label="বার্তা পাঠান"
                       className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0E6B5C] text-[#FAF6F0] hover:bg-[#0A574B] transition-colors cursor-pointer disabled:opacity-45"
                     >

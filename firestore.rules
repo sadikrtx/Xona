@@ -380,10 +380,14 @@ service cloud.firestore {
 
     function isValidXadikSupportSettings(d) {
       return d.keys().hasAll(['enabled', 'xadikApiUrl', 'xadikWidgetKey', 'xadikApiKey', 'supportTenantId', 'supportWidgetKey', 'supportCallCapMinutes', 'updatedAt']) &&
-        d.keys().hasOnly(['enabled', 'xadikApiUrl', 'xadikWidgetKey', 'xadikApiKey', 'supportTenantId', 'supportWidgetKey', 'supportCallCapMinutes', 'environment', 'updatedAt', 'updatedByEmail']) &&
-        d.enabled is bool && d.xadikApiUrl is string && d.xadikApiUrl.size() <= 400 &&
+        d.keys().hasOnly(['enabled', 'chatbotSource', 'xadikApiUrl', 'xadikWidgetKey', 'xadikApiKey', 'xadikWebhookSecret', 'xadikAgentId', 'supportTenantId', 'supportWidgetKey', 'supportCallCapMinutes', 'environment', 'updatedAt', 'updatedByEmail']) &&
+        d.enabled is bool &&
+        (!('chatbotSource' in d) || d.chatbotSource in ['off', 'builtin', 'xadik']) &&
+        d.xadikApiUrl is string && d.xadikApiUrl.size() <= 400 &&
         d.xadikWidgetKey is string && d.xadikWidgetKey.size() <= 200 &&
         d.xadikApiKey is string && d.xadikApiKey.size() <= 300 &&
+        (!('xadikWebhookSecret' in d) || (d.xadikWebhookSecret is string && d.xadikWebhookSecret.size() <= 300)) &&
+        (!('xadikAgentId' in d) || (d.xadikAgentId is string && d.xadikAgentId.size() <= 160)) &&
         reqStr(d, 'supportTenantId', 1, 128) && d.supportWidgetKey is string && d.supportWidgetKey.size() <= 128 &&
         reqNum(d, 'supportCallCapMinutes', 1, 15) &&
         (!('environment' in d) || d.environment in ['test', 'production']) &&
@@ -391,8 +395,11 @@ service cloud.firestore {
     }
 
     function isValidSupportPublicStatus(d) {
-      return exactKeys(d, ['chatEnabled', 'voiceEnabled', 'supportTenantId', 'supportWidgetKey', 'callCapMinutes', 'updatedAt']) &&
-        d.chatEnabled is bool && d.voiceEnabled is bool && reqStr(d, 'supportTenantId', 1, 128) &&
+      return d.keys().hasAll(['chatEnabled', 'voiceEnabled', 'supportTenantId', 'supportWidgetKey', 'callCapMinutes', 'updatedAt']) &&
+        d.keys().hasOnly(['chatEnabled', 'chatbotSource', 'voiceEnabled', 'supportTenantId', 'supportWidgetKey', 'callCapMinutes', 'updatedAt']) &&
+        d.chatEnabled is bool &&
+        (!('chatbotSource' in d) || d.chatbotSource in ['off', 'builtin', 'xadik']) &&
+        d.voiceEnabled is bool && reqStr(d, 'supportTenantId', 1, 128) &&
         d.supportWidgetKey is string && d.supportWidgetKey.size() <= 128 &&
         reqNum(d, 'callCapMinutes', 1, 15) && d.updatedAt is timestamp;
     }

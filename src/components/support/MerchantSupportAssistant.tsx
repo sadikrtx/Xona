@@ -20,10 +20,12 @@ import { db } from '../../lib/firebase';
 import {
   createMerchantSupportTicket,
   recordSupportCallUsage,
+  resolveChatbotSource,
   sendXadikSupportChatMessage,
   type SupportChatTurn,
 } from '../../lib/supportAssistantUtils';
 import {
+  buildBuiltinMerchantSupportReply,
   buildMerchantAccountSnapshot,
   buildSupportSystemPrompt,
   buildSupportVoiceGreetingInstruction,
@@ -31,7 +33,7 @@ import {
   SUPPORT_TENANT_ID,
   SUPPORT_WIDGET_KEY,
 } from '../../lib/supportKnowledge';
-import type { SupportPublicStatus, TenantRecord } from '../../types/xona';
+import type { ChatbotSource, SupportPublicStatus, TenantRecord } from '../../types/xona';
 import { CallStage } from '../call/CallStage';
 
 interface MerchantSupportAssistantProps {
@@ -71,6 +73,7 @@ export function MerchantSupportAssistant({
   // Merchant-safe public status doc ONLY (never reads any secret/URL doc)
   const [supportStatus, setSupportStatus] = useState<SupportPublicStatus>({
     chatEnabled: false,
+    chatbotSource: 'off',
     voiceEnabled: false,
     supportTenantId: SUPPORT_TENANT_ID,
     supportWidgetKey: SUPPORT_WIDGET_KEY,
@@ -80,7 +83,6 @@ export function MerchantSupportAssistant({
   const [recentCallsSummary, setRecentCallsSummary] = useState('সাম্প্রতিক কল লোড হচ্ছে…');
 
   // Chat state
-  const [chatNotConnected, setChatNotConnected] = useState(false);
   const [messages, setMessages] = useState<ChatBubble[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
@@ -104,9 +106,10 @@ export function MerchantSupportAssistant({
       (snap) => {
         if (snap.exists()) {
           const data = snap.data() as Partial<SupportPublicStatus>;
-          const nextChatEnabled = Boolean(data.chatEnabled);
+          const source = resolveChatbotSource(data);
           setSupportStatus({
-            chatEnabled: nextChatEnabled,
+            chatEnabled: source !== 'off',
+            chatbotSource: source,
             voiceEnabled: Boolean(data.voiceEnabled),
             supportTenantId:
               typeof data.supportTenantId === 'string' && data.supportTenantId.trim()
@@ -121,9 +124,6 @@ export function MerchantSupportAssistant({
                 ? Math.min(15, Math.round(data.callCapMinutes))
                 : DEFAULT_SUPPORT_CALL_CAP_MINUTES,
           });
-          if (nextChatEnabled) {
-            setChatNotConnected(false);
-          }
         }
         setStatusLoaded(true);
       },
@@ -217,9 +217,10 @@ export function MerchantSupportAssistant({
     [siteName, trialMinutes, activePlans, merchantSnapshot],
   );
 
+  const chatbotSource: ChatbotSource = resolveChatbotSource(supportStatus);
   const callCapMinutes = supportStatus.callCapMinutes || DEFAULT_SUPPORT_CALL_CAP_MINUTES;
   const callCapSeconds = callCapMinutes * 60;
-  const isChatLive = supportStatus.chatEnabled && !chatNotConnected;
+  const isChatLive = chatbotSource !== 'off';
   const isVoiceLive = Boolean(
     supportStatus.voiceEnabled && supportStatus.supportWidgetKey && workerUrl.trim(),
   );
@@ -232,7 +233,7 @@ export function MerchantSupportAssistant({
 
   const handleSendMessage = async (overrideText?: string) => {
     const clean = (overrideText ?? input).trim();
-    if (!clean || sending) return;
+    if (!clean || sending || chatbotSource === 'off') return;
 
     const userBubble: ChatBubble = {
       id: `u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -252,6 +253,28 @@ export function MerchantSupportAssistant({
     setSending(true);
 
     try {
+      // Source 1: Xona Built-in Internal Bot ONLY (zero XADIK / Worker network call)
+      if (chatbotSource === 'builtin') {
+        const local = buildBuiltinMerchantSupportReply({
+          message: clean,
+          siteName,
+          trialMinutes,
+          plans: activePlans,
+          merchant: merchantSnapshot,
+        });
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `b_${Date.now()}`,
+            role: 'assistant',
+            text: local.reply,
+            suggestEscalation: local.suggestEscalation,
+          },
+        ]);
+        return;
+      }
+
+      // Source 2: XADIK AI Server-Side Proxy ONLY — NO silent fallback to built-in!
       const idToken = await onGetIdToken().catch(() => '');
       const res = await sendXadikSupportChatMessage({
         workerUrl,
@@ -263,28 +286,17 @@ export function MerchantSupportAssistant({
       });
 
       if (!res.ok) {
-        if (res.notConnected) {
-          setChatNotConnected(true);
-          setMessages((prev) => [
-            ...prev,
-            {
-              id: `sys_${Date.now()}`,
-              role: 'assistant',
-              text: 'সাপোর্ট শীঘ্রই চালু হচ্ছে। জরুরি সহায়তার জন্য নিচে থেকে সরাসরি সাপোর্ট টিকেট পাঠাতে পারেন বা ফ্রি ভয়েস কল ব্যবহার করুন।',
-              suggestEscalation: true,
-            },
-          ]);
-        } else {
-          setMessages((prev) => [
-            ...prev,
-            {
-              id: `err_${Date.now()}`,
-              role: 'assistant',
-              text: res.message,
-              suggestEscalation: true,
-            },
-          ]);
-        }
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `err_${Date.now()}`,
+            role: 'assistant',
+            text: res.notConnected
+              ? 'XADIK AI চ্যাট সাপোর্ট এই মুহূর্তে সংযুক্ত নয় বা সাড়া দিচ্ছে না। অনুগ্রহ করে একটু পর আবার চেষ্টা করুন অথবা নিচে থেকে সরাসরি সাপোর্ট টিকেট পাঠান।'
+              : res.message,
+            suggestEscalation: true,
+          },
+        ]);
         return;
       }
 
@@ -469,10 +481,10 @@ export function MerchantSupportAssistant({
                         <LifeBuoy className="h-5 w-5" strokeWidth={2} />
                       </div>
                       <h3 className="text-base font-bold text-[#06231E] dark:text-[#FAF6F0]">
-                        সাপোর্ট শীঘ্রই চালু হচ্ছে
+                        চ্যাট সাপোর্ট এখন বন্ধ আছে
                       </h3>
                       <p className="text-xs text-[#4C6B63] dark:text-[#B9CFC9] leading-relaxed">
-                        {siteName} চ্যাট সাপোর্ট এখন প্রস্তুত করা হচ্ছে। এর মধ্যে যেকোনো সাহায্যের জন্য নিচে সরাসরি সাপোর্ট টিকেট পাঠান
+                        {siteName} চ্যাট সাপোর্ট এই মুহূর্তে বন্ধ রাখা হয়েছে। যেকোনো সাহায্যের জন্য নিচে সরাসরি সাপোর্ট টিকেট পাঠান
                         {isVoiceLive ? ' অথবা ফ্রি ভয়েস কল করুন।' : '।'}
                       </p>
                       {isVoiceLive && (

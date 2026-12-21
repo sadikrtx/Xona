@@ -275,3 +275,111 @@ export function buildSupportVoiceGreetingInstruction(params: {
     `৩) সমস্যা সমাধান না হলে বা মার্চেন্ট মানুষের সাথে কথা বলতে চাইলে request_human_handoff কল করে আমাদের সাপোর্ট স্টাফের কাছে যুক্ত করুন।`,
   ].join('\n');
 }
+
+/**
+ * Built-in internal Bangla Merchant Support Bot responder.
+ * Used ONLY when Super Admin selects `chatbotSource === 'builtin'`.
+ * Never makes external network or XADIK API calls.
+ */
+export function buildBuiltinMerchantSupportReply(params: {
+  message: string;
+  siteName?: string;
+  trialMinutes: number;
+  plans: BillingPlanRecord[];
+  merchant: MerchantAccountSupportSnapshot;
+}): { reply: string; suggestEscalation: boolean } {
+  const siteName = params.siteName || 'Xona';
+  const clean = (params.message || '').trim();
+
+  if (detectSecurityProbingQuery(clean)) {
+    return { reply: SECURITY_SILENCE_BANGLA_REPLY, suggestEscalation: false };
+  }
+
+  const lower = clean.toLowerCase();
+  const kbItems = buildSupportKnowledgeItems(siteName, params.trialMinutes);
+
+  // Explicit request for human staff / support ticket
+  if (/টিকেট|মানুষ|মানব|স্টাফের\s*সাথে|অ্যাডমিন|human|ticket|live\s*agent/.test(lower) && !/রিং/.test(lower)) {
+    return {
+      reply:
+        'অবশ্যই! সরাসরি আমাদের সাপোর্ট টিমের সাথে যোগাযোগ করতে নিচের “সাপোর্ট টিকেট খুলুন” বাটনে ক্লিক করুন — আপনার বর্তমান চ্যাটসহ টিকেটটি দ্রুত দেখে সমাধান দেওয়া হবে।',
+      suggestEscalation: true,
+    };
+  }
+
+  // Own account balance / status query
+  if (/ব্যালান্স|মিনিট.*কত|প্ল্যান.*কী|আমার.*স্ট্যাটাস|balance|status|account|কল.*হিস্টরি/.test(lower)) {
+    return {
+      reply: [
+        `${params.merchant.businessName}-এর বর্তমান অ্যাকাউন্ট তথ্য:`,
+        `• প্ল্যান: ${params.merchant.planLabel}`,
+        `• মিনিট ব্যালান্স: ${formatBnNumber(params.merchant.minutesBalance)} মিনিট`,
+        `• কল উইজেট: ${params.merchant.widgetStatus}`,
+        `• সাম্প্রতিক কল: ${params.merchant.recentCallsSummary}`,
+        ``,
+        `আরও কোনো তথ্য বা পরিবর্তনের দরকার হলে জানান।`,
+      ].join('\n'),
+      suggestEscalation: false,
+    };
+  }
+
+  // Live plans / pricing query
+  if (/দাম|প্যাকেজ|মূল্য|রিচার্জ|বিলিং|কিনব|আপগ্রেড|price|plan|billing|buy/.test(lower)) {
+    return {
+      reply: [
+        `বর্তমানে ${siteName}-এ সক্রিয় মিনিট প্যাকেজ ও মূল্য:`,
+        ``,
+        formatLivePlansText(params.plans),
+        ``,
+        `কিনতে বা আপগ্রেড করতে বাম পাশের “বিলিং” ট্যাবে গিয়ে পছন্দের প্যাকেজে ক্লিক করে অনলাইন পেমেন্ট সম্পন্ন করুন। পেমেন্ট যাচাই হলেই মিনিট যোগ হবে।`,
+      ].join('\n'),
+      suggestEscalation: false,
+    };
+  }
+
+  // Widget / embed installation query
+  if (/উইজেট|এমবেড|wordpress|shopify|wix|বসাব|সেটআপ|ইন্টিগ্রেশন|widget|embed|install/.test(lower)) {
+    const item = kbItems.find((i) => i.id === 'sup_kb_widget_install');
+    if (item) {
+      return { reply: item.body, suggestEscalation: false };
+    }
+  }
+
+  // Staff ring / handoff / troubleshooting
+  if (/রিং|স্টাফ|মাইক্রোফোন|কানেক্ট.*না|সমস্যা|কাজ করছে না|ring|handoff|error|troubleshoot|mic/.test(lower)) {
+    const staffItem = kbItems.find((i) => i.id === 'sup_kb_staff_handoff');
+    const fixItem = kbItems.find((i) => i.id === 'sup_kb_troubleshooting');
+    if (/রিং|হ্যান্ডঅফ|handoff/.test(lower) && staffItem && fixItem) {
+      return {
+        reply: `${staffItem.body}\n\n${fixItem.body}`,
+        suggestEscalation: true,
+      };
+    }
+    if (fixItem) {
+      return { reply: fixItem.body, suggestEscalation: true };
+    }
+  }
+
+  // Panel tabs overview
+  if (/ট্যাব|কোথায়|কীভাবে|ড্যাশবোর্ড|ফিচার|tab|guide|help|সাহায্য/.test(lower)) {
+    const overview = kbItems.find((i) => i.id === 'sup_kb_tabs_overview');
+    if (overview) {
+      return { reply: overview.body, suggestEscalation: false };
+    }
+  }
+
+  // Greeting
+  if (/^(?:আসসালামু|সালাম|হ্যালো|হাই|hello|hi|hey)/.test(lower)) {
+    return {
+      reply: `ওয়ালাইকুমুস সালাম ${params.merchant.ownerName}! আপনার ব্যবসা “${params.merchant.businessName}”-এর প্যানেল, উইজেট সেটআপ, স্টাফ রিং, ব্যালান্স বা মিনিট প্যাকেজ নিয়ে কী সাহায্য করতে পারি বলুন?`,
+      suggestEscalation: false,
+    };
+  }
+
+  // Honest built-in fallback
+  return {
+    reply: `আপনার প্রশ্নটি আমি বুঝতে পেরেছি। আমি ${siteName}-এর উইজেট সেটআপ, স্টাফ রিং সমস্যা, আপনার ব্যালান্স (${formatBnNumber(params.merchant.minutesBalance)} মিনিট), মিনিট প্যাকেজ ও বিলিং নিয়ে সাহায্য করতে পারি। নির্দিষ্ট কোনো সমস্যা হলে নিচের বাটন থেকে সরাসরি সাপোর্ট টিকেট পাঠান।`,
+    suggestEscalation: true,
+  };
+}
+

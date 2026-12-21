@@ -18,7 +18,12 @@ import { useSiteSettings } from '../../contexts/SiteSettingsContext';
 import { logAdminAudit, resolvePayVerifyStatusMeta } from '../../lib/adminOpsUtils';
 import { APP_ENV, IS_TEST } from '../../lib/environment';
 import { adminDb as db } from '../../lib/firebase';
-import type { PrivatePayVerifySettings, SupportPublicStatus } from '../../types/xona';
+import { resolveChatbotSource } from '../../lib/supportAssistantUtils';
+import type {
+  ChatbotSource,
+  PrivatePayVerifySettings,
+  SupportPublicStatus,
+} from '../../types/xona';
 import { BrainWorkerCard } from './BrainWorkerCard';
 import { PayVerifyConnectionCard } from './PayVerifyConnectionCard';
 import { XadikConnectionCard } from './XadikConnectionCard';
@@ -124,10 +129,18 @@ export function AdminConnectionsView() {
         ? 'off'
         : 'unconnected';
 
-  const xadikChatOn = Boolean(xadikConfig?.enabled === true || supportStatus?.chatEnabled === true);
-  const xadikAnyOn = Boolean(supportStatus?.chatEnabled || supportStatus?.voiceEnabled);
+  const chatbotSource: ChatbotSource = resolveChatbotSource(
+    supportStatus,
+    xadikConfig?.enabled === true,
+  );
+  const xadikChatOn = chatbotSource !== 'off';
+  const xadikAnyOn = Boolean(xadikChatOn || supportStatus?.voiceEnabled);
   const xadikHasConfig = Boolean(
-    xadikConfig?.xadikApiUrl || xadikConfig?.xadikWidgetKey || xadikConfig?.xadikApiKey,
+    xadikConfig?.xadikApiUrl ||
+      xadikConfig?.xadikWidgetKey ||
+      xadikConfig?.xadikApiKey ||
+      xadikConfig?.xadikWebhookSecret ||
+      xadikConfig?.xadikAgentId,
   );
   const xadikChipState: ChipState =
     !supportLoaded
@@ -137,6 +150,12 @@ export function AdminConnectionsView() {
         : xadikHasConfig || supportStatus
           ? 'off'
           : 'unconnected';
+  const xadikSourceLabel =
+    chatbotSource === 'builtin'
+      ? 'সক্রিয়: Xona নিজস্ব চ্যাটবট'
+      : chatbotSource === 'xadik'
+        ? 'সক্রিয়: XADIK AI চ্যাটবট'
+        : 'চ্যাটবট বন্ধ · মার্চেন্ট ফ্রি ভয়েস গাইড';
 
   const workerChipState: ChipState = !settingsLoaded
     ? 'unconnected'
@@ -216,37 +235,46 @@ export function AdminConnectionsView() {
   const handleHeaderToggleXadik = async () => {
     if (!supportLoaded || togglingXadik || !adminUser?.email) return;
     setBannerMsg(null);
-    const nextChat = !xadikChatOn;
-
-    if (nextChat && !xadikHasConfig) {
-      setOpenId('xadik');
-      setBannerMsg({
-        type: 'err',
-        text: 'চালু করার আগে XADIK AI সাপোর্ট ফোল্ডার থেকে URL/কী সংরক্ষণ করুন।',
-      });
-      return;
-    }
+    const nextSource: ChatbotSource = xadikChatOn
+      ? 'off'
+      : xadikHasConfig
+        ? 'xadik'
+        : 'builtin';
 
     setTogglingXadik(true);
     try {
       await setDoc(
         doc(db, 'settings', 'xadikSupport'),
-        { enabled: nextChat, updatedByEmail: adminUser.email, updatedAt: serverTimestamp() },
+        {
+          enabled: nextSource !== 'off',
+          chatbotSource: nextSource,
+          updatedByEmail: adminUser.email,
+          updatedAt: serverTimestamp(),
+        },
         { merge: true },
       );
       await setDoc(
         doc(db, 'settings', 'supportStatus'),
-        { chatEnabled: Boolean(nextChat && xadikHasConfig), updatedAt: serverTimestamp() },
+        {
+          chatEnabled: nextSource !== 'off',
+          chatbotSource: nextSource,
+          updatedAt: serverTimestamp(),
+        },
         { merge: true },
       );
       setBannerMsg({
         type: 'ok',
-        text: nextChat ? 'XADIK AI চ্যাট সাপোর্ট চালু করা হয়েছে।' : 'XADIK AI চ্যাট সাপোর্ট বন্ধ করা হয়েছে।',
+        text:
+          nextSource === 'off'
+            ? 'প্ল্যাটফর্ম চ্যাটবট বন্ধ করা হয়েছে (সংরক্ষিত কী অপরিবর্তিত)।'
+            : nextSource === 'builtin'
+              ? 'Xona নিজস্ব চ্যাটবট চালু করা হয়েছে।'
+              : 'XADIK AI চ্যাটবট চালু করা হয়েছে।',
       });
     } catch {
       setBannerMsg({
         type: 'err',
-        text: 'XADIK AI অবস্থা আপডেট করা যায়নি।',
+        text: 'চ্যাটবট অবস্থা আপডেট করা যায়নি।',
       });
     } finally {
       setTogglingXadik(false);
@@ -287,14 +315,14 @@ export function AdminConnectionsView() {
     {
       id: 'xadik',
       title: 'XADIK AI সাপোর্ট',
-      subtitle: 'মার্চেন্ট চ্যাট ও ফ্রি ভয়েস গাইড',
+      subtitle: xadikSourceLabel,
       icon: Headphones,
       chip: xadikChipState,
       toggle: {
         checked: xadikChatOn,
         busy: togglingXadik,
         disabled: !supportLoaded,
-        ariaLabel: 'XADIK AI চ্যাট সাপোর্ট চালু বা বন্ধ করুন',
+        ariaLabel: 'সাপোর্ট চ্যাটবট চালু বা বন্ধ করুন',
         onToggle: () => void handleHeaderToggleXadik(),
       },
       content: <XadikConnectionCard id="conn-xadik" />,

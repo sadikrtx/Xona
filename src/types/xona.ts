@@ -319,12 +319,18 @@ export interface SupportTicketRecord {
   resolvedAt?: Timestamp | null;
 }
 
+/** Super Admin selectable platform chatbot source (landing + merchant support) */
+export type ChatbotSource = 'off' | 'builtin' | 'xadik';
+
 /** Private Super Admin XADIK AI support connection settings (settings/xadikSupport — NEVER readable by merchants) */
 export interface XadikSupportAdminSettings {
   enabled: boolean;
+  chatbotSource?: ChatbotSource;
   xadikApiUrl: string;
   xadikWidgetKey: string;
   xadikApiKey: string;
+  xadikWebhookSecret?: string;
+  xadikAgentId?: string;
   supportTenantId: string;
   supportWidgetKey: string;
   supportCallCapMinutes: number;
@@ -336,6 +342,7 @@ export interface XadikSupportAdminSettings {
 /** Merchant-safe support status (settings/supportStatus — zero API keys, zero XADIK URLs) */
 export interface SupportPublicStatus {
   chatEnabled: boolean;
+  chatbotSource?: ChatbotSource;
   voiceEnabled: boolean;
   supportTenantId: string;
   supportWidgetKey: string;

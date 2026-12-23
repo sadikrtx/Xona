@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
@@ -41,9 +41,16 @@ import {
   normalizePlanType,
 } from '../lib/billingUtils';
 import { computeAgentComparison, evaluatePublicDemoAvailability } from '../lib/launchDefaults';
+import {
+  applyPageSeo,
+  buildXonaJsonLdGraph,
+  DEFAULT_SEO_DESCRIPTION,
+  DEFAULT_SEO_TITLE,
+  upsertJsonLdScript,
+} from '../lib/seoUtils';
 import type { BillingPlanRecord } from '../types/xona';
 
-export function LandingPage() {
+export function LandingPage({ initialSection }: { initialSection?: 'pricing' }) {
   const {
     siteName,
     workerUrl,
@@ -62,6 +69,36 @@ export function LandingPage() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [demoOpen, setDemoOpen] = useState(false);
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
+
+  useEffect(() => {
+    const isPricing = initialSection === 'pricing';
+    applyPageSeo({
+      title: isPricing
+        ? 'প্যাকেজ ও মূল্য – Xona (জোনা) AI Voice Call Bangladesh'
+        : DEFAULT_SEO_TITLE,
+      description: isPricing
+        ? 'Xona (জোনা) AI কলিং প্যাকেজ ও মূল্য দেখুন — স্টার্টার ১০০ মিনিট ৳৩৯৯, গ্রোথ ৫০০ মিনিট ৳১৭৪৯ এবং বিজনেস ২০০০ মিনিট ৳৫৯৯৯। কোনো লুকানো চার্জ নেই।'
+        : DEFAULT_SEO_DESCRIPTION,
+      canonicalPath: isPricing ? '/pricing' : '/',
+    });
+    upsertJsonLdScript(
+      buildXonaJsonLdGraph({
+        siteName,
+        plans: activePlans,
+        faqs: launchSettings.faqs,
+        contact: launchSettings.contact,
+      }),
+    );
+  }, [initialSection, siteName, activePlans, launchSettings.faqs, launchSettings.contact]);
+
+  useEffect(() => {
+    if (initialSection === 'pricing') {
+      const timer = window.setTimeout(() => {
+        document.getElementById('pricing')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 100);
+      return () => window.clearTimeout(timer);
+    }
+  }, [initialSection]);
 
   // Editable comparison calculator assumptions (transparently labelled as estimates)
   const [agentCount, setAgentCount] = useState<number>(2);

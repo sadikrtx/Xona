@@ -1,4 +1,5 @@
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { useEffect } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { TestEnvironmentBanner } from './components/TestEnvironmentBanner';
@@ -15,6 +16,30 @@ import { SignupPage } from './pages/SignupPage';
 import { StatusPage } from './pages/StatusPage';
 import { TenantPanel } from './pages/TenantPanel';
 import { WidgetCallPage } from './pages/WidgetCallPage';
+import { applyPageSeo } from './lib/seoUtils';
+
+function PrivateRouteSeoGuard() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    const isPrivate =
+      pathname === '/login' ||
+      pathname === '/signup' ||
+      pathname === '/complete-profile' ||
+      pathname === '/widget' ||
+      pathname.startsWith('/invite') ||
+      pathname.startsWith('/app') ||
+      pathname.startsWith('/admin');
+    if (isPrivate) {
+      applyPageSeo({
+        title: 'Xona — অ্যাকাউন্ট পোর্টাল',
+        description: 'Xona (জোনা) AI কল সেন্টার অ্যাকাউন্ট ও কন্ট্রোল প্যানেল।',
+        canonicalPath: pathname,
+        noIndex: true,
+      });
+    }
+  }, [pathname]);
+  return null;
+}
 
 export default function App() {
   return (
@@ -23,9 +48,11 @@ export default function App() {
         <SiteSettingsProvider>
           <AuthProvider>
             <BrowserRouter>
+              <PrivateRouteSeoGuard />
               <TestEnvironmentBanner />
               <Routes>
                 <Route path="/" element={<LandingPage />} />
+                <Route path="/pricing" element={<LandingPage initialSection="pricing" />} />
                 <Route path="/login" element={<LoginPage />} />
                 <Route path="/signup" element={<SignupPage />} />
                 <Route path="/complete-profile" element={<CompleteProfilePage />} />

@@ -4,6 +4,7 @@ import { ArrowLeft, Clock, Mail, MapPin, MessageCircle, Phone } from 'lucide-rea
 import { BrandWordmark } from '../components/BrandWordmark';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
+import { applyPageSeo } from '../lib/seoUtils';
 
 export type PolicyPageType = 'privacy' | 'terms' | 'refund';
 
@@ -39,7 +40,12 @@ export function PolicyPage({ type }: { type: PolicyPageType }) {
 
   useEffect(() => {
     window.scrollTo({ top: 0 });
-  }, [type]);
+    applyPageSeo({
+      title: `${meta.title} – ${siteName || 'Xona'} (জোনা)`,
+      description: meta.subtitle,
+      canonicalPath: `/${type}`,
+    });
+  }, [type, meta.title, meta.subtitle, siteName]);
 
   const blocks = body
     .split(/\n\s*\n/)

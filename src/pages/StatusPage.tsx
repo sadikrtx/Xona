@@ -17,6 +17,7 @@ import { BrandWordmark } from '../components/BrandWordmark';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
 import { auth, db, withTimeout } from '../lib/firebase';
+import { applyPageSeo } from '../lib/seoUtils';
 import { toBanglaNumber } from '../types/xona';
 
 type CheckState = 'checking' | 'ok' | 'degraded' | 'unconfigured';
@@ -32,6 +33,13 @@ interface ServiceStatusRow {
 
 export function StatusPage() {
   const { siteName, workerUrl, launchSettings, settingsLoaded } = useSiteSettings();
+  useEffect(() => {
+    applyPageSeo({
+      title: `সিস্টেম স্ট্যাটাস – ${siteName || 'Xona'} (জোনা)`,
+      description: 'Xona (জোনা) AI ভয়েস কল সেন্টার প্ল্যাটফর্মের ডাটাবেস ও ভয়েস সার্ভারের রিয়েল-টাইম অবস্থা দেখুন।',
+      canonicalPath: '/status',
+    });
+  }, [siteName]);
   const [running, setRunning] = useState(false);
   const [lastCheckedAt, setLastCheckedAt] = useState<Date | null>(null);
   const [rows, setRows] = useState<ServiceStatusRow[]>([

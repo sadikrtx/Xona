@@ -1,0 +1,18 @@
+User-agent: *
+Allow: /
+Allow: /pricing
+Allow: /status
+Allow: /privacy
+Allow: /terms
+Allow: /refund
+Disallow: /admin
+Disallow: /admin/
+Disallow: /app
+Disallow: /app/
+Disallow: /login
+Disallow: /signup
+Disallow: /complete-profile
+Disallow: /invite
+Disallow: /invite/
+
+Sitemap: https://xonacall.web.app/sitemap.xml

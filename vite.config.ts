@@ -27,6 +27,31 @@ export default defineConfig(() => {
           }
         },
       },
+      {
+        name: 'xona-env-seo-guard',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) {
+            return;
+          }
+          const deployEnv = (process.env.XONA_DEPLOY_ENV || '').trim().toLowerCase();
+          if (deployEnv !== 'test') {
+            return;
+          }
+          const distDir = path.resolve(__dirname, 'dist');
+          const indexPath = path.join(distDir, 'index.html');
+          if (fs.existsSync(indexPath)) {
+            const html = fs.readFileSync(indexPath, 'utf8');
+            const updated = html.replace(
+              /<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i,
+              '<meta name="robots" content="noindex, nofollow" />',
+            );
+            fs.writeFileSync(indexPath, updated, 'utf8');
+          }
+          const robotsPath = path.join(distDir, 'robots.txt');
+          fs.writeFileSync(robotsPath, 'User-agent: *\nDisallow: /\n', 'utf8');
+        },
+      },
     ],
     resolve: {
       alias: {

@@ -38,6 +38,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { BrandWordmark } from '../components/BrandWordmark';
+import { DevelopedByFooter } from '../components/DevelopedByFooter';
 import { AiAgentsTab } from '../components/agents/AiAgentsTab';
 import { OwnerAlertsCenter } from '../components/alerts/OwnerAlertsCenter';
 import { AutomationsTab } from '../components/automations/AutomationsTab';
@@ -1420,6 +1421,11 @@ export function TenantPanel() {
                 />
               )}
           </div>
+          {activeTab !== 'billing' && (
+            <footer className="mt-10 pt-5 pb-1 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/8">
+              <DevelopedByFooter />
+            </footer>
+          )}
         </main>
       </div>
 

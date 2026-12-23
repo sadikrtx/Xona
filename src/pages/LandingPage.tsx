@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { BrandWordmark } from '../components/BrandWordmark';
+import { DevelopedByFooter } from '../components/DevelopedByFooter';
 import { PlanPricingCard } from '../components/billing/PlanPricingCard';
 import { DemoCallModal } from '../components/DemoCallModal';
 import { LandingChatWidget } from '../components/landing/LandingChatWidget';
@@ -1206,7 +1207,7 @@ export function LandingPage() {
       </main>
 
       {/* QUIET FOOTER WITH WORKING POLICY PAGES */}
-      <footer className="border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 py-12">
+      <footer className="border-t border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 pt-12 pb-24 sm:pb-12">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col md:flex-row md:items-start justify-between gap-8">
             <div>
@@ -1258,6 +1259,7 @@ export function LandingPage() {
           <div className="mt-8 pt-6 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/8 text-xs text-[#4C7169] dark:text-[#B9CFC9]/75">
             © ২০২৬ {siteName}। সর্বস্বত্ব সংরক্ষিত।
           </div>
+          <DevelopedByFooter className="mt-6 pt-1" />
         </div>
       </footer>
 

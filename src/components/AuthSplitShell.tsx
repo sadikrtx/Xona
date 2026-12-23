@@ -2,6 +2,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import { BrandWordmark } from './BrandWordmark';
+import { DevelopedByFooter } from './DevelopedByFooter';
 import { ThemeToggle } from './ThemeToggle';
 import { VoiceOrb } from './VoiceOrb';
 
@@ -70,7 +71,9 @@ export function AuthSplitShell({ orbHeadline, orbSubline, children }: AuthSplitS
           </div>
         </div>
 
-        <div className="h-2" aria-hidden="true" />
+        <footer className="pt-6 pb-2">
+          <DevelopedByFooter />
+        </footer>
       </main>
     </div>
   );

@@ -68,6 +68,7 @@ import { AdminSupportTicketsView } from '../components/admin/AdminSupportTickets
 import { AdminSystemHealthView } from '../components/admin/AdminSystemHealthView';
 import { AdminTenantReadOnlyView } from '../components/admin/AdminTenantReadOnlyView';
 import { BrandWordmark } from '../components/BrandWordmark';
+import { DevelopedByFooter } from '../components/DevelopedByFooter';
 import { CountUpNumber } from '../components/CountUpNumber';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { ActionMenuPopover } from '../components/ui/ActionMenuPopover';
@@ -2641,6 +2642,9 @@ export function AdminPanel() {
                 />
               )}
           </div>
+          <footer className="mt-10 pt-5 pb-1 border-t border-[#0E6B5C]/10 dark:border-[#FAF6F0]/8">
+            <DevelopedByFooter />
+          </footer>
         </main>
       </div>
 

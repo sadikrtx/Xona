@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { GoogleAuthButton } from '../components/auth/GoogleAuthButton';
 import { BrandWordmark } from '../components/BrandWordmark';
+import { DevelopedByFooter } from '../components/DevelopedByFooter';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { VoiceOrb } from '../components/VoiceOrb';
 import { useAuth } from '../contexts/AuthContext';
@@ -595,6 +596,9 @@ export function AdminLoginPage({ forcedError = null }: AdminLoginPageProps) {
             </Link>
           )}
         </main>
+        <footer className="relative z-10 px-4 pb-6 pt-4">
+          <DevelopedByFooter />
+        </footer>
       </div>
     </div>
   );

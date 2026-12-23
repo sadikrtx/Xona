@@ -219,8 +219,7 @@ function isSameOriginTestPageRequest(rawUrl: string, reqHostHeader?: string): bo
   }
 }
 
-function buildContentSecurityPolicy(allowFraming: boolean): string {
-  const frameAncestors = allowFraming ? '*' : "'none'";
+function buildContentSecurityPolicy(frameAncestors: string): string {
   return [
     "default-src 'self'",
     "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://www.gstatic.com https://www.googletagmanager.com",
@@ -241,12 +240,24 @@ async function startServer() {
   app.use((req, res, next) => {
     const isEmbeddableWidget =
       req.path === '/widget' || req.path.startsWith('/widget/') || req.path === '/widget.js';
+    const reqHost = (req.get('host') || '').toLowerCase();
+    const isAiStudioPreview =
+      !IS_PRODUCTION ||
+      reqHost.endsWith('.run.app') ||
+      reqHost.includes('localhost') ||
+      reqHost.includes('127.0.0.1');
+
+    const frameAncestors = isEmbeddableWidget
+      ? '*'
+      : isAiStudioPreview
+        ? "'self' https://aistudio.google.com https://*.google.com https://*.googleusercontent.com https://*.usercontent.goog https://*.run.app"
+        : "'none'";
 
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()');
-    res.setHeader('Content-Security-Policy', buildContentSecurityPolicy(isEmbeddableWidget));
-    if (!isEmbeddableWidget) {
+    res.setHeader('Content-Security-Policy', buildContentSecurityPolicy(frameAncestors));
+    if (!isEmbeddableWidget && !isAiStudioPreview) {
       res.setHeader('X-Frame-Options', 'DENY');
     }
     next();

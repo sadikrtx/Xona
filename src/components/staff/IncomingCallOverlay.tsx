@@ -3,9 +3,13 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
   BellOff,
+  ChevronDown,
+  ChevronUp,
+  History,
   Loader2,
   Mic,
   MicOff,
+  Package,
   Phone,
   PhoneCall,
   PhoneOff,
@@ -14,8 +18,15 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import type { Firestore } from 'firebase/firestore';
-import { formatDurationDigits } from '../../lib/callHistoryUtils';
+import {
+  collection,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  type Firestore,
+} from 'firebase/firestore';
+import { formatDurationDigits, parseDateValue } from '../../lib/callHistoryUtils';
 import { db } from '../../lib/firebase';
 import {
   RTC_CONFIGURATION,
@@ -39,6 +50,7 @@ interface IncomingCallOverlayProps {
   ringingCall: IncomingCallRecord | null;
   answeredCall: IncomingCallRecord | null;
   customerRecognition?: CustomerRecognitionInfo | null;
+  recordingConsentEnabled?: boolean;
   answering: boolean;
   declining: boolean;
   ending: boolean;
@@ -47,6 +59,40 @@ interface IncomingCallOverlayProps {
   onEndCall: (call: IncomingCallRecord, durationSeconds: number) => Promise<void>;
   onMicDeniedReleaseLock: (call: IncomingCallRecord) => Promise<void>;
 }
+
+interface OverlayPrevOrder {
+  id: string;
+  orderNumber: string;
+  itemsSummary: string;
+  amountBdt: number;
+  status: string;
+  createdAtLabel: string;
+}
+
+interface OverlayPrevCall {
+  id: string;
+  summary: string;
+  durationSeconds: number;
+  staffLabel: string;
+  status: string;
+  createdAtLabel: string;
+}
+
+function phoneTail10(raw?: string | null): string {
+  if (!raw) return '';
+  const digits = raw.replace(/\D/g, '');
+  return digits.length >= 10 ? digits.slice(-10) : digits.length >= 6 ? digits : '';
+}
+
+const ORDER_STATUS_BN: Record<string, string> = {
+  new: 'নতুন',
+  confirmed: 'কনফার্ম',
+  packed: 'প্যাকড',
+  shipped: 'কুরিয়ারে',
+  delivered: 'ডেলিভার্ড',
+  returned: 'রিটার্ন',
+  cancelled: 'বাতিল',
+};
 
 type StaffVoiceState =
   | 'idle'
@@ -65,6 +111,7 @@ export function IncomingCallOverlay({
   ringingCall,
   answeredCall,
   customerRecognition = null,
+  recordingConsentEnabled = false,
   answering,
   declining,
   ending,
@@ -82,6 +129,10 @@ export function IncomingCallOverlay({
   const [elapsedSec, setElapsedSec] = useState(0);
   const [voiceState, setVoiceState] = useState<StaffVoiceState>('idle');
   const [micReadyForCallId, setMicReadyForCallId] = useState<string | null>(null);
+  const [prevHistoryOpen, setPrevHistoryOpen] = useState(true);
+  const [prevHistoryLoading, setPrevHistoryLoading] = useState(false);
+  const [prevOrders, setPrevOrders] = useState<OverlayPrevOrder[]>([]);
+  const [prevCalls, setPrevCalls] = useState<OverlayPrevCall[]>([]);
 
   const audioCtxRef = useRef<AudioContext | null>(null);
   const gestureUnlockedRef = useRef(false);
@@ -514,6 +565,116 @@ export function IncomingCallOverlay({
 
   const activeCall = answeredCall || ringingCall;
 
+  // Bounded tenant-isolated lookup of caller's previous orders & recent calls
+  useEffect(() => {
+    const tail = phoneTail10(activeCall?.customerPhone);
+    if (!tenantId || !tail || !activeCall) {
+      setPrevOrders([]);
+      setPrevCalls([]);
+      setPrevHistoryLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setPrevHistoryLoading(true);
+    setPrevHistoryOpen(true);
+
+    const fmtDate = (val: unknown): string => {
+      const d = parseDateValue(val as Parameters<typeof parseDateValue>[0]);
+      if (!d) return '';
+      return d.toLocaleDateString('bn-BD', { day: 'numeric', month: 'short' });
+    };
+
+    void (async () => {
+      try {
+        const [ordersSnap, callsSnap] = await Promise.all([
+          getDocs(
+            query(
+              collection(activeDb, 'tenants', tenantId, 'orders'),
+              orderBy('createdAt', 'desc'),
+              limit(40),
+            ),
+          ).catch(() => null),
+          getDocs(
+            query(
+              collection(activeDb, 'tenants', tenantId, 'calls'),
+              orderBy('startedAt', 'desc'),
+              limit(40),
+            ),
+          ).catch(() => null),
+        ]);
+
+        if (cancelled) return;
+
+        const matchedOrders: OverlayPrevOrder[] = [];
+        if (ordersSnap) {
+          for (const d of ordersSnap.docs) {
+            const data = d.data() as Record<string, unknown>;
+            if (phoneTail10(typeof data.customerPhone === 'string' ? data.customerPhone : '') !== tail) {
+              continue;
+            }
+            matchedOrders.push({
+              id: d.id,
+              orderNumber:
+                typeof data.orderNumber === 'string' && data.orderNumber
+                  ? data.orderNumber
+                  : d.id.slice(0, 6),
+              itemsSummary:
+                typeof data.itemsSummary === 'string' ? data.itemsSummary : '',
+              amountBdt: typeof data.amountBdt === 'number' ? data.amountBdt : 0,
+              status: typeof data.status === 'string' ? data.status : 'new',
+              createdAtLabel: fmtDate(data.createdAt),
+            });
+            if (matchedOrders.length >= 3) break;
+          }
+        }
+
+        const matchedCalls: OverlayPrevCall[] = [];
+        if (callsSnap) {
+          for (const d of callsSnap.docs) {
+            const data = d.data() as Record<string, unknown>;
+            if (phoneTail10(typeof data.customerPhone === 'string' ? data.customerPhone : '') !== tail) {
+              continue;
+            }
+            const staffLabel =
+              typeof data.answeredByName === 'string' && data.answeredByName
+                ? data.answeredByName
+                : typeof data.handoffStaffName === 'string' && data.handoffStaffName
+                  ? data.handoffStaffName
+                  : typeof data.staffName === 'string' && data.staffName
+                    ? data.staffName
+                    : 'AI';
+            matchedCalls.push({
+              id: d.id,
+              summary:
+                typeof data.summary === 'string' && data.summary.trim()
+                  ? data.summary.trim()
+                  : typeof data.callPurpose === 'string' && data.callPurpose.trim()
+                    ? data.callPurpose.trim()
+                    : 'কলের সারাংশ নেই',
+              durationSeconds:
+                typeof data.durationSeconds === 'number' ? data.durationSeconds : 0,
+              staffLabel,
+              status: typeof data.status === 'string' ? data.status : 'completed',
+              createdAtLabel: fmtDate(data.startedAt ?? data.endedAt),
+            });
+            if (matchedCalls.length >= 3) break;
+          }
+        }
+
+        setPrevOrders(matchedOrders);
+        setPrevCalls(matchedCalls);
+      } finally {
+        if (!cancelled) setPrevHistoryLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeDb, tenantId, activeCall?.id, activeCall?.customerPhone]);
+
   const voiceBadgeLabel = (() => {
     switch (voiceState) {
       case 'test_mode':
@@ -598,6 +759,13 @@ export function IncomingCallOverlay({
                 {activeCall.isTest && (
                   <span className="rounded-full bg-[#E9A426] text-[#06231E] px-3 py-1 text-xs font-extrabold">
                     টেস্ট
+                  </span>
+                )}
+
+                {recordingConsentEnabled && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E9A426]/45 bg-[#E9A426]/16 text-[#FFE5A8] px-3 py-1 text-[11px] font-bold">
+                    <span className="h-2 w-2 rounded-full bg-[#E4572E] animate-pulse" />
+                    <span>এই কলটি রেকর্ডিং হচ্ছে</span>
                   </span>
                 )}
               </div>
@@ -742,6 +910,88 @@ export function IncomingCallOverlay({
                         <span className="text-[#7CEAD0]">
                           {customerRecognition.tags.map((t) => `#${t}`).join('  ')}
                         </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* PREVIOUS ORDERS & CALL HISTORY (bounded, tenant-isolated) */}
+              {activeCall.customerPhone && (prevHistoryLoading || prevOrders.length > 0 || prevCalls.length > 0) && (
+                <div className="w-full rounded-[22px] border border-[#FAF6F0]/18 bg-[#0A2E27]/88 backdrop-blur-xl px-4 py-3 text-left space-y-2.5 shadow-[0_18px_40px_-14px_rgba(0,0,0,0.55)]">
+                  <button
+                    type="button"
+                    onClick={() => setPrevHistoryOpen((v) => !v)}
+                    className="w-full flex items-center justify-between gap-2 text-xs font-bold text-[#FFE5A8] cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <History className="h-3.5 w-3.5 text-[#E9A426]" strokeWidth={2} />
+                      <span>
+                        পূর্বের অর্ডার ({toBanglaNumber(prevOrders.length)}) ও কল ({toBanglaNumber(prevCalls.length)})
+                      </span>
+                    </span>
+                    {prevHistoryLoading ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#B9CFC9]" />
+                    ) : prevHistoryOpen ? (
+                      <ChevronUp className="h-4 w-4 text-[#B9CFC9]" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4 text-[#B9CFC9]" />
+                    )}
+                  </button>
+
+                  {prevHistoryOpen && !prevHistoryLoading && (
+                    <div className="space-y-2.5 max-h-44 overflow-y-auto pr-0.5">
+                      {prevOrders.length > 0 && (
+                        <div className="space-y-1.5">
+                          {prevOrders.map((ord) => (
+                            <div
+                              key={ord.id}
+                              className="flex items-center justify-between gap-2 rounded-xl border border-[#FAF6F0]/10 bg-[#06231E]/65 px-3 py-2 text-[11px]"
+                            >
+                              <div className="min-w-0 flex items-center gap-1.5">
+                                <Package className="h-3.5 w-3.5 text-[#E9A426] shrink-0" />
+                                <span className="font-mono font-bold text-[#FAF6F0] shrink-0">
+                                  #{ord.orderNumber}
+                                </span>
+                                <span className="text-[#B9CFC9] truncate">
+                                  {ord.itemsSummary || 'অর্ডার'}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
+                                <span className="font-bold text-[#6EE7A8]">
+                                  {ORDER_STATUS_BN[ord.status] || ord.status}
+                                </span>
+                                <span className="text-[#FAF6F0] font-semibold">
+                                  ৳{toBanglaNumber(ord.amountBdt)}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {prevCalls.length > 0 && (
+                        <div className="space-y-1.5">
+                          {prevCalls.map((pc) => (
+                            <div
+                              key={pc.id}
+                              className="flex items-start justify-between gap-2 rounded-xl border border-[#FAF6F0]/10 bg-[#06231E]/55 px-3 py-1.5 text-[11px]"
+                            >
+                              <div className="min-w-0">
+                                <span className="font-bold text-[#7CEAD0] mr-1.5">
+                                  {pc.staffLabel}
+                                </span>
+                                <span className="text-[#D3E3DE] line-clamp-1">
+                                  {pc.summary}
+                                </span>
+                              </div>
+                              <span className="text-[#B9CFC9] shrink-0 tabular-nums">
+                                {pc.createdAtLabel ? `${pc.createdAtLabel} · ` : ''}
+                                {toBanglaNumber(formatDurationDigits(pc.durationSeconds))}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
                       )}
                     </div>
                   )}

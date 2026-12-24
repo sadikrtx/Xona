@@ -326,6 +326,7 @@ export function mapIncomingCallToTenantCall(
     unanswered: [],
     customerName: inc.customerName || 'কাস্টমার',
     customerPhone: inc.customerPhone ?? null,
+    orderId: inc.orderId ?? null,
     recordingUrl: null,
     answeredByName: inc.answeredByName ?? null,
     isTest: Boolean(inc.isTest),
@@ -570,13 +571,33 @@ export function sanitizeTelHref(phone?: string | null): string | null {
   return `tel:${cleaned}`;
 }
 
-export function isSafeRecordingUrl(url?: string | null): url is string {
+export function isSafeRecordingUrl(
+  url?: string | null,
+  tenantId?: string | null,
+): url is string {
   if (!url || typeof url !== 'string') return false;
   const trimmed = url.trim();
   if (!trimmed.startsWith('https://')) return false;
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:';
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    // Enforce tenant path scoping for Firebase/GCS storage URLs when tenantId is provided
+    if (
+      tenantId &&
+      (host === 'firebasestorage.googleapis.com' ||
+        host === 'storage.googleapis.com' ||
+        host.endsWith('.firebasestorage.app'))
+    ) {
+      const safeTid = tenantId.trim();
+      if (!safeTid) return false;
+      const decodedPath = decodeURIComponent(parsed.pathname);
+      const hasTenantPrefix =
+        decodedPath.includes(`/tenants/${safeTid}/`) ||
+        decodedPath.includes(`/o/tenants/${safeTid}/`);
+      if (!hasTenantPrefix) return false;
+    }
+    return true;
   } catch {
     return false;
   }

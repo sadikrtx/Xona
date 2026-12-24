@@ -85,6 +85,7 @@ interface TenantLiveCallTabProps {
   prefillDial?: {
     phone: string;
     name?: string | null;
+    orderId?: string | null;
     mode?: 'staff' | 'sim' | 'ai';
     nonce: number;
   } | null;
@@ -184,6 +185,7 @@ export function TenantLiveCallTab({
   const [localPrefill, setLocalPrefill] = useState<{
     phone: string;
     name?: string | null;
+    orderId?: string | null;
     mode?: 'staff' | 'sim' | 'ai';
     nonce: number;
   } | null>(prefillDial);
@@ -1337,6 +1339,7 @@ export function TenantLiveCallTab({
           recentPhones={mergedRecentPhones}
           prefillPhone={localPrefill?.phone ?? null}
           prefillName={localPrefill?.name ?? null}
+          prefillOrderId={localPrefill?.orderId ?? null}
           prefillMode={localPrefill?.mode ?? null}
           onClearPrefill={() => {
             setLocalPrefill(null);

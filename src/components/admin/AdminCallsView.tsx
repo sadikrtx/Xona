@@ -39,8 +39,10 @@ import {
   formatCallTime,
   formatDurationDigits,
   getCallDate,
+  getCallOutcomeBadgeMeta,
   getCallTimestampMs,
   getSummaryFirstLine,
+  isSafeRecordingUrl,
   mergeCallTimelines,
 } from '../../lib/callHistoryUtils';
 import { getTimestampMs } from '../../lib/staffUtils';
@@ -150,6 +152,8 @@ export function AdminCallsView({
           typeof data.customerPhone === 'string' ? data.customerPhone : null,
         recordingUrl:
           typeof data.recordingUrl === 'string' ? data.recordingUrl : null,
+        staffName: typeof data.staffName === 'string' ? data.staffName : null,
+        orderId: typeof data.orderId === 'string' ? data.orderId : null,
         answeredByName:
           typeof data.answeredByName === 'string'
             ? data.answeredByName
@@ -839,15 +843,37 @@ export function AdminCallsView({
                       </span>
                       {call.customerName && <span>· {call.customerName}</span>}
                       {call.customerPhone && <span>· {call.customerPhone}</span>}
-                      {(call.answeredByName || call.handoffStaffName) && (
+                      {(call.answeredByName || call.handoffStaffName || call.staffName) ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-[#2FBF71]/14 px-2 py-0.5 text-[11px] font-semibold text-[#177442] dark:text-[#7CE8AB]">
                           <UserCheck className="h-3 w-3" strokeWidth={2} />
-                          <span>ধরেছেন: {call.answeredByName || call.handoffStaffName}</span>
+                          <span>
+                            {call.direction === 'outbound' ? 'করেছেন' : 'ধরেছেন'}:{' '}
+                            {call.answeredByName || call.handoffStaffName || call.staffName}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center rounded-full bg-[#0E6B5C]/12 dark:bg-[#FAF6F0]/10 px-2 py-0.5 text-[11px] font-semibold text-[#355952] dark:text-[#C5DBD5]">
+                          AI
                         </span>
                       )}
-                      {call.status === 'missed' && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-[#E4572E]/14 px-2 py-0.5 text-[11px] font-semibold text-[#C23E1A] dark:text-[#FFB09A]">
-                          মিসড হ্যান্ডঅফ
+                      {call.orderId && (
+                        <span className="inline-flex items-center rounded-full border border-[#E9A426]/40 bg-[#E9A426]/12 px-2 py-0.5 text-[11px] font-mono font-bold text-[#8F5F09] dark:text-[#FFE5A8]">
+                          #{call.orderId}
+                        </span>
+                      )}
+                      {(() => {
+                        const outcomeBadge = getCallOutcomeBadgeMeta(call);
+                        return (
+                          <span
+                            className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${outcomeBadge.className}`}
+                          >
+                            {outcomeBadge.label}
+                          </span>
+                        );
+                      })()}
+                      {isSafeRecordingUrl(call.recordingUrl, call.tenantId) && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[#0E6B5C]/14 px-2 py-0.5 text-[11px] font-semibold text-[#0E6B5C] dark:text-[#7CEAD0]">
+                          রেকর্ডিং
                         </span>
                       )}
                     </p>

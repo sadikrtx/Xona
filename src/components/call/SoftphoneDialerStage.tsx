@@ -89,6 +89,7 @@ interface SoftphoneDialerStageProps {
   recentPhones: string[];
   prefillPhone?: string | null;
   prefillName?: string | null;
+  prefillOrderId?: string | null;
   prefillMode?: 'staff' | 'sim' | 'ai' | null;
   onClearPrefill?: () => void;
   onNavigateTab: (tab: TenantTabId) => void;
@@ -114,6 +115,7 @@ export function SoftphoneDialerStage({
   recentPhones,
   prefillPhone,
   prefillName,
+  prefillOrderId = null,
   prefillMode = null,
   onClearPrefill,
   onNavigateTab,
@@ -285,6 +287,7 @@ export function SoftphoneDialerStage({
       const norm = normalizeBdPhone(prefillPhone);
       setPhoneInput(norm.valid ? norm.normalized : prefillPhone);
       if (prefillName) setCustomerName(prefillName);
+      if (prefillOrderId) setSimOrderId(prefillOrderId);
       setPhoneError(null);
       setDncOverrideConfirmed(false);
       if (phase !== 'idle') {
@@ -312,6 +315,7 @@ export function SoftphoneDialerStage({
     phase,
     prefillMode,
     prefillName,
+    prefillOrderId,
     prefillPhone,
     simFinishedSummary,
     sipReadyCheck.ready,
@@ -497,6 +501,7 @@ export function SoftphoneDialerStage({
     try {
       let savedCallId = '';
       if (modeUsed === 'staff') {
+        const cleanOrderId = simOrderId.trim() || null;
         savedCallId = `sip_${startedMs}_${Math.random().toString(36).slice(2, 7)}`;
         await setDoc(doc(db, 'tenants', tenantId, 'calls', savedCallId), {
           tenantId,
@@ -507,6 +512,7 @@ export function SoftphoneDialerStage({
           minutesUsed: 0,
           customerPhone: targetPhone,
           ...(cleanCustomerName ? { customerName: cleanCustomerName } : {}),
+          ...(cleanOrderId ? { orderId: cleanOrderId } : {}),
           staffName: myName,
           staffExtension: myExtension,
           staffUid: myUid,
@@ -1368,6 +1374,30 @@ export function SoftphoneDialerStage({
                     ))}
                   </div>
 
+                  {/* Optional linked order badge for staff browser calls */}
+                  {dialMode === 'staff' && (customerName.trim() || simOrderId.trim()) && (
+                    <div className="max-w-[300px] mx-auto flex flex-wrap items-center justify-center gap-2 text-[11px] text-[#B9CFC9]">
+                      {customerName.trim() && (
+                        <span className="rounded-full border border-[#FAF6F0]/18 bg-[#0A2E27]/80 px-2.5 py-0.5 font-semibold text-[#FAF6F0]">
+                          {customerName.trim()}
+                        </span>
+                      )}
+                      {simOrderId.trim() && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-[#E9A426]/40 bg-[#E9A426]/14 px-2.5 py-0.5 font-mono font-bold text-[#FFE5A8]">
+                          <span>#{simOrderId.trim()}</span>
+                          <button
+                            type="button"
+                            onClick={() => setSimOrderId('')}
+                            aria-label="অর্ডার লিংক মুছুন"
+                            className="ml-0.5 text-[#E9A426] hover:text-[#FAF6F0] cursor-pointer"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      )}
+                    </div>
+                  )}
+
                   {/* Optional Caller Context Sent to Android Phone Overlay Card */}
                   {dialMode === 'sim' && (
                     <div className="max-w-md mx-auto space-y-2.5 pt-1 text-left">
@@ -1637,6 +1667,13 @@ export function SoftphoneDialerStage({
                 কলটি আপনার Android ফোনে চলছে। ফোনের হ্যান্ডসেটে কথা বলুন — কল শেষ হলে ফলাফল স্বয়ংক্রিয়ভাবে কল হিস্ট্রিতে (SIM চ্যানেল) যুক্ত হবে।
               </p>
 
+              {tenant?.recordingConsentEnabled === true && (
+                <div className="inline-flex items-center gap-2 rounded-full border border-[#E9A426]/45 bg-[#E9A426]/14 px-3.5 py-1 text-[11px] font-semibold text-[#FFE5A8]">
+                  <span className="h-2 w-2 rounded-full bg-[#E4572E] animate-pulse" />
+                  <span>এই কলটি রেকর্ডিং হচ্ছে</span>
+                </div>
+              )}
+
               {(!activeSimCommand || activeSimCommand.status === 'pending') && (
                 <button
                   type="button"
@@ -1709,12 +1746,28 @@ export function SoftphoneDialerStage({
                 </div>
               ) : null}
 
+              {/* Recording notice ONLY when tenant recordingConsentEnabled is ON */}
+              {tenant?.recordingConsentEnabled === true && (
+                <div className="inline-flex items-center gap-2 rounded-full border border-[#E9A426]/45 bg-[#E9A426]/14 px-3.5 py-1 text-[11px] font-semibold text-[#FFE5A8]">
+                  <span className="h-2 w-2 rounded-full bg-[#E4572E] animate-pulse" />
+                  <span>এই কলটি রেকর্ডিং হচ্ছে</span>
+                </div>
+              )}
+
               <div>
                 <p className="font-mono text-2xl sm:text-3xl font-extrabold tracking-wide text-[#FAF6F0] tabular-nums">
                   {activeTargetPhone}
                 </p>
                 {customerName.trim() && (
-                  <p className="mt-0.5 text-sm text-[#B9CFC9]">{customerName.trim()}</p>
+                  <p className="mt-0.5 text-sm text-[#B9CFC9]">
+                    {customerName.trim()}
+                    {simOrderId.trim() ? ` · #${simOrderId.trim()}` : ''}
+                  </p>
+                )}
+                {!customerName.trim() && simOrderId.trim() && (
+                  <p className="mt-0.5 font-mono text-xs font-semibold text-[#E9A426]">
+                    অর্ডার: #{simOrderId.trim()}
+                  </p>
                 )}
                 <p className="mt-1.5 text-sm font-semibold text-[#E9A426]">{phaseLabel}</p>
               </div>

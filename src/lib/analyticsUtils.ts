@@ -81,6 +81,7 @@ export interface StaffPerformanceRow {
   name: string;
   extension: number;
   answeredCount: number;
+  madeCount: number;
   missedWhileAvailableCount: number;
   avgTalkSeconds: number;
   totalTalkSeconds: number;
@@ -559,6 +560,7 @@ export function buildAnalyticsReport(input: BuildAnalyticsInput): AnalyticsRepor
       name: s.name,
       extension: s.extension,
       answeredCount: 0,
+      madeCount: 0,
       missedWhileAvailableCount: 0,
       avgTalkSeconds: 0,
       totalTalkSeconds: 0,
@@ -584,6 +586,7 @@ export function buildAnalyticsReport(input: BuildAnalyticsInput): AnalyticsRepor
         name: inc.answeredByName || 'স্টাফ',
         extension: 0,
         answeredCount: 0,
+        madeCount: 0,
         missedWhileAvailableCount: 0,
         avgTalkSeconds: 0,
         totalTalkSeconds: 0,
@@ -614,21 +617,50 @@ export function buildAnalyticsReport(input: BuildAnalyticsInput): AnalyticsRepor
   for (const call of filteredCalls) {
     if (call.incomingCallId && countedIncomingIds.has(call.incomingCallId)) continue;
     if (!call.staffUid) continue;
-    if (isCallMissed(call)) continue;
-    const row = staffPerfMap.get(call.staffUid);
-    if (row) {
-      row.answeredCount += 1;
-      row.totalTalkSeconds += Math.max(0, Math.floor(Number(call.durationSeconds) || 0));
+    const lowerSource = (call.source || '').toLowerCase();
+    const isOutboundHuman =
+      call.direction === 'outbound' &&
+      lowerSource !== 'sip-ai-outbound' &&
+      lowerSource !== 'campaign';
+    let row = staffPerfMap.get(call.staffUid);
+    if (!row) {
+      row = {
+        uid: call.staffUid,
+        name: call.staffName || 'স্টাফ',
+        extension: Number(call.staffExtension) || 0,
+        answeredCount: 0,
+        madeCount: 0,
+        missedWhileAvailableCount: 0,
+        avgTalkSeconds: 0,
+        totalTalkSeconds: 0,
+      };
+      staffPerfMap.set(call.staffUid, row);
     }
+    if (isOutboundHuman) {
+      row.madeCount += 1;
+      if (!isCallMissed(call)) {
+        row.totalTalkSeconds += Math.max(0, Math.floor(Number(call.durationSeconds) || 0));
+      }
+      continue;
+    }
+    if (isCallMissed(call)) continue;
+    row.answeredCount += 1;
+    row.totalTalkSeconds += Math.max(0, Math.floor(Number(call.durationSeconds) || 0));
   }
 
   const staffPerformance = Array.from(staffPerfMap.values())
-    .map((row) => ({
-      ...row,
-      avgTalkSeconds:
-        row.answeredCount > 0 ? Math.round(row.totalTalkSeconds / row.answeredCount) : 0,
-    }))
-    .sort((a, b) => b.answeredCount - a.answeredCount || b.totalTalkSeconds - a.totalTalkSeconds);
+    .map((row) => {
+      const handled = row.answeredCount + row.madeCount;
+      return {
+        ...row,
+        avgTalkSeconds: handled > 0 ? Math.round(row.totalTalkSeconds / handled) : 0,
+      };
+    })
+    .sort(
+      (a, b) =>
+        b.answeredCount + b.madeCount - (a.answeredCount + a.madeCount) ||
+        b.totalTalkSeconds - a.totalTalkSeconds,
+    );
 
   // Money & Low-balance forecast strictly from real paid/approved billingOrders + real minutesUsed
   const paidOrders = billingOrders.filter(

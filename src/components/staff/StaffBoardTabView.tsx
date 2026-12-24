@@ -749,13 +749,13 @@ export function StaffBoardTabView({
         </div>
       )}
 
-      {/* RING-GROUP LANE */}
+      {/* CALL GROUP (SIMULTANEOUS RING + DUPLICATE LOCK) */}
       <section className="xona-glass p-4 sm:p-5 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2.5">
             <Radio className="h-4 w-4 text-[#E9A426]" strokeWidth={2} />
             <h2 className="font-serif-bn text-base sm:text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
-              রিং গ্রুপ লেন ({toBanglaNumber(ringGroupMembers.length)})
+              কল গ্রুপ ({toBanglaNumber(ringGroupMembers.length)})
             </h2>
             <span
               className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
@@ -770,9 +770,24 @@ export function StaffBoardTabView({
           </div>
           <p className="text-xs text-[#4C7169] dark:text-[#B9CFC9]">
             {officeStatus.isOpen
-              ? 'ইনকামিং কল এলে রিং গ্রুপের উপলব্ধ সদস্যদের স্ক্রিনে একসাথে রিং যাবে।'
+              ? 'এক নাম্বারে পুরো টিমে একসাথে রিং · যিনি আগে ধরবেন কলটি লক হবে (ডুপ্লিকেট সুরক্ষা)।'
               : officeStatus.detail}
           </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] text-[#355952] dark:text-[#B9CFC9]">
+          <div className="rounded-xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#0E6B5C]/[0.03] dark:bg-[#06231E]/45 px-3 py-2">
+            <span className="font-bold text-[#06231E] dark:text-[#FAF6F0] block">১. একসাথে রিং</span>
+            <span>সব সক্রিয় সদস্যের স্ক্রিনে রিং যাবে।</span>
+          </div>
+          <div className="rounded-xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#0E6B5C]/[0.03] dark:bg-[#06231E]/45 px-3 py-2">
+            <span className="font-bold text-[#06231E] dark:text-[#FAF6F0] block">২. প্রথম উত্তরদাতা লক</span>
+            <span>একজন ধরলে অন্যদের রিং সাথে সাথে বন্ধ।</span>
+          </div>
+          <div className="rounded-xl border border-[#0E6B5C]/12 dark:border-[#FAF6F0]/10 bg-[#0E6B5C]/[0.03] dark:bg-[#06231E]/45 px-3 py-2">
+            <span className="font-bold text-[#06231E] dark:text-[#FAF6F0] block">৩. ৪৫ সে. টাইমআউট</span>
+            <span>কেউ না ধরলে মিসড কলে যুক্ত হবে।</span>
+          </div>
         </div>
 
         {ringGroupMembers.length === 0 ? (

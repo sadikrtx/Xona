@@ -25,6 +25,7 @@ import {
   setDoc,
   Timestamp,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSiteSettings } from '../../contexts/SiteSettingsContext';
@@ -690,6 +691,56 @@ export function CampaignRunnerStage({
           source: 'campaign',
         }).catch(() => undefined);
 
+        // Sync confirmed / cancelled / reschedule result back to the matching tenant order
+        let orderSyncDetail = '';
+        if (
+          nextItem.orderId?.trim() &&
+          (finalQueueStatus === 'confirmed' ||
+            finalQueueStatus === 'cancelled' ||
+            finalQueueStatus === 'callback')
+        ) {
+          try {
+            const ordSnap = await getDocs(
+              query(
+                collection(db, 'tenants', tenantId, 'orders'),
+                where('orderNumber', '==', nextItem.orderId.trim()),
+                limit(1),
+              ),
+            );
+            if (!ordSnap.empty) {
+              const ordDoc = ordSnap.docs[0];
+              const existingData = ordDoc.data() as Record<string, unknown>;
+              const prevNote =
+                typeof existingData.note === 'string' ? existingData.note.trim() : '';
+              const outcomeTag =
+                finalQueueStatus === 'confirmed'
+                  ? 'AI কল কনফার্ম'
+                  : finalQueueStatus === 'cancelled'
+                    ? 'AI কল বাতিল'
+                    : 'AI কল রিশিডিউল/কলব্যাক';
+              const appended = finalNote ? `${outcomeTag}: ${finalNote}` : outcomeTag;
+              const nextNote = [prevNote, appended].filter(Boolean).join(' | ').slice(0, 500);
+              const nextStatus =
+                finalQueueStatus === 'confirmed'
+                  ? 'confirmed'
+                  : finalQueueStatus === 'cancelled'
+                    ? 'cancelled'
+                    : typeof existingData.status === 'string'
+                      ? existingData.status
+                      : 'new';
+              await updateDoc(doc(db, 'tenants', tenantId, 'orders', ordDoc.id), {
+                status: nextStatus,
+                note: nextNote,
+                ...(callDocId ? { callId: callDocId } : {}),
+                updatedAt: serverTimestamp(),
+              });
+              orderSyncDetail = `অর্ডার #${nextItem.orderId.trim()} আপডেট হয়েছে`;
+            }
+          } catch (err) {
+            console.warn('Could not sync AI call outcome to order:', err);
+          }
+        }
+
         // Create callback ticket in লাইভ কল -> কলব্যাক if customer asked for callback
         if (finalQueueStatus === 'callback') {
           const cbId = `cb_${callStartedMs}_${Math.random().toString(36).slice(2, 7)}`;
@@ -777,7 +828,7 @@ export function CampaignRunnerStage({
               : finalQueueStatus === 'cancelled' || finalQueueStatus === 'failed'
                 ? 'bad'
                 : 'warn',
-          detail: finalNote || undefined,
+          detail: [finalNote, orderSyncDetail].filter(Boolean).join(' · ') || undefined,
         });
 
         setActiveItem(null);
@@ -915,7 +966,7 @@ export function CampaignRunnerStage({
           orderId: item.orderId || null,
           outcome,
           transcript: payload.transcript,
-          summary: `${camp.name}${item.orderId ? ` · #${item.orderId}` : ''}`,
+          summary: `${camp.name}${item.orderId ? ` · #${item.orderId}` : ''} · ${getQueueStatusMeta(outcome).label}`,
           startedAt: startedTs,
           endedAt: serverTimestamp(),
         });

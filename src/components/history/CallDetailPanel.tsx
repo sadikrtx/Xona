@@ -22,6 +22,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { analyzeCall } from '../../lib/callAnalysisUtils';
 import {
   formatBanglaDateTimeWithSeparator,
   formatBanglaWeekdayDate,
@@ -57,7 +58,7 @@ interface CallDetailPanelProps {
   deleting?: boolean;
   canDialInApp?: boolean;
   supervisorLogs?: SupervisorLogRecord[];
-  onDialInApp?: (phone: string, customerName?: string | null) => void;
+  onDialInApp?: (phone: string, customerName?: string | null, orderId?: string | null) => void;
   onClose: () => void;
   onTeachQuestion?: (question: string) => void;
   onDeleteCall?: (call: TenantCallRecord) => Promise<void>;
@@ -209,7 +210,7 @@ export function CallDetailPanel({
         ),
       )
     : [];
-  const hasRecording = isSafeRecordingUrl(call.recordingUrl);
+  const hasRecording = isSafeRecordingUrl(call.recordingUrl, call.tenantId);
 
   const handleCopyTranscript = async () => {
     if (!call.transcript?.trim()) return;
@@ -312,6 +313,11 @@ export function CallDetailPanel({
                 </span>
               </span>
             )}
+            {call.orderId && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-[#E9A426]/45 bg-[#E9A426]/14 text-[#8F5F09] dark:text-[#FFE5A8] px-3 py-1 font-mono font-bold">
+                <span>অর্ডার: #{call.orderId}</span>
+              </span>
+            )}
             {call.callPurpose && (
               <span className="inline-flex items-center gap-1 rounded-full border border-[#E9A426]/35 bg-[#E9A426]/12 text-[#9A650B] dark:text-[#E9A426] px-3 py-1">
                 <span>{call.callPurpose}</span>
@@ -357,7 +363,7 @@ export function CallDetailPanel({
             {customerPhone && canDialInApp && onDialInApp ? (
               <button
                 type="button"
-                onClick={() => onDialInApp(customerPhone, call.customerName)}
+                onClick={() => onDialInApp(customerPhone, call.customerName, call.orderId ?? null)}
                 className="xona-btn-primary px-3.5 py-2 text-xs shrink-0 cursor-pointer"
               >
                 <Phone className="h-3.5 w-3.5" strokeWidth={2.1} />
@@ -395,6 +401,47 @@ export function CallDetailPanel({
             )}
           </div>
         </section>
+
+        {/* Per-Call AI Analysis: Customer Want, Sentiment, Next Action */}
+        {(() => {
+          const analysis = analyzeCall(call);
+          return (
+            <section className="space-y-2">
+              <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-[#0E6B5C] dark:text-[#E9A426]">
+                <Sparkles className="h-3.5 w-3.5" strokeWidth={1.9} />
+                <span>AI কল বিশ্লেষণ</span>
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.03] dark:bg-[#06231E]/55 p-3.5 space-y-1">
+                  <p className="text-[11px] font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+                    ক্রেতার চাহিদা
+                  </p>
+                  <p className="text-xs sm:text-sm font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                    {analysis.customerWant}
+                  </p>
+                </div>
+                <div className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.03] dark:bg-[#06231E]/55 p-3.5 space-y-1">
+                  <p className="text-[11px] font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+                    মনোভাব (সেন্টিমেন্ট)
+                  </p>
+                  <span
+                    className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold ${analysis.sentimentClass}`}
+                  >
+                    {analysis.sentimentLabel}
+                  </span>
+                </div>
+                <div className="sm:col-span-2 rounded-2xl border border-[#E9A426]/30 bg-[#E9A426]/[0.07] dark:bg-[#0A2E27]/70 p-3.5 space-y-1">
+                  <p className="text-[11px] font-semibold text-[#8F5F09] dark:text-[#FFE5A8]">
+                    পরবর্তী করণীয়
+                  </p>
+                  <p className="text-xs sm:text-sm font-semibold text-[#06231E] dark:text-[#FAF6F0]">
+                    {analysis.nextAction}
+                  </p>
+                </div>
+              </div>
+            </section>
+          );
+        })()}
 
         {/* Recording Section */}
         <section className="space-y-2">

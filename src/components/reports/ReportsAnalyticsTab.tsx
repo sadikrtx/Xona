@@ -1260,16 +1260,40 @@ export function ReportsAnalyticsTab({
               )}
             </section>
 
-            {/* Staff Performance */}
+            {/* Team Call Report (Staff Performance) */}
             <section className="lg:col-span-6 xona-glass p-5 sm:p-6 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0] flex items-center gap-2">
-                  <Users className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" />
-                  <span>স্টাফ পারফরম্যান্স</span>
-                </h2>
-                <span className="text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9] xona-digits tabular-nums">
-                  {formatBnNumber(report.staffPerformance.length)} জন সদস্য
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0] flex items-center gap-2">
+                    <Users className="h-4 w-4 text-[#0E6B5C] dark:text-[#E9A426]" />
+                    <span>টিম কল রিপোর্ট</span>
+                  </h2>
+                  <span className="text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9] xona-digits tabular-nums">
+                    ({formatBnNumber(report.staffPerformance.length)})
+                  </span>
+                </div>
+                <div className="inline-flex items-center gap-1 rounded-xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/50 p-0.5">
+                  {(
+                    [
+                      { id: 'today', label: 'আজ' },
+                      { id: '7d', label: 'সপ্তাহ' },
+                      { id: '30d', label: 'মাস' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setPreset(opt.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                        preset === opt.id
+                          ? 'bg-[#0E6B5C] text-[#FAF6F0] dark:bg-[#E9A426] dark:text-[#06231E]'
+                          : 'text-[#355952] dark:text-[#B9CFC9] hover:text-[#06231E] dark:hover:text-[#FAF6F0]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               {report.staffPerformance.length === 0 ? (
@@ -1281,35 +1305,59 @@ export function ReportsAnalyticsTab({
                   {report.staffPerformance.map((member) => (
                     <div
                       key={member.uid}
-                      className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                      className="py-3 flex flex-col gap-1.5"
                     >
-                      <div className="min-w-0">
+                      <div className="flex items-center justify-between gap-2 min-w-0">
                         <p className="text-sm font-bold text-[#06231E] dark:text-[#FAF6F0] truncate">
                           {member.name}
                           {member.extension > 0 && (
                             <span className="ml-2 text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9] xona-digits tabular-nums">
-                              এক্সটেনশন {toBanglaNumber(String(member.extension))}
+                              Ext {toBanglaNumber(String(member.extension))}
                             </span>
                           )}
                         </p>
+                        <span className="text-[11px] font-semibold text-[#4C7169] dark:text-[#B9CFC9] xona-digits tabular-nums shrink-0">
+                          মোট: {toBanglaNumber(formatDurationDigits(member.totalTalkSeconds))}
+                        </span>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-3 text-xs xona-digits tabular-nums">
-                        <span className="text-[#1A7D48] dark:text-[#6EE7A8] font-bold">
-                          ধরেছেন: {formatBnNumber(member.answeredCount)}
-                        </span>
-                        <span
-                          className={
+                      <div className="grid grid-cols-4 gap-2 text-[11px] xona-digits tabular-nums">
+                        <div className="rounded-lg bg-[#2FBF71]/10 px-2 py-1">
+                          <span className="block text-[10px] text-[#355952] dark:text-[#B9CFC9]">ধরেছেন</span>
+                          <span className="font-bold text-[#1A7D48] dark:text-[#6EE7A8]">
+                            {formatBnNumber(member.answeredCount)}
+                          </span>
+                        </div>
+                        <div className="rounded-lg bg-[#0E6B5C]/10 dark:bg-[#0E6B5C]/30 px-2 py-1">
+                          <span className="block text-[10px] text-[#355952] dark:text-[#B9CFC9]">করেছেন</span>
+                          <span className="font-bold text-[#0E6B5C] dark:text-[#7CEAD0]">
+                            {formatBnNumber(member.madeCount)}
+                          </span>
+                        </div>
+                        <div className="rounded-lg bg-[#E9A426]/10 px-2 py-1">
+                          <span className="block text-[10px] text-[#355952] dark:text-[#B9CFC9]">গড়</span>
+                          <span className="font-bold text-[#8F5F09] dark:text-[#FFE5A8]">
+                            {toBanglaNumber(formatDurationDigits(member.avgTalkSeconds))}
+                          </span>
+                        </div>
+                        <div
+                          className={`rounded-lg px-2 py-1 ${
                             member.missedWhileAvailableCount > 0
-                              ? 'text-[#E4572E] font-bold'
-                              : 'text-[#4C7169] dark:text-[#B9CFC9]'
-                          }
+                              ? 'bg-[#E4572E]/12'
+                              : 'bg-[#0E6B5C]/[0.05] dark:bg-[#FAF6F0]/[0.05]'
+                          }`}
                         >
-                          মিসড: {formatBnNumber(member.missedWhileAvailableCount)}
-                        </span>
-                        <span className="text-[#274640] dark:text-[#FAF6F0] font-semibold">
-                          গড়: {toBanglaNumber(formatDurationDigits(member.avgTalkSeconds))}
-                        </span>
+                          <span className="block text-[10px] text-[#355952] dark:text-[#B9CFC9]">মিসড</span>
+                          <span
+                            className={`font-bold ${
+                              member.missedWhileAvailableCount > 0
+                                ? 'text-[#E4572E]'
+                                : 'text-[#4C7169] dark:text-[#B9CFC9]'
+                            }`}
+                          >
+                            {formatBnNumber(member.missedWhileAvailableCount)}
+                          </span>
+                        </div>
                       </div>
                     </div>
                   ))}

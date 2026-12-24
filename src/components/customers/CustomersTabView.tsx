@@ -553,11 +553,18 @@ export const CustomersTabView: React.FC<CustomersTabViewProps> = ({
               .toUpperCase();
 
             return (
-              <button
+              <div
                 key={c.id}
-                type="button"
+                role="button"
+                tabIndex={0}
                 onClick={() => setSelectedCustomerId(c.id)}
-                className={`w-full text-left rounded-2xl border p-4 transition-all hover:shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedCustomerId(c.id);
+                  }
+                }}
+                className={`w-full text-left rounded-2xl border p-4 transition-all hover:shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer ${
                   c.doNotCall
                     ? 'border-[#E4572E]/40 bg-[#FFF7F5] dark:bg-[#231210]'
                     : 'border-[#D8CBBB] dark:border-[#17463E] bg-[#FFFFFF] dark:bg-[#0B2823] hover:border-[#0E6B5C]'
@@ -607,7 +614,7 @@ export const CustomersTabView: React.FC<CustomersTabViewProps> = ({
                   </div>
                 </div>
 
-                {/* Right Ledger Metrics */}
+                {/* Right Ledger Metrics + One-Click Human Call */}
                 <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0 border-t sm:border-t-0 pt-2.5 sm:pt-0 border-[#D8CBBB]/60 dark:border-[#17463E]/60">
                   <div className="flex items-center gap-3 text-xs xona-digits">
                     <span className="inline-flex items-center gap-1 font-bold">
@@ -624,11 +631,26 @@ export const CustomersTabView: React.FC<CustomersTabViewProps> = ({
                     )}
                   </div>
 
-                  <div className="text-sm font-extrabold xona-digits text-[#06231E] dark:text-[#E9A426]">
-                    {(c.totalValueBdt || 0) > 0 ? formatBdtCompact(c.totalValueBdt) : '—'}
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-sm font-extrabold xona-digits text-[#06231E] dark:text-[#E9A426]">
+                      {(c.totalValueBdt || 0) > 0 ? formatBdtCompact(c.totalValueBdt) : '—'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDialCustomer(c.normalizedPhone, c.name || '', 'staff');
+                      }}
+                      title="সরাসরি মানুষের কল করুন"
+                      aria-label={`${c.name || c.normalizedPhone} কে সরাসরি কল করুন`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0E6B5C] hover:bg-[#0B564A] dark:bg-[#E9A426] dark:text-[#06231E] text-[#FAF6F0] text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      <PhoneCall className="w-3.5 h-3.5 shrink-0" />
+                      <span>কল</span>
+                    </button>
                   </div>
                 </div>
-              </button>
+              </div>
             );
           })}
 

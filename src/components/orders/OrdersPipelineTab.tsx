@@ -40,7 +40,7 @@ import {
 interface OrdersPipelineTabProps {
   tenant: TenantRecord | null;
   currentUid: string;
-  onDialInApp?: (phone: string) => void;
+  onDialInApp?: (phone: string, name?: string | null, orderId?: string | null) => void;
   onSavedToast: (msg: string) => void;
 }
 
@@ -584,11 +584,15 @@ export function OrdersPipelineTab({
                             {onDialInApp && (
                               <button
                                 type="button"
-                                onClick={() => onDialInApp(ord.customerPhone)}
-                                aria-label="কল করুন"
-                                className="p-1 rounded-lg text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/10 cursor-pointer"
+                                onClick={() =>
+                                  onDialInApp(ord.customerPhone, ord.customerName, ord.orderNumber)
+                                }
+                                title="সরাসরি কল করুন"
+                                aria-label="সরাসরি কল করুন"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#0E6B5C]/25 dark:border-[#E9A426]/35 text-[11px] font-bold text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/10 cursor-pointer"
                               >
-                                <Phone className="h-3.5 w-3.5" />
+                                <Phone className="h-3 w-3" />
+                                <span>কল</span>
                               </button>
                             )}
                             <button
@@ -694,11 +698,14 @@ export function OrdersPipelineTab({
                                 {onDialInApp && (
                                   <button
                                     type="button"
-                                    onClick={() => onDialInApp(ord.customerPhone)}
-                                    aria-label="কল করুন"
-                                    className="p-1.5 rounded-lg border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/10 cursor-pointer"
+                                    onClick={() =>
+                                      onDialInApp(ord.customerPhone, ord.customerName, ord.orderNumber)
+                                    }
+                                    aria-label="সরাসরি কল করুন"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#0E6B5C]/25 dark:border-[#E9A426]/35 text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/10 cursor-pointer"
                                   >
                                     <Phone className="h-3.5 w-3.5" />
+                                    <span>কল</span>
                                   </button>
                                 )}
                                 {stageGroup.next && (
@@ -768,11 +775,14 @@ export function OrdersPipelineTab({
                           {onDialInApp && (
                             <button
                               type="button"
-                              onClick={() => onDialInApp(ord.customerPhone)}
-                              aria-label="কল করুন"
-                              className="p-1.5 rounded-lg border border-[#0E6B5C]/20 dark:border-[#FAF6F0]/15 text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/10 cursor-pointer"
+                              onClick={() =>
+                                onDialInApp(ord.customerPhone, ord.customerName, ord.orderNumber)
+                              }
+                              aria-label="সরাসরি কল করুন"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#0E6B5C]/25 dark:border-[#E9A426]/35 text-xs font-bold text-[#0E6B5C] dark:text-[#E9A426] hover:bg-[#0E6B5C]/10 cursor-pointer"
                             >
                               <Phone className="h-3.5 w-3.5" />
+                              <span>কল</span>
                             </button>
                           )}
                           {st.next && (

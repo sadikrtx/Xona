@@ -213,6 +213,7 @@ export function TenantPanel() {
   const [prefillDial, setPrefillDial] = useState<{
     phone: string;
     name?: string | null;
+    orderId?: string | null;
     mode?: 'staff' | 'sim' | 'ai';
     nonce: number;
   } | null>(null);
@@ -1298,8 +1299,14 @@ export function TenantPanel() {
                     isSipSoftphoneReady(sipSettings).ready ||
                     evaluateSimGatewayStatus(simGatewayLink, nowTick).canDial
                   }
-                  onDialInApp={(phone, name) => {
-                    setPrefillDial({ phone, name, nonce: Date.now() });
+                  onDialInApp={(phone, name, orderId) => {
+                    setPrefillDial({
+                      phone,
+                      name: name ?? null,
+                      orderId: orderId ?? null,
+                      mode: 'staff',
+                      nonce: Date.now(),
+                    });
                     selectTab('live-calls', 'dialer');
                   }}
                 />
@@ -1324,8 +1331,14 @@ export function TenantPanel() {
                 <OrdersPipelineTab
                   tenant={tenant}
                   currentUid={user?.uid ?? ''}
-                  onDialInApp={(phone) => {
-                    setPrefillDial({ phone, nonce: Date.now() });
+                  onDialInApp={(phone, name, orderId) => {
+                    setPrefillDial({
+                      phone,
+                      name: name ?? null,
+                      orderId: orderId ?? null,
+                      mode: 'staff',
+                      nonce: Date.now(),
+                    });
                     selectTab('live-calls', 'dialer');
                   }}
                   onSavedToast={showToast}
@@ -1675,6 +1688,7 @@ export function TenantPanel() {
         ringingCall={activeRingingCall}
         answeredCall={myActiveCall}
         customerRecognition={overlayRecognition}
+        recordingConsentEnabled={Boolean(tenant?.recordingConsentEnabled)}
         answering={answeringCall}
         declining={decliningCall}
         ending={endingCall}

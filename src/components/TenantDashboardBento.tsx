@@ -28,6 +28,7 @@ import {
   getSummaryFirstLine,
   mergeCallTimelines,
 } from '../lib/callHistoryUtils';
+import { computeDashboardInsights } from '../lib/callAnalysisUtils';
 import { isCallMissed } from '../lib/analyticsUtils';
 import { useSiteSettings } from '../contexts/SiteSettingsContext';
 import { getLocalDateKey } from '../lib/campaignUtils';
@@ -350,6 +351,10 @@ export function TenantDashboardBento({
     [tenantCalls, incomingCalls],
   );
   const recentCalls = useMemo(() => mergedCalls.slice(0, 6), [mergedCalls]);
+  const dashboardInsights = useMemo(
+    () => computeDashboardInsights(mergedCalls),
+    [mergedCalls],
+  );
 
   // Date-range filtered calls + previous period comparison + chart series
   const analytics = useMemo(() => {
@@ -1123,6 +1128,77 @@ export function TenantDashboardBento({
         </>
         )}
       </section>
+
+      {/* AI CALL INSIGHTS (real data only — hidden when zero calls exist) */}
+      {!callsLoading && dashboardInsights && (
+        <section className="xona-glass p-5 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-[#E9A426]" strokeWidth={2} />
+              <h2 className="font-serif-bn text-lg font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                AI কল ইনসাইট
+              </h2>
+              <span className="text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9] xona-digits">
+                ({toBanglaNumber(dashboardInsights.analyzedCount)} কল বিশ্লেষিত)
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('call-history', 'history')}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#0E6B5C] dark:text-[#E9A426] hover:underline cursor-pointer"
+            >
+              <span>কল বিশ্লেষণ দেখুন</span>
+              <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs xona-digits tabular-nums">
+            <div className="rounded-2xl border border-[#2FBF71]/30 bg-[#2FBF71]/[0.08] p-3.5 space-y-0.5">
+              <p className="text-[11px] font-semibold text-[#187A45] dark:text-[#7CE8AB]">ইতিবাচক কল</p>
+              <p className="text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                {toBanglaNumber(dashboardInsights.positiveCount)}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-[#0E6B5C]/15 dark:border-[#FAF6F0]/12 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/55 p-3.5 space-y-0.5">
+              <p className="text-[11px] font-semibold text-[#4C7169] dark:text-[#B9CFC9]">সাধারণ কল</p>
+              <p className="text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                {toBanglaNumber(dashboardInsights.neutralCount)}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-[#E4572E]/30 bg-[#E4572E]/[0.08] p-3.5 space-y-0.5">
+              <p className="text-[11px] font-semibold text-[#B53714] dark:text-[#FF9E82]">সতর্কতা / অসন্তুষ্ট</p>
+              <p className="text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                {toBanglaNumber(dashboardInsights.negativeCount)}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-[#E9A426]/35 bg-[#E9A426]/[0.09] p-3.5 space-y-0.5">
+              <p className="text-[11px] font-semibold text-[#8F5F09] dark:text-[#FFE5A8]">ফলো-আপ বাকি</p>
+              <p className="text-xl font-bold text-[#06231E] dark:text-[#FAF6F0]">
+                {toBanglaNumber(dashboardInsights.followUpCount)}
+              </p>
+            </div>
+          </div>
+
+          {dashboardInsights.topWants.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <span className="text-xs font-semibold text-[#4C7169] dark:text-[#B9CFC9]">
+                ক্রেতারা বেশি যা চেয়েছেন:
+              </span>
+              {dashboardInsights.topWants.map((w) => (
+                <span
+                  key={w.label}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#0E6B5C]/18 dark:border-[#FAF6F0]/14 bg-[#0E6B5C]/[0.04] dark:bg-[#06231E]/60 px-3 py-1 text-xs font-semibold text-[#06231E] dark:text-[#FAF6F0] xona-digits"
+                >
+                  <span>{w.label}</span>
+                  <span className="text-[#0E6B5C] dark:text-[#E9A426] font-bold">
+                    {toBanglaNumber(w.count)}
+                  </span>
+                </span>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* BOTTOM SPLIT: RECENT CALLS + SETUP CHECKLIST (Setup Checklist leads when zero calls exist) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">

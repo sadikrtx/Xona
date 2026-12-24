@@ -42,6 +42,7 @@ import {
   getDecorativeWaveformBars,
   getSummaryFirstLine,
   groupCallsByDay,
+  isSafeRecordingUrl,
   mergeCallTimelines,
   type CallOutcomeFilter,
 } from '../../lib/callHistoryUtils';
@@ -64,7 +65,7 @@ interface CallHistoryTabViewProps {
   onSelectSubtab?: (sub: 'history' | 'teach') => void;
   isStaff?: boolean;
   canDialInApp?: boolean;
-  onDialInApp?: (phone: string, customerName?: string | null) => void;
+  onDialInApp?: (phone: string, customerName?: string | null, orderId?: string | null) => void;
 }
 
 type DateFilterId = 'today' | '7d' | '30d' | 'all';
@@ -820,10 +821,22 @@ export function CallHistoryTabView({
                                     )}
                                     <span>{sourceLabel}</span>
                                   </span>
-                                  {(call.answeredByName || call.handoffStaffName) && (
+                                  {(call.answeredByName || call.handoffStaffName || call.staffName) ? (
                                     <span className="inline-flex items-center gap-1 rounded-full bg-[#2FBF71]/15 text-[#1A7D48] dark:text-[#6EE7A8] px-2.5 py-0.5 font-semibold">
                                       <User className="h-3 w-3" strokeWidth={2} />
-                                      <span>ধরেছেন: {call.answeredByName || call.handoffStaffName}</span>
+                                      <span>
+                                        {call.direction === 'outbound' ? 'করেছেন' : 'ধরেছেন'}:{' '}
+                                        {call.answeredByName || call.handoffStaffName || call.staffName}
+                                      </span>
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-[#0E6B5C]/10 dark:bg-[#FAF6F0]/10 text-[#355952] dark:text-[#C5DBD5] px-2.5 py-0.5 font-semibold">
+                                      <span>AI</span>
+                                    </span>
+                                  )}
+                                  {call.orderId && (
+                                    <span className="inline-flex items-center rounded-full border border-[#E9A426]/40 bg-[#E9A426]/12 text-[#8F5F09] dark:text-[#FFE5A8] px-2.5 py-0.5 font-mono font-bold">
+                                      #{call.orderId}
                                     </span>
                                   )}
                                   {(call.callbackCreated ||
@@ -850,7 +863,7 @@ export function CallHistoryTabView({
                                       <span>{toBanglaNumber(unansweredCount)}টি উত্তর বাকি</span>
                                     </span>
                                   )}
-                                  {call.recordingUrl && (
+                                  {isSafeRecordingUrl(call.recordingUrl, tenantId) && (
                                     <span className="inline-flex items-center gap-1 rounded-full bg-[#0E6B5C]/14 dark:bg-[#2FBF71]/18 text-[#0E6B5C] dark:text-[#7CEAD0] px-2.5 py-0.5 font-semibold">
                                       <Play className="h-2.5 w-2.5 fill-current" />
                                       <span>রেকর্ডিং</span>
@@ -892,6 +905,40 @@ export function CallHistoryTabView({
                                     )}
                                   </p>
                                 </div>
+
+                                {/* One-click Callback button directly on missed calls */}
+                                {getCallOutcomeBadgeMeta(call).category === 'missed' &&
+                                  call.customerPhone?.trim() &&
+                                  canDialInApp &&
+                                  onDialInApp && (
+                                    <span
+                                      role="button"
+                                      tabIndex={0}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onDialInApp(
+                                          call.customerPhone!.trim(),
+                                          call.customerName ?? null,
+                                          call.orderId ?? null,
+                                        );
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter' || e.key === ' ') {
+                                          e.preventDefault();
+                                          e.stopPropagation();
+                                          onDialInApp(
+                                            call.customerPhone!.trim(),
+                                            call.customerName ?? null,
+                                            call.orderId ?? null,
+                                          );
+                                        }
+                                      }}
+                                      className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0E6B5C] dark:bg-[#E9A426] text-[#FAF6F0] dark:text-[#06231E] px-3 py-1.5 text-xs font-bold hover:brightness-110 shrink-0 self-start sm:self-center cursor-pointer"
+                                    >
+                                      <PhoneCall className="h-3.5 w-3.5" strokeWidth={2.2} />
+                                      <span>কলব্যাক</span>
+                                    </span>
+                                  )}
 
                                 {/* Purely Decorative Waveform Silhouette (never implies playable audio) */}
                                 <div
